@@ -62,6 +62,7 @@ const routes = [
   [/^#\/edit\/(\w+)$/, viewEditor],
   [/^#\/settings$/, viewSettings],
   [/^#\/remote$/, viewRemote],
+  [/^#\/add\?(.*)$/, viewAddLink],
 ];
 
 async function route() {
@@ -85,10 +86,10 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 // ---------- library ----------
-const STEP_LABEL = { extract: "Read", separate: "Split vocals", transcribe: "Transcribe", align: "Time words" };
+const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", align: "Time words" };
 
 function songRow(s) {
-  const steps = (s.steps || []).map((st) =>
+  const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
   return `<div class="song" data-id="${s.id}">
@@ -112,6 +113,10 @@ async function viewLibrary() {
       <button id="scan">Scan inbox folder</button>
       <button id="connect">📱 Use your phone</button></div>
     <div id="connectBox"></div>
+    <form class="linkbar" id="linkForm">
+      <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
+      <button class="primary" id="linkBtn">Make karaoke</button>
+    </form>
     <label class="drop" id="drop">
       <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
       <strong>Drop music or video files here</strong>, or tap to choose.<br>
@@ -130,6 +135,16 @@ async function viewLibrary() {
       // fetch step details for busy/error songs so progress is visible
       const detailed = await Promise.all(songs.map((s) =>
         ["queued", "processing", "error"].includes(s.status) ? api(`/api/songs/${s.id}`) : s));
+      const waiting = sessionGet("openWhenReady");
+      const mine = waiting && detailed.find((s) => s.id === waiting);
+      if (mine && mine.status === "ready") {
+        sessionSet("openWhenReady", null);
+        if ((await getSettings()).values.open_player_when_ready) {
+          toast(`“${mine.title}” is ready. Sing!`, "ok");
+          location.hash = `#/play/${mine.id}`;
+          return;
+        }
+      } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
       songsEl.innerHTML = detailed.length ? detailed.map(songRow).join("") :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (alive) timer = setTimeout(refresh, busy.length ? 2000 : 10000);
@@ -180,6 +195,18 @@ async function viewLibrary() {
     } catch (e) { report(e, "Could not get phone link"); }
   };
 
+  document.getElementById("linkForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const field = document.getElementById("link"), btn = document.getElementById("linkBtn");
+    btn.disabled = true; btn.textContent = "Reading link…";
+    try {
+      if (await addLink(field.value)) field.value = "";
+    } finally {
+      btn.disabled = false; btn.textContent = "Make karaoke";
+      clearTimeout(timer); refresh();
+    }
+  };
+
   const input = document.getElementById("file"), drop = document.getElementById("drop");
   input.onchange = () => upload([...input.files]);
   drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
@@ -196,13 +223,58 @@ async function viewLibrary() {
       const fd = new FormData();
       fd.append("files", f);
       try {
-        await api("/api/upload", { method: "POST", body: fd });
+        const res = await api("/api/upload", { method: "POST", body: fd });
         toast(`Added ${f.name}`, "ok");
+        openWhenReady(res.songs);
       } catch (e) { report(e, `Upload of ${f.name} failed`); }
     }
     status.textContent = "";
     clearTimeout(timer); refresh();
   }
+}
+
+// ---------- adding by link ----------
+function sessionGet(k) { try { return sessionStorage.getItem(`karaoke.${k}`); } catch { return null; } }
+function sessionSet(k, v) {
+  try { v === null ? sessionStorage.removeItem(`karaoke.${k}`) : sessionStorage.setItem(`karaoke.${k}`, v); }
+  catch (e) { console.warn("[karaoke] session storage unavailable", e); }
+}
+
+function openWhenReady(songs) {
+  // Remember the first song this browser added so the library can open it once processed.
+  const first = (songs || []).find((s) => s.status !== "error");
+  if (first) sessionSet("openWhenReady", first.id);
+}
+
+async function addLink(url) {
+  // Returns true when at least one song was added (or was already in the library).
+  try {
+    const res = await api("/api/songs/url", { json: { url } });
+    const fresh = res.songs.filter((s) => !s.already_added);
+    const known = res.songs.length - fresh.length;
+    if (fresh.length) {
+      toast(res.playlist ? `Added ${fresh.length} song(s) from “${res.playlist}”` :
+        `Added “${fresh[0].title}”. Downloading and making the karaoke…`, "ok");
+    }
+    if (known) toast(known === 1 && !res.playlist ? `“${res.songs[0].title}” is already in your library` :
+      `${known} song(s) were already in your library`);
+    for (const f of res.failed) toast(f.error, "err");
+    for (const w of res.warnings || []) toast(`YouTube: ${w}`);
+    openWhenReady(res.songs);
+    return res.songs.length > 0;
+  } catch (e) {
+    report(e, "Could not add that link");
+    return false;
+  }
+}
+
+async function viewAddLink(query) {
+  // Target of the phone's share sheet (/share redirects here with ?url=...).
+  const url = new URLSearchParams(query).get("url") || "";
+  $app.innerHTML = `<div class="muted">Adding the shared link…</div>`;
+  if (!url) toast("The shared item did not contain a link. Share the video from the YouTube app, or paste its link.", "err");
+  else await addLink(url);
+  location.replace("#/");
 }
 
 // ---------- player ----------

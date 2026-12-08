@@ -1,4 +1,4 @@
-"""Command line: `karaoke serve`, `karaoke add <files or folders>`."""
+"""Command line: `karaoke serve`, `karaoke add <files, folders or links>`."""
 
 from __future__ import annotations
 
@@ -37,10 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--host", default="0.0.0.0",
                          help="0.0.0.0 lets your phone on the same Wi-Fi connect")
     p_serve.add_argument("--port", type=int, default=8765)
-    p_add = sub.add_parser("add", help="Add and process audio/video files or folders")
-    p_add.add_argument("paths", nargs="+", type=Path)
-    p_add.add_argument("--from-step", default="extract",
-                       choices=["extract", "separate", "transcribe", "align"],
+    p_add = sub.add_parser("add", help="Add and process files, folders or YouTube links")
+    p_add.add_argument("paths", nargs="+", help="audio/video files, folders, or https:// links")
+    p_add.add_argument("--from-step", default=None,
+                       choices=["download", "extract", "separate", "transcribe", "align"],
                        help="Re-run an already added song from this step")
     args = parser.parse_args(argv)
     setup_logging()
@@ -61,20 +61,30 @@ def main(argv: list[str] | None = None) -> int:
     pipe = Pipeline(svc)
     failures = 0
     songs = []
-    for path in args.paths:
+    for arg in args.paths:
+        path = Path(arg)
         try:
-            if path.is_dir():
+            if arg.startswith(("http://", "https://")):
+                res = svc.add_url(arg, enqueue=False)
+                songs += res["songs"]
+                for f in res["failed"]:
+                    print(f"ERROR: {f['error']}", file=sys.stderr)
+                failures += len(res["failed"])
+            elif path.is_dir():
                 res = svc.scan_folder(path, enqueue=False)
                 songs += res["songs"]
                 failures += len(res["failed"])
             else:
                 songs.append(svc.add_file(path, enqueue=False))
         except ServiceError as exc:
-            print(f"ERROR: {path}: {exc}", file=sys.stderr)
+            print(f"ERROR: {arg}: {exc}", file=sys.stderr)
             failures += 1
     for song in songs:
         print(f"Processing {song['title']} ({song['id']}) ...", flush=True)
-        pipe.run_now(song["id"], args.from_step)
+        step = args.from_step or "extract"
+        if song.get("source_url") and not Path(song["source_path"]).is_file():
+            step = "download"
+        pipe.run_now(song["id"], step)
         done = svc.get_song(song["id"])
         if done["status"] != "ready":
             print(f"ERROR: {song['title']}: {done['error']}", file=sys.stderr)

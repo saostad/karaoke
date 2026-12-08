@@ -37,6 +37,32 @@ FIELDS: tuple[Field, ...] = (
           "A .txt or .lrc file with the same name is used as the lyrics.", group="Library"),
     Field("auto_process", "Process new songs automatically", True, "bool",
           "Start the pipeline as soon as a song is added.", group="Library"),
+    Field("open_player_when_ready", "Open the player when a song you added is ready", True,
+          "bool", "After you add a link or file, the Songs page switches to the player as soon "
+          "as that song finishes processing.", group="Library"),
+    # YouTube links
+    Field("youtube_media", "Download from links as", "video", "choice",
+          "video shows the music video behind the lyrics; audio downloads faster and uses "
+          "less space.", choices=("video", "audio"), group="YouTube links"),
+    Field("youtube_max_height", "Max video height (pixels)", 720, "int",
+          "Higher looks sharper on a TV but downloads slower.", min=144, max=2160,
+          group="YouTube links"),
+    Field("youtube_max_minutes", "Longest video to accept (minutes)", 15.0, "float",
+          "Stops a long mix or live stream from being downloaded by accident.",
+          min=1.0, max=240.0, group="YouTube links"),
+    Field("youtube_playlist_limit", "Max songs from one playlist link", 25, "int",
+          "A playlist link adds up to this many of its videos.", min=1, max=500,
+          group="YouTube links"),
+    Field("youtube_use_subtitles", "Use the video's own lyrics subtitles", True, "bool",
+          "If the uploader added subtitles in the transcription language, use them as the "
+          "lyrics instead of transcribing (only uploaded subtitles, never YouTube's "
+          "automatic ones).", group="YouTube links"),
+    Field("youtube_cookies_browser", "Sign in with cookies from browser", "none", "choice",
+          "For age-restricted videos or \"confirm you're not a bot\" errors: read your "
+          "YouTube login from this browser on this computer. Cookies never leave the "
+          "computer except to YouTube.",
+          choices=("none", "chrome", "safari", "firefox", "edge", "brave", "chromium"),
+          group="YouTube links"),
     # Device
     Field("device", "Compute device", "auto", "choice",
           "Device for faster-whisper and the word-timing aligner. auto picks Apple GPU (mps) "

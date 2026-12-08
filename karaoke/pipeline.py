@@ -17,13 +17,14 @@ import numpy as np
 import soundfile as sf
 
 from . import align as align_mod
-from . import media, separate, transcribe
+from . import download, media, separate, transcribe
+from .db import STEP_NAMES
 from .device import torch_device
 from .lyrics import Lyrics, from_lrc, from_plain_text, resplit_at_pauses
 from .service import Service
 
 log = logging.getLogger(__name__)
-STEPS = ("extract", "separate", "transcribe", "align")
+STEPS = STEP_NAMES
 ESTIMATED = "estimated timing"  # lyrics note: word times spread evenly, alignment pending
 
 
@@ -101,7 +102,8 @@ class Pipeline:
             try:
                 result = step_fn(ctx) or {}
             except Exception as exc:
-                user_msg = str(exc) if isinstance(exc, (StepError, media.MediaError)) else \
+                user_msg = str(exc) if isinstance(
+                    exc, (StepError, media.MediaError, download.LinkError)) else \
                     f"{name} failed ({type(exc).__name__}). See the server log for details."
                 log.error("pipeline step failed",
                           extra={"song_id": song_id, "step": name, "error": str(exc),
@@ -137,6 +139,33 @@ class Pipeline:
         return ctx["vocals16k"]
 
     # steps ---------------------------------------------------------------------------
+    def _step_download(self, ctx) -> dict:
+        song = ctx["song"]
+        if not song.get("source_url"):
+            return {"_status": "skipped", "reason": "Added from a file"}
+        got = self.svc.downloader.download(song["source_url"], self.svc.downloads_dir,
+                                           self.svc.settings)
+        try:
+            info = media.probe(got.media)
+        except media.MediaError as exc:
+            raise StepError(f"The downloaded file cannot be read: {exc}") from exc
+        fields = {"source_path": str(got.media), "has_video": int(info.has_video),
+                  "duration": info.duration, "title": got.info.title or song["title"],
+                  "artist": got.info.artist or song["artist"]}
+        if got.subtitles:
+            fields["lyrics_path"] = str(got.subtitles)
+        self.db.update_song(song["id"], **fields)
+        ctx["song"] = self.db.song(song["id"])
+        for w in got.warnings:
+            log.warning("download finished with a warning",
+                        extra={"fallback": True, "song_id": song["id"], "warning": w})
+            self._add_notice(song["id"], f"YouTube download warning: {w}")
+        detail = {"file": got.media.name, "video": info.has_video,
+                  "subtitles": got.subtitle_lang, "warnings": got.warnings}
+        if got.subtitles:
+            detail["reason"] = f"Lyrics from the video's {got.subtitle_lang} subtitles"
+        return detail
+
     def _step_extract(self, ctx) -> dict:
         src = Path(ctx["song"]["source_path"])
         if not src.exists():
@@ -175,9 +204,11 @@ class Pipeline:
             lyrics = from_lrc(text) if p.suffix.lower() == ".lrc" else from_plain_text(text)
             if not lyrics.lines:
                 raise StepError(f"Lyrics file {p.name} is empty")
+            label = "the video's subtitles" if p.parent == self.svc.downloads_dir \
+                else p.name
             self.db.save_lyrics(song["id"], lyrics.to_dict(), "file", None,
-                                f"from {p.name}", None)
-            return {"_status": "skipped", "reason": f"Using lyrics file {p.name}",
+                                f"from {label}", None)
+            return {"_status": "skipped", "reason": f"Using lyrics from {label}",
                     "lines": len(lyrics.lines)}
         opts = transcribe.AsrOptions(
             backend=s["asr_backend"], model_hf=s["asr_model_hf"], model_mlx=s["asr_model_mlx"],

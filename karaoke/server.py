@@ -12,8 +12,15 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from .config import Settings, SettingsValidationError
 from .lyrics import Lyrics
@@ -136,6 +143,26 @@ def create_app(service: Service | None = None, start_pipeline: bool = True) -> F
             raise ServiceError("'path' is required")
         return svc.add_file(Path(data["path"]))
 
+    @app.post("/api/songs/url")
+    async def add_url(req: Request):
+        """Add a YouTube video or playlist link. Body: {"url": "..."}."""
+        data = await body(req)
+        if not str(data.get("url") or "").strip():
+            raise ServiceError("'url' is required")
+        # Reading the link's metadata is network-bound; keep the event loop free.
+        return await run_in_threadpool(svc.add_url, str(data["url"]))
+
+    @app.get("/share")
+    def share(url: str = "", text: str = "", title: str = ""):
+        """Android share-sheet target (see manifest.webmanifest): hand the link to the UI,
+        which adds it and shows any error."""
+        from urllib.parse import quote
+
+        from .download import find_url
+
+        link = find_url(url) or find_url(text) or find_url(title) or ""
+        return RedirectResponse(f"/#/add?url={quote(link, safe='')}", status_code=303)
+
     @app.post("/api/upload")
     def upload(files: Annotated[list[UploadFile], File()],
                lyrics: Annotated[UploadFile | None, File()] = None):
@@ -205,7 +232,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True) -> F
         return {
             "transcription_prompt": svc.settings["asr_initial_prompt"],
             "language": svc.settings["asr_language"],
-            "steps": ["GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
+            "steps": ["POST /api/songs/url {url} to add a YouTube video or playlist",
+                      "GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
                       "GET /media/{id}/vocals.mp3 for isolated vocals",
                       "PUT /api/songs/{id}/lyrics with source='agent', model, "
                       "expected_version, and text or timed lines"],

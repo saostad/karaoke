@@ -57,6 +57,9 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
 
+.linkbar { display: flex; gap: 8px; margin-top: 12px; }
+.linkbar input { flex: 1; min-width: 0; font-size: 16px; }
+.linkbar button { white-space: nowrap; }
 .drop { display: block; border: 2px dashed var(--line); border-radius: var(--radius);
   padding: 18px; margin-top: 12px; text-align: center; color: var(--muted); cursor: pointer; }
 .drop.over { border-color: var(--accent); color: var(--text); }
@@ -66,6 +69,13 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
   border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .song .info { flex: 1; min-width: 0; }
 .song .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step { white-space: nowrap; }
+@media (max-width: 560px) {
+  .song { flex-wrap: wrap; }
+  .song .info { flex-basis: 100%; }
+  .song .title { white-space: normal; }
+  .song .badge { margin-right: auto; }
+}
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line);
   color: var(--muted); white-space: nowrap; }
 .badge.ready { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); }

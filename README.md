@@ -2,16 +2,18 @@
 
 # Karaoke
 
-A local karaoke maker for Persian songs. Give it your music or video files (for example songs
-you saved from YouTube). It removes the singer's voice, writes down the lyrics, times every
+A local karaoke maker for Persian songs. Paste a YouTube link (or give it your music or video
+files) and press **Make karaoke**. It downloads the song, removes the singer's voice, writes down the lyrics, times every
 word, and shows them on screen as the song plays: the current word fills in yellow, right to left.
 
-Everything runs on your own computer. Nothing is uploaded anywhere.
+Everything runs on your own computer. Nothing is uploaded anywhere; the only network use is
+downloading the songs you link and the AI models (once).
 
 ## How it works
 
 | Step | What happens | Tool |
 | --- | --- | --- |
+| 0. Download | For links: downloads the video or audio, plus the uploader's lyrics subtitles if there are any | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2026.12.06 with its bundled Deno JavaScript runtime (YouTube requires one) |
 | 1. Read | Opens the audio or video file | ffmpeg |
 | 2. Split vocals | Separates the singer from the music | [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator), BS-RoFormer model |
 | 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [BuzzASR/persian](https://huggingface.co/BuzzASR/persian) (Persian Whisper-large-v3 fine-tune) via transformers. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
@@ -62,12 +64,24 @@ and keeps going if you close the browser tab.
 
 ### Adding songs
 
+- **Paste a YouTube link** in the box at the top of the Songs page and press **Make karaoke**.
+  When the song is ready the player opens by itself, so you can just paste and wait. A
+  playlist link adds every song in it (up to 25; videos longer than 15 minutes, such as hour-long
+  mixes, are skipped with a message; both limits are in Settings → YouTube links).
+  If the video has uploaded Persian subtitles, they are used as the lyrics instead of
+  transcribing. On an M1, expect a few minutes from link to singing.
 - **Drag and drop** files onto the Songs page, or
 - Copy a whole folder of songs into `~/Karaoke/inbox` and press **Scan inbox folder**, or
-- From Terminal: `uv run karaoke add ~/Downloads/persian-songs/` (processes and prints the result).
+- From Terminal: `uv run karaoke add ~/Downloads/persian-songs/` or
+  `uv run karaoke add "https://www.youtube.com/watch?v=..."` (processes and prints the result).
 
 Audio (`.mp3 .m4a .wav .flac .ogg .opus`) and video (`.mp4 .mkv .webm .mov`) both work.
-For videos, the video plays dimmed behind the lyrics.
+For videos, the video plays dimmed behind the lyrics. Links download the music video (up to
+720p) by default; choose audio only in Settings → YouTube links for faster downloads.
+
+If YouTube refuses a video (age-restricted, or "confirm you're not a bot"), pick your browser
+in Settings → YouTube links → **Sign in with cookies from browser** so the download uses your
+YouTube login.
 
 ### Singing
 
@@ -80,6 +94,8 @@ karaoke, a little is helpful while learning a song). If the lyrics run early or 
 Your phone and laptop must be on the same Wi-Fi. On the Songs page press **📱 Use your phone**
 and scan the QR code with the Pixel camera. Then you can:
 
+- **Send a YouTube song from the phone**: in the YouTube app tap **Share → Copy link**, then
+  paste it into the link box on the phone's Songs page and tap **Make karaoke**.
 - **Send songs from the phone**: tap the upload area and choose music or video files on the phone.
 - **Sing on the phone**: open any ready song; the phone plays the music and shows the lyrics.
 - **Use the phone as a remote**: open a song on the laptop (or a TV), then on the phone open
@@ -89,6 +105,11 @@ and scan the QR code with the Pixel camera. Then you can:
 Using the phone as the **microphone** through the laptop speakers is not recommended: the
 Wi-Fi delay (echo) makes it hard to sing. A cheap USB or Bluetooth karaoke microphone, or
 simply singing along with no mic, works better.
+
+The app also registers as a share target, so it can appear in YouTube's **Share** menu
+directly. Android only allows that for apps installed from an `https://` address, so it needs
+HTTPS in front of the app (for example `tailscale serve 8765`), then Chrome ⋮ → **Add to Home
+screen** → **Install**. Over plain Wi-Fi (`http://`), use Copy link and paste.
 
 If the phone cannot connect, macOS may be blocking incoming connections: System Settings →
 Network → Firewall → allow `python`.
@@ -105,7 +126,8 @@ If a song takes too long on your machine, choose a faster vocal model in Setting
 ## For agents and scripts
 
 The UI, the CLI and external agents use the same service and the same HTTP API
-(interactive docs at <http://localhost:8765/api/docs>). An agent can transcribe a song itself
+(interactive docs at <http://localhost:8765/api/docs>). `POST /api/songs/url` with
+`{"url": "..."}` adds a YouTube video or playlist. An agent can transcribe a song itself
 and save it with `PUT /api/songs/{id}/lyrics` using `source: "agent"`, its `model`, and the
 `expected_version` it read. A stale version gets `409` instead of overwriting a human edit.
 `GET /api/agent/playbook` returns the same transcription guidance text the in-app Whisper uses.
@@ -120,4 +142,8 @@ uv run pytest
 uv run ruff check .
 ```
 
-Data lives in `~/Karaoke` (`karaoke.db`, `songs/<id>/` stems, `uploads/`, `models/`).
+Data lives in `~/Karaoke` (`karaoke.db`, `songs/<id>/` stems, `uploads/` with downloaded links
+in `uploads/links/`, `models/`).
+
+yt-dlp has to keep up with YouTube changes. If links stop working, update it with
+`uv lock --upgrade-package yt-dlp && uv sync`.

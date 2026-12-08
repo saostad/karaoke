@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS songs (
     title TEXT NOT NULL,
     artist TEXT,
     source_path TEXT NOT NULL UNIQUE,
+    source_url TEXT,                         -- set when added from a link (YouTube...)
     lyrics_path TEXT,
     has_video INTEGER NOT NULL DEFAULT 0,
     duration REAL NOT NULL DEFAULT 0,
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS songs (
 );
 CREATE TABLE IF NOT EXISTS steps (
     song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,                      -- extract | separate | transcribe | align
+    name TEXT NOT NULL,                      -- download | extract | separate | transcribe | align
     status TEXT NOT NULL,                    -- pending | running | done | skipped | error
     started_at REAL,
     finished_at REAL,
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS lyrics (
 );
 """
 
-STEP_NAMES = ("extract", "separate", "transcribe", "align")
+STEP_NAMES = ("download", "extract", "separate", "transcribe", "align")
 
 
 class DB:
@@ -58,6 +59,18 @@ class DB:
         self._write_lock = threading.Lock()
         with self.conn() as c:
             c.executescript(SCHEMA)
+            self._migrate(c)
+
+    @staticmethod
+    def _migrate(c: sqlite3.Connection) -> None:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(songs)")}
+        if "source_url" not in cols:
+            c.execute("ALTER TABLE songs ADD COLUMN source_url TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS songs_source_url ON songs(source_url)"
+                  " WHERE source_url IS NOT NULL")
+        # Songs from before the download step existed came from files.
+        c.execute("INSERT OR IGNORE INTO steps (song_id, name, status)"
+                  " SELECT id, 'download', 'skipped' FROM songs")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -78,17 +91,20 @@ class DB:
 
     # songs ---------------------------------------------------------------------------
     def add_song(self, song_id: str, title: str, artist: str | None, source_path: str,
-                 lyrics_path: str | None, has_video: bool, duration: float, status: str) -> None:
+                 lyrics_path: str | None, has_video: bool, duration: float, status: str,
+                 source_url: str | None = None) -> None:
         now = time.time()
         self.write(
-            "INSERT INTO songs (id, title, artist, source_path, lyrics_path, has_video, duration,"
-            " status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (song_id, title, artist, source_path, lyrics_path, int(has_video), duration, status,
-             now, now),
+            "INSERT INTO songs (id, title, artist, source_path, source_url, lyrics_path,"
+            " has_video, duration, status, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (song_id, title, artist, source_path, source_url, lyrics_path, int(has_video),
+             duration, status, now, now),
         )
         for name in STEP_NAMES:
-            self.write("INSERT INTO steps (song_id, name, status) VALUES (?,?, 'pending')",
-                       (song_id, name))
+            first = "pending" if source_url or name != "download" else "skipped"
+            self.write("INSERT INTO steps (song_id, name, status) VALUES (?,?,?)",
+                       (song_id, name, first))
 
     def song(self, song_id: str) -> dict[str, Any] | None:
         row = self.conn().execute("SELECT * FROM songs WHERE id=?", (song_id,)).fetchone()
@@ -97,6 +113,10 @@ class DB:
     def song_by_source(self, source_path: str) -> dict[str, Any] | None:
         row = self.conn().execute("SELECT * FROM songs WHERE source_path=?",
                                   (source_path,)).fetchone()
+        return _song(row) if row else None
+
+    def song_by_url(self, url: str) -> dict[str, Any] | None:
+        row = self.conn().execute("SELECT * FROM songs WHERE source_url=?", (url,)).fetchone()
         return _song(row) if row else None
 
     def songs(self) -> list[dict[str, Any]]:

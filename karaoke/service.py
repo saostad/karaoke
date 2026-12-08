@@ -10,8 +10,9 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from . import download
 from .config import Settings, data_dir
-from .db import DB, VersionConflict
+from .db import DB, STEP_NAMES, VersionConflict
 from .lyrics import Lyrics, from_lrc, from_plain_text
 from .media import MEDIA_EXTS, MediaError, probe
 
@@ -35,9 +36,11 @@ class Service:
         self.db = db or DB(self.root / "karaoke.db")
         self.songs_dir = self.root / "songs"
         self.uploads_dir = self.root / "uploads"
+        self.downloads_dir = self.uploads_dir / "links"
         self.songs_dir.mkdir(exist_ok=True)
         self.uploads_dir.mkdir(exist_ok=True)
         self.pipeline = None  # set by attach_pipeline
+        self.downloader = download  # swappable in tests (lookup/download)
 
     def attach_pipeline(self, pipeline) -> None:
         self.pipeline = pipeline
@@ -97,6 +100,38 @@ class Service:
                     failed.append({"file": p.name, "error": str(exc)})
         return {"folder": str(folder), "songs": added, "failed": failed}
 
+    def add_url(self, url: str, enqueue: bool | None = None) -> dict[str, Any]:
+        """Add a YouTube (or other yt-dlp supported) video or playlist link.
+
+        Only metadata is read here, so the song is listed at once; the pipeline's download
+        step fetches the media. enqueue=None follows the 'auto_process' setting.
+        """
+        try:
+            found = self.downloader.lookup(url, self.settings)
+        except download.LinkError as exc:
+            log.error("could not read link", extra={"error": str(exc)})
+            raise ServiceError(str(exc), 400) from exc
+        auto = bool(self.settings["auto_process"]) if enqueue is None else enqueue
+        songs = []
+        for item in found.items:
+            existing = self.db.song_by_url(item.url)
+            if existing:
+                songs.append(existing | {"already_added": True})
+                continue
+            song_id = uuid.uuid4().hex[:10]
+            # Placeholder until the download step stores the real file path.
+            self.db.add_song(song_id, item.title, item.artist, f"link:{item.url}", None,
+                             False, item.duration or 0, "queued" if auto else "new",
+                             source_url=item.url)
+            log.info("song added from link", extra={"song_id": song_id, "url": item.url})
+            if auto:
+                self.process(song_id, "download")
+            songs.append(self.db.song(song_id))
+        for rej in found.rejected:
+            log.error("link entry rejected", extra=rej)
+        return {"songs": songs, "failed": found.rejected, "playlist": found.playlist_title,
+                "warnings": found.warnings}
+
     def save_upload(self, filename: str, stream: BinaryIO,
                     lyrics: tuple[str, BinaryIO] | None = None) -> dict[str, Any]:
         safe = _safe_name(filename)
@@ -128,8 +163,12 @@ class Service:
         song = self._song(song_id)
         if self.pipeline is None:
             raise ServiceError("Processing is not running", 503)
-        if from_step not in ("extract", "separate", "transcribe", "align"):
+        if from_step not in STEP_NAMES:
             raise ServiceError(f"Unknown step: {from_step}")
+        if from_step == "download" and not song.get("source_url"):
+            raise ServiceError("This song was added from a file, not a link")
+        if song.get("source_url") and not Path(song["source_path"]).is_file():
+            from_step = "download"  # nothing on disk yet (or it was deleted): fetch it
         self.pipeline.enqueue(song["id"], from_step)
         return self._song(song_id)
 
@@ -203,8 +242,10 @@ class Service:
         self.db.delete_song(song_id)
         shutil.rmtree(self.song_dir(song_id), ignore_errors=True)
         src = Path(song["source_path"])
-        if src.parent == self.uploads_dir:  # only delete files we own
+        if src.parent in (self.uploads_dir, self.downloads_dir):  # only delete files we own
             src.unlink(missing_ok=True)
+            if song.get("lyrics_path") and Path(song["lyrics_path"]).parent == src.parent:
+                Path(song["lyrics_path"]).unlink(missing_ok=True)
 
 
 def _title_from(path: Path, tag_title: str | None, tag_artist: str | None
