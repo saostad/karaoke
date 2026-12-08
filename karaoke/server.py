@@ -1,0 +1,266 @@
+"""FastAPI app: thin routes over `Service`, static web UI, media streaming, phone remote."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import socket
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated, Any
+
+from fastapi import FastAPI, File, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import Settings, SettingsValidationError
+from .lyrics import Lyrics
+from .pipeline import Pipeline
+from .service import Service, ServiceError
+
+log = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+
+
+def lan_addresses() -> list[str]:
+    """Best-effort local network IPs so a phone on the same Wi-Fi can connect."""
+    ips: set[str] = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # TEST-NET address; no packet is sent for UDP connect
+            ips.add(s.getsockname()[0])
+    except OSError as exc:
+        log.warning("could not detect LAN address via routing table",
+                    extra={"fallback": True, "error": str(exc)})
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError as exc:
+        log.warning("hostname lookup failed while listing LAN addresses",
+                    extra={"fallback": True, "error": str(exc)})
+    return sorted(ip for ip in ips if not ip.startswith("127."))
+
+
+def qr_svg(text: str) -> str:
+    import qrcode
+    import qrcode.image.svg
+
+    img = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return buf.getvalue().decode()
+
+
+class Remote:
+    """Tiny pub/sub so a phone can control the player on the laptop/TV screen."""
+
+    def __init__(self) -> None:
+        self.subscribers: set[asyncio.Queue] = set()
+        self.last_state: dict[str, Any] = {}
+
+    def publish(self, message: dict[str, Any]) -> int:
+        for q in list(self.subscribers):
+            q.put_nowait(message)
+        return len(self.subscribers)
+
+
+def create_app(service: Service | None = None, start_pipeline: bool = True) -> FastAPI:
+    svc = service or Service(Settings())
+    pipeline = Pipeline(svc)
+    remote = Remote()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if start_pipeline:
+            pipeline.start()
+        yield
+
+    app = FastAPI(title="Karaoke", docs_url="/api/docs", lifespan=lifespan)
+    app.state.service = svc
+
+    @app.exception_handler(ServiceError)
+    async def _service_error(_req: Request, exc: ServiceError):
+        if exc.status >= 500:
+            log.error("service error", extra={"path": _req.url.path, "error": str(exc)})
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(SettingsValidationError)
+    async def _settings_error(_req: Request, exc: SettingsValidationError):
+        return JSONResponse({"error": "Some settings are invalid", "fields": exc.errors},
+                            status_code=400)
+
+    @app.exception_handler(Exception)
+    async def _unhandled(req: Request, exc: Exception):
+        log.error("unhandled error", extra={"path": req.url.path, "method": req.method},
+                  exc_info=exc)
+        return JSONResponse({"error": "Something went wrong on the server. "
+                                      "Details are in the terminal running karaoke."},
+                            status_code=500)
+
+    async def body(req: Request) -> dict[str, Any]:
+        try:
+            data = await req.json()
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ServiceError("Request body must be JSON") from exc
+        if not isinstance(data, dict):
+            raise ServiceError("Request body must be a JSON object")
+        return data
+
+    # settings ------------------------------------------------------------------------
+    @app.get("/api/settings")
+    def get_settings():
+        return {"values": svc.settings.all(), "schema": Settings.schema(),
+                "warnings": svc.settings.load_warnings}
+
+    @app.put("/api/settings")
+    async def put_settings(req: Request):
+        return {"values": svc.settings.update(await body(req))}
+
+    # songs ---------------------------------------------------------------------------
+    @app.get("/api/songs")
+    def list_songs():
+        return {"songs": svc.list_songs()}
+
+    @app.post("/api/songs/scan")
+    async def scan(req: Request):
+        data = await body(req)
+        folder = data.get("folder")
+        return svc.scan_folder(Path(folder) if folder else None)
+
+    @app.post("/api/songs/add")
+    async def add_path(req: Request):
+        data = await body(req)
+        if not data.get("path"):
+            raise ServiceError("'path' is required")
+        return svc.add_file(Path(data["path"]))
+
+    @app.post("/api/upload")
+    def upload(files: Annotated[list[UploadFile], File()],
+               lyrics: Annotated[UploadFile | None, File()] = None):
+        if lyrics is not None and len(files) != 1:
+            raise ServiceError("Attach a lyrics file only when uploading a single song")
+        added = []
+        for f in files:
+            lyr = (lyrics.filename or "lyrics.txt", lyrics.file) if lyrics else None
+            added.append(svc.save_upload(f.filename or "upload", f.file, lyr))
+        return {"songs": added}
+
+    @app.get("/api/songs/{song_id}")
+    def get_song(song_id: str):
+        return svc.get_song(song_id)
+
+    @app.delete("/api/songs/{song_id}")
+    def delete_song(song_id: str):
+        svc.delete_song(song_id)
+        return {"deleted": song_id}
+
+    @app.post("/api/songs/{song_id}/process")
+    async def process(song_id: str, req: Request):
+        data = await body(req)
+        return svc.process(song_id, data.get("from_step", "extract"))
+
+    @app.put("/api/songs/{song_id}/lyrics")
+    async def put_lyrics(song_id: str, req: Request):
+        """Save lyrics. Body: {text | lines, source, model?, expected_version?, realign?}.
+
+        External agents should send source="agent", their model id, and the
+        expected_version they read, so a concurrent human edit is never overwritten.
+        """
+        data = await body(req)
+        payload = {k: data[k] for k in ("text", "lines") if k in data}
+        if not payload:
+            raise ServiceError("Send 'text' (one lyric line per line) or timed 'lines'")
+        return svc.save_lyrics(song_id, payload, source=data.get("source", "human"),
+                               model=data.get("model"),
+                               expected_version=data.get("expected_version"),
+                               note=data.get("note"), realign=data.get("realign"))
+
+    @app.put("/api/songs/{song_id}/offset")
+    async def put_offset(song_id: str, req: Request):
+        data = await body(req)
+        try:
+            ms = int(data.get("offset_ms"))
+        except (TypeError, ValueError) as exc:
+            raise ServiceError("offset_ms must be an integer") from exc
+        return svc.set_offset(song_id, ms)
+
+    @app.get("/api/songs/{song_id}/lyrics.lrc")
+    def export_lrc(song_id: str):
+        song = svc.get_song(song_id)
+        if not song["lyrics"]:
+            raise ServiceError("This song has no lyrics yet", 404)
+        lyr = Lyrics.from_dict(song["lyrics"]["data"])
+        out = [f"[ti:{song['title']}]"] + ([f"[ar:{song['artist']}]"] if song["artist"] else [])
+        for ln in lyr.lines:
+            t = (ln.start or 0) + song["offset_ms"] / 1000
+            t = max(t, 0)
+            out.append(f"[{int(t // 60):02d}:{t % 60:05.2f}]{ln.text}")
+        return PlainTextResponse("\n".join(out) + "\n", media_type="text/plain; charset=utf-8")
+
+    @app.get("/api/agent/playbook")
+    def playbook():
+        """Instructions for external agents; the transcription prompt comes from Settings."""
+        return {
+            "transcription_prompt": svc.settings["asr_initial_prompt"],
+            "language": svc.settings["asr_language"],
+            "steps": ["GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
+                      "GET /media/{id}/vocals.mp3 for isolated vocals",
+                      "PUT /api/songs/{id}/lyrics with source='agent', model, "
+                      "expected_version, and text or timed lines"],
+        }
+
+    # media ---------------------------------------------------------------------------
+    @app.get("/media/{song_id}/{name}")
+    def media(song_id: str, name: str):
+        song = svc.get_song(song_id)
+        if name == "source":
+            path = Path(song["source_path"])
+        elif name in ("vocals.mp3", "instrumental.mp3"):
+            path = svc.song_dir(song_id) / name
+        else:
+            raise ServiceError("Unknown media file", 404)
+        if not path.exists():
+            raise ServiceError("Media file not found; process the song first", 404)
+        return FileResponse(path)
+
+    # phone connection & remote -------------------------------------------------------
+    @app.get("/api/connect")
+    def connect(req: Request):
+        port = req.url.port or 80
+        urls = [f"http://{ip}:{port}/" for ip in lan_addresses()]
+        return {"urls": urls, "qr": qr_svg(urls[0]) if urls else None}
+
+    @app.post("/api/remote")
+    async def remote_cmd(req: Request):
+        data = await body(req)
+        if data.get("action") == "state":  # player reporting its state for remotes
+            remote.last_state = data
+        return {"delivered": remote.publish(data)}
+
+    @app.get("/api/remote/state")
+    def remote_state():
+        return remote.last_state
+
+    @app.get("/api/remote/events")
+    async def remote_events(req: Request):
+        q: asyncio.Queue = asyncio.Queue()
+        remote.subscribers.add(q)
+
+        async def stream():
+            try:
+                yield "retry: 2000\n\n"
+                while not await req.is_disconnected():
+                    try:
+                        msg = await asyncio.wait_for(q.get(), timeout=15)
+                        yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                    except TimeoutError:
+                        yield ": ping\n\n"
+            finally:
+                remote.subscribers.discard(q)
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    return app

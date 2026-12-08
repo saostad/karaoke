@@ -1,0 +1,99 @@
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from karaoke.config import Settings, SettingsValidationError
+from karaoke.service import ServiceError
+
+
+def test_settings_validate_and_persist(data_dir):
+    s = Settings()
+    with pytest.raises(SettingsValidationError) as exc:
+        s.update({"asr_beam_size": 99, "device": "gpu", "nope": 1})
+    assert set(exc.value.errors) == {"asr_beam_size", "device", "nope"}
+    assert s["asr_beam_size"] == 1  # nothing applied when anything is invalid
+    s.update({"asr_beam_size": 3})
+    assert Settings()["asr_beam_size"] == 3
+
+
+def test_corrupt_settings_file_falls_back_visibly(data_dir):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "settings.json").write_text("{not json")
+    s = Settings()
+    assert s["asr_language"] == "fa"
+    assert s.load_warnings  # surfaced on the Settings page
+
+
+def test_add_file_parses_title_and_enqueues(service, tone_mp3):
+    song = service.add_file(tone_mp3)
+    assert (song["title"], song["artist"]) == ("Song Title", "Artist")
+    assert song["duration"] == pytest.approx(2.0, abs=0.1)
+    assert service.pipeline.calls == [(song["id"], "extract")]
+    assert service.add_file(tone_mp3)["id"] == song["id"]  # same file is not added twice
+
+
+def test_add_file_picks_up_sidecar_lyrics(service, tone_mp3):
+    tone_mp3.with_suffix(".txt").write_text("سلام دنیا\n", "utf-8")
+    song = service.add_file(tone_mp3, enqueue=False)
+    assert song["lyrics_path"].endswith(".txt")
+    assert service.pipeline.calls == []
+
+
+def test_rejects_non_media(service, tmp_path):
+    bad = tmp_path / "notes.pdf"
+    bad.write_text("x")
+    with pytest.raises(ServiceError, match="Unsupported"):
+        service.add_file(bad)
+
+
+def test_save_lyrics_version_conflict_and_realign(service, tone_mp3):
+    song = service.add_file(tone_mp3, enqueue=False)
+    r = service.save_lyrics(song["id"], {"text": "یک دو\nسه"}, source="agent", model="m",
+                            expected_version=0)
+    assert r == {"version": 1, "timed": False, "realign": True}
+    assert service.pipeline.calls == [(song["id"], "align")]
+    with pytest.raises(ServiceError) as exc:  # a stale editor must not overwrite
+        service.save_lyrics(song["id"], {"text": "x"}, source="human", expected_version=0)
+    assert exc.value.status == 409
+    stored = service.get_song(song["id"])["lyrics"]
+    assert (stored["source"], stored["model"]) == ("agent", "m")
+
+
+def test_api_roundtrip(service, tone_mp3):
+    from karaoke.server import create_app
+
+    fake = service.pipeline
+    app = create_app(service, start_pipeline=False)
+    service.attach_pipeline(fake)  # create_app attached a real (unstarted) pipeline
+    client = TestClient(app)
+    with tone_mp3.open("rb") as fh:
+        r = client.post("/api/upload", files={"files": (tone_mp3.name, fh, "audio/mpeg")})
+    assert r.status_code == 200, r.text
+    sid = r.json()["songs"][0]["id"]
+
+    r = client.put(f"/api/songs/{sid}/lyrics", json={
+        "lines": [{"words": [{"text": "سلام", "start": 1.0, "end": 1.5}]}], "source": "human"})
+    assert r.json()["timed"] is True
+    lrc = client.get(f"/api/songs/{sid}/lyrics.lrc").text
+    assert "[00:01.00]سلام" in lrc
+
+    assert client.put(f"/api/songs/{sid}/offset", json={"offset_ms": 99999}).status_code == 400
+    assert client.get("/api/songs/missing").status_code == 404
+    r = client.put("/api/settings", json={"asr_beam_size": 0})
+    assert r.status_code == 400 and "asr_beam_size" in r.json()["fields"]
+    r = client.put(f"/api/songs/{sid}/lyrics", content=b"nope",
+                   headers={"content-type": "application/json"})
+    assert r.status_code == 400
+    assert json.loads(client.get("/api/agent/playbook").text)["language"] == "fa"
+    assert client.get("/").status_code == 200
+
+
+def test_title_from_youtube_topic_filename():
+    from karaoke.service import _title_from
+
+    assert _title_from(Path("Mahasti_Topic_Bia_Benevisim.mp3"), None, None) == \
+        ("Bia Benevisim", "Mahasti")
+    assert _title_from(Path("Googoosh - Pol [dQw4w9WgXcQ].mp4"), None, None) == \
+        ("Pol", "Googoosh")

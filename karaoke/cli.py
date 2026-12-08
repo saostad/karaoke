@@ -1,0 +1,90 @@
+"""Command line: `karaoke serve`, `karaoke add <files or folders>`."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from pathlib import Path
+
+
+class _ExtraFormatter(logging.Formatter):
+    """Append structured `extra=` fields (song_id, fallback, error...) to log lines."""
+
+    _std = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
+
+    def format(self, record: logging.LogRecord) -> str:
+        base = super().format(record)
+        extras = {k: v for k, v in vars(record).items() if k not in self._std and k != "trace"}
+        if extras:
+            base += " " + " ".join(f"{k}={v!r}" for k, v in extras.items())
+        if getattr(record, "trace", None):
+            base += "\n" + record.trace
+        return base
+
+
+def setup_logging(level: str = "INFO") -> None:
+    handler = logging.StreamHandler()
+    handler.setFormatter(_ExtraFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s",
+                                         "%H:%M:%S"))
+    logging.basicConfig(level=level, handlers=[handler], force=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="karaoke", description="Persian karaoke maker")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_serve = sub.add_parser("serve", help="Start the web app")
+    p_serve.add_argument("--host", default="0.0.0.0",
+                         help="0.0.0.0 lets your phone on the same Wi-Fi connect")
+    p_serve.add_argument("--port", type=int, default=8765)
+    p_add = sub.add_parser("add", help="Add and process audio/video files or folders")
+    p_add.add_argument("paths", nargs="+", type=Path)
+    p_add.add_argument("--from-step", default="extract",
+                       choices=["extract", "separate", "transcribe", "align"],
+                       help="Re-run an already added song from this step")
+    args = parser.parse_args(argv)
+    setup_logging()
+
+    if args.cmd == "serve":
+        import uvicorn
+
+        from .server import create_app
+
+        uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info")
+        return 0
+
+    from .config import Settings
+    from .pipeline import Pipeline
+    from .service import Service, ServiceError
+
+    svc = Service(Settings())
+    pipe = Pipeline(svc)
+    failures = 0
+    songs = []
+    for path in args.paths:
+        try:
+            if path.is_dir():
+                res = svc.scan_folder(path, enqueue=False)
+                songs += res["songs"]
+                failures += len(res["failed"])
+            else:
+                songs.append(svc.add_file(path, enqueue=False))
+        except ServiceError as exc:
+            print(f"ERROR: {path}: {exc}", file=sys.stderr)
+            failures += 1
+    for song in songs:
+        print(f"Processing {song['title']} ({song['id']}) ...", flush=True)
+        pipe.run_now(song["id"], args.from_step)
+        done = svc.get_song(song["id"])
+        if done["status"] != "ready":
+            print(f"ERROR: {song['title']}: {done['error']}", file=sys.stderr)
+            failures += 1
+        else:
+            for n in done["notices"]:
+                print(f"  NOTICE: {n}")
+            print(f"  ready: {len(done['lyrics']['data']['lines'])} lyric lines")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

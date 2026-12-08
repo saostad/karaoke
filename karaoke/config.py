@@ -1,0 +1,269 @@
+"""Settings: every tunable lives here, is editable on the Settings page, and is validated.
+
+Values are stored in <data_dir>/settings.json. The data directory itself comes from the
+KARAOKE_DATA_DIR env var (default ~/Karaoke) because the settings file lives inside it.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    label: str
+    default: Any
+    kind: str  # "str" | "int" | "float" | "bool" | "choice" | "text"
+    help: str = ""
+    choices: tuple[str, ...] = ()
+    min: float | None = None
+    max: float | None = None
+    group: str = "General"
+
+
+FIELDS: tuple[Field, ...] = (
+    # Library
+    Field("inbox_dir", "Inbox folder", str(Path.home() / "Karaoke" / "inbox"), "str",
+          "Folder scanned by 'Scan inbox'. Drop your YouTube audio/video files here. "
+          "A .txt or .lrc file with the same name is used as the lyrics.", group="Library"),
+    Field("auto_process", "Process new songs automatically", True, "bool",
+          "Start the pipeline as soon as a song is added.", group="Library"),
+    # Device
+    Field("device", "Compute device", "auto", "choice",
+          "Device for faster-whisper and the word-timing aligner. auto picks Apple GPU (mps) "
+          "on a Mac, CUDA if present, else CPU. Vocal separation and mlx-whisper pick "
+          "their best device themselves.",
+          choices=("auto", "mps", "cuda", "cpu"), group="Device"),
+    # Vocal separation
+    Field("separator_model", "Vocal separation model", "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+          "str", "Any model filename supported by python-audio-separator "
+          "(run `uv run audio-separator --list_filter=vocals` to see options).",
+          group="Vocal separation"),
+    Field("separator_segment_size", "Separator segment size", 256, "int",
+          "Lower uses less memory but is slower (Roformer models).", min=32, max=4096,
+          group="Vocal separation"),
+    Field("stem_bitrate", "Stem MP3 bitrate (kbps)", 192, "int",
+          "Quality of the instrumental/vocal files the player streams.", min=64, max=320,
+          group="Vocal separation"),
+    # Transcription
+    Field("asr_backend", "Transcription engine", "transformers", "choice",
+          "transformers = a Hugging Face model (best for Persian singing; runs on the Apple "
+          "GPU). mlx = stock Whisper via MLX (Apple Silicon only). faster-whisper = stock "
+          "Whisper via CTranslate2 (CPU/CUDA). auto = transformers.",
+          choices=("auto", "transformers", "mlx", "faster-whisper"), group="Transcription"),
+    Field("asr_model_hf", "Hugging Face model", "BuzzASR/persian", "str",
+          "Whisper-style speech recognition model for the transformers engine. "
+          "BuzzASR/persian won our sung-Persian comparison.", group="Transcription"),
+    Field("asr_model_mlx", "mlx-whisper model", "mlx-community/whisper-large-v3-mlx", "str",
+          "Hugging Face repo of an MLX Whisper model.", group="Transcription"),
+    Field("asr_model_faster", "faster-whisper model", "large-v3", "str",
+          "Model name or Hugging Face repo for faster-whisper.", group="Transcription"),
+    Field("asr_compute_type", "faster-whisper compute type", "int8", "choice",
+          "int8 is fastest on CPU.", choices=("int8", "int8_float32", "float16", "float32"),
+          group="Transcription"),
+    Field("asr_language", "Language code", "fa", "str",
+          "Whisper language code for mlx/faster-whisper. fa = Persian. (BuzzASR/persian "
+          "is Persian-only.)", group="Transcription"),
+    Field("asr_beam_size", "Beam size", 1, "int",
+          "Higher is slower; on sung Persian it did not improve results.",
+          min=1, max=10, group="Transcription"),
+    Field("asr_repetition_penalty", "Repetition penalty", 1.0, "float",
+          "1.0 = off. Songs repeat lines, so penalties change correct chorus words.",
+          min=1.0, max=2.0, group="Transcription"),
+    Field("asr_no_repeat_ngram", "Block repeated word groups", 0, "int",
+          "0 = off. A value of 3 forbids repeating any 3-word phrase, which breaks choruses.",
+          min=0, max=10, group="Transcription"),
+    Field("asr_loop_compression_ratio", "Loop detection level", 3.0, "float",
+          "A passage whose text compresses more than this is stuck in a loop and is decoded "
+          "again with the loop guards below. A chorus sung 3 times measures about 2.5; real "
+          "loops measured 3.1 and up.", min=1.5, max=10.0, group="Transcription"),
+    Field("asr_loop_repetition_penalty", "Loop retry: repetition penalty", 1.2, "float",
+          "", min=1.0, max=2.0, group="Transcription"),
+    Field("asr_loop_no_repeat_ngram", "Loop retry: block repeated word groups", 3, "int",
+          "", min=0, max=10, group="Transcription"),
+    Field("asr_loop_temperature", "Loop retry: temperature (mlx only)", 0.4, "float",
+          "mlx-whisper has no repetition penalty, so it samples instead.", min=0.0, max=1.0,
+          group="Transcription"),
+    Field("asr_condition_on_previous", "Condition on previous text", False, "bool",
+          "Off reduces repeated/made-up lines on music.", group="Transcription"),
+    Field("asr_initial_prompt", "Transcription prompt", "متن ترانه‌ی یک آهنگ فارسی.", "text",
+          "Hint text given to mlx/faster-whisper (same text is given to external agents as "
+          "guidance).",
+          group="Transcription"),
+    Field("asr_suppress_words", "Words to suppress on retry", "موسیقی", "text",
+          "Whisper sometimes answers a sung passage with just this word (\"music\"). Such "
+          "passages are transcribed again with these words banned. Comma-separated.",
+          group="Transcription"),
+    Field("asr_chunk_seconds", "Max passage length (s)", 28, "int",
+          "Sung regions are cut at breaths into passages no longer than this.",
+          min=5, max=30, group="Transcription"),
+    Field("vad_threshold", "Singing detection level", 0.1, "float",
+          "Parts of the vocal track quieter than this fraction of its loud level count as "
+          "silence and are not transcribed (stops made-up lyrics in instrumental parts).",
+          min=0.01, max=0.9, group="Transcription"),
+    Field("vad_min_gap", "Shortest pause between passages (s)", 1.5, "float",
+          "Pauses shorter than this stay inside one passage.", min=0.2, max=10.0,
+          group="Transcription"),
+    # Alignment
+    Field("align_enabled", "Refine word timing with forced alignment", True, "bool",
+          "Re-times the lyrics against the isolated vocals with a Persian CTC model.",
+          group="Alignment"),
+    Field("align_model", "Alignment model", "jonatasgrosman/wav2vec2-large-xlsr-53-persian", "str",
+          "Hugging Face wav2vec2 CTC model whose vocabulary covers Persian letters.",
+          group="Alignment"),
+    Field("align_min_score", "Minimum alignment confidence", -4.0, "float",
+          "Mean log-probability a line needs to accept the aligned timing; lines below keep "
+          "their Whisper/.lrc timing. Lower accepts more.", min=-20.0, max=0.0,
+          group="Alignment"),
+    Field("align_chunk_seconds", "Alignment chunk length (s)", 30, "int",
+          "Audio is fed to the alignment model in chunks of this length.", min=5, max=120,
+          group="Alignment"),
+    # Display
+    Field("max_words_per_line", "Max words per lyric line", 10, "int",
+          "Longer passages are split at the singer's pauses into lines of at most this many "
+          "words.",
+          min=2, max=30, group="Display"),
+    Field("line_balance_weight", "Line split: prefer even halves", 0.08, "float",
+          "When splitting a long line, how much an even split counts against a longer pause "
+          "(seconds of pause per word of imbalance).", min=0.0, max=1.0, group="Display"),
+    Field("lead_in_seconds", "Show next line this early (s)", 1.5, "float",
+          "How long before a line starts it becomes the current line.", min=0.0, max=10.0,
+          group="Display"),
+)
+
+FIELDS_BY_KEY = {f.key: f for f in FIELDS}
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def data_dir() -> Path:
+    path = Path(os.environ.get("KARAOKE_DATA_DIR", Path.home() / "Karaoke")).expanduser()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _coerce(field: Field, value: Any) -> Any:
+    try:
+        if field.kind == "bool":
+            if isinstance(value, str):
+                if value.lower() in ("true", "1", "yes", "on"):
+                    return True
+                if value.lower() in ("false", "0", "no", "off"):
+                    return False
+                raise ValueError
+            return bool(value)
+        if field.kind == "int":
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError
+            out: Any = int(value)
+        elif field.kind == "float":
+            out = float(value)
+        else:
+            out = str(value).strip()
+            if field.kind == "choice" and out not in field.choices:
+                raise SettingsError(f"{field.label}: must be one of {', '.join(field.choices)}")
+            if field.kind == "str" and not out:
+                raise SettingsError(f"{field.label}: cannot be empty")
+            return out
+    except SettingsError:
+        raise
+    except (TypeError, ValueError) as exc:
+        raise SettingsError(f"{field.label}: expected {field.kind}, got {value!r}") from exc
+    if field.min is not None and out < field.min:
+        raise SettingsError(f"{field.label}: must be ≥ {field.min}")
+    if field.max is not None and out > field.max:
+        raise SettingsError(f"{field.label}: must be ≤ {field.max}")
+    return out
+
+
+class Settings:
+    """Thread-safe settings store backed by a JSON file."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or data_dir() / "settings.json"
+        self._lock = threading.Lock()
+        self._values: dict[str, Any] = {f.key: f.default for f in FIELDS}
+        self.load_warnings: list[str] = []
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            raw = json.loads(self.path.read_text("utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            msg = f"Could not read {self.path.name}; using default settings."
+            log.warning("settings file unreadable, using defaults",
+                        extra={"fallback": True, "path": str(self.path), "error": str(exc)})
+            self.load_warnings.append(msg)
+            return
+        for key, value in raw.items():
+            field = FIELDS_BY_KEY.get(key)
+            if field is None:
+                continue
+            try:
+                self._values[key] = _coerce(field, value)
+            except SettingsError as exc:
+                log.warning("invalid saved setting, using default",
+                            extra={"fallback": True, "key": key, "error": str(exc)})
+                self.load_warnings.append(f"{exc} — using default {field.default!r}.")
+
+    def get(self, key: str) -> Any:
+        with self._lock:
+            return self._values[key]
+
+    def __getitem__(self, key: str) -> Any:
+        return self.get(key)
+
+    def all(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._values)
+
+    def update(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Validate all changes first; apply none if any is invalid."""
+        errors: dict[str, str] = {}
+        coerced: dict[str, Any] = {}
+        for key, value in changes.items():
+            field = FIELDS_BY_KEY.get(key)
+            if field is None:
+                errors[key] = "Unknown setting"
+                continue
+            try:
+                coerced[key] = _coerce(field, value)
+            except SettingsError as exc:
+                errors[key] = str(exc)
+        if errors:
+            raise SettingsValidationError(errors)
+        with self._lock:
+            self._values.update(coerced)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._values, ensure_ascii=False, indent=2), "utf-8")
+            tmp.replace(self.path)
+            self.load_warnings.clear()
+            return dict(self._values)
+
+    @staticmethod
+    def schema() -> list[dict[str, Any]]:
+        return [
+            {"key": f.key, "label": f.label, "default": f.default, "kind": f.kind,
+             "help": f.help, "choices": list(f.choices), "min": f.min, "max": f.max,
+             "group": f.group}
+            for f in FIELDS
+        ]
+
+
+class SettingsValidationError(SettingsError):
+    def __init__(self, errors: dict[str, str]):
+        super().__init__("; ".join(f"{k}: {v}" for k, v in errors.items()))
+        self.errors = errors

@@ -1,0 +1,238 @@
+"""The single service layer. The web UI, the CLI and external agents all call these functions;
+routes and CLI commands hold no logic of their own."""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from .config import Settings, data_dir
+from .db import DB, VersionConflict
+from .lyrics import Lyrics, from_lrc, from_plain_text
+from .media import MEDIA_EXTS, MediaError, probe
+
+log = logging.getLogger(__name__)
+
+LYRICS_SOURCES = ("whisper", "aligner", "human", "agent", "file")
+
+
+class ServiceError(Exception):
+    """A user-facing error. `status` maps to an HTTP status code."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+class Service:
+    def __init__(self, settings: Settings | None = None, db: DB | None = None):
+        self.settings = settings or Settings()
+        self.root = data_dir()
+        self.db = db or DB(self.root / "karaoke.db")
+        self.songs_dir = self.root / "songs"
+        self.uploads_dir = self.root / "uploads"
+        self.songs_dir.mkdir(exist_ok=True)
+        self.uploads_dir.mkdir(exist_ok=True)
+        self.pipeline = None  # set by attach_pipeline
+
+    def attach_pipeline(self, pipeline) -> None:
+        self.pipeline = pipeline
+
+    def song_dir(self, song_id: str) -> Path:
+        return self.songs_dir / song_id
+
+    # adding songs --------------------------------------------------------------------
+    @staticmethod
+    def find_lyrics_file(media: Path) -> Path | None:
+        for ext in (".lrc", ".txt"):
+            cand = media.with_suffix(ext)
+            if cand.exists():
+                return cand
+        return None
+
+    def add_file(self, path: Path, lyrics_path: Path | None = None,
+                 enqueue: bool | None = None) -> dict[str, Any]:
+        """Register a media file. enqueue=None follows the 'auto_process' setting."""
+        path = path.expanduser().resolve()
+        if not path.is_file():
+            raise ServiceError(f"File not found: {path}", 404)
+        if path.suffix.lower() not in MEDIA_EXTS:
+            raise ServiceError(f"Unsupported file type: {path.name}")
+        existing = self.db.song_by_source(str(path))
+        if existing:
+            return existing
+        try:
+            info = probe(path)
+        except MediaError as exc:
+            raise ServiceError(str(exc)) from exc
+        lyrics_path = lyrics_path or self.find_lyrics_file(path)
+        song_id = uuid.uuid4().hex[:10]
+        title, artist = _title_from(path, info.title, info.artist)
+        auto = bool(self.settings["auto_process"]) if enqueue is None else enqueue
+        self.db.add_song(song_id, title, artist, str(path),
+                         str(lyrics_path) if lyrics_path else None, info.has_video,
+                         info.duration, "queued" if auto else "new")
+        log.info("song added", extra={"song_id": song_id, "file": path.name})
+        if auto:
+            self.process(song_id)
+        return self.db.song(song_id)  # type: ignore[return-value]
+
+    def scan_folder(self, folder: Path | None = None,
+                    enqueue: bool | None = None) -> dict[str, Any]:
+        folder = (folder or Path(self.settings["inbox_dir"])).expanduser()
+        if not folder.is_dir():
+            raise ServiceError(f"Folder not found: {folder}", 404)
+        added, failed = [], []
+        for p in sorted(folder.rglob("*")):
+            if p.is_file() and p.suffix.lower() in MEDIA_EXTS and not p.name.startswith("."):
+                try:
+                    added.append(self.add_file(p, enqueue=enqueue))
+                except ServiceError as exc:
+                    log.error("could not add file during scan",
+                              extra={"file": p.name, "error": str(exc)})
+                    failed.append({"file": p.name, "error": str(exc)})
+        return {"folder": str(folder), "songs": added, "failed": failed}
+
+    def save_upload(self, filename: str, stream: BinaryIO,
+                    lyrics: tuple[str, BinaryIO] | None = None) -> dict[str, Any]:
+        safe = _safe_name(filename)
+        if Path(safe).suffix.lower() not in MEDIA_EXTS:
+            raise ServiceError(f"Unsupported file type: {filename}")
+        dest = _unique(self.uploads_dir / safe)
+        with dest.open("wb") as fh:
+            shutil.copyfileobj(stream, fh)
+        lyrics_dest = None
+        if lyrics:
+            lname, lstream = lyrics
+            ext = Path(lname).suffix.lower()
+            if ext not in (".txt", ".lrc"):
+                dest.unlink(missing_ok=True)
+                raise ServiceError("Lyrics file must be .txt or .lrc")
+            lyrics_dest = dest.with_suffix(ext)
+            with lyrics_dest.open("wb") as fh:
+                shutil.copyfileobj(lstream, fh)
+        try:
+            return self.add_file(dest, lyrics_dest)
+        except ServiceError:
+            dest.unlink(missing_ok=True)
+            if lyrics_dest:
+                lyrics_dest.unlink(missing_ok=True)
+            raise
+
+    # processing ----------------------------------------------------------------------
+    def process(self, song_id: str, from_step: str = "extract") -> dict[str, Any]:
+        song = self._song(song_id)
+        if self.pipeline is None:
+            raise ServiceError("Processing is not running", 503)
+        if from_step not in ("extract", "separate", "transcribe", "align"):
+            raise ServiceError(f"Unknown step: {from_step}")
+        self.pipeline.enqueue(song["id"], from_step)
+        return self._song(song_id)
+
+    # reading -------------------------------------------------------------------------
+    def _song(self, song_id: str) -> dict[str, Any]:
+        song = self.db.song(song_id)
+        if not song:
+            raise ServiceError("Song not found", 404)
+        return song
+
+    def list_songs(self) -> list[dict[str, Any]]:
+        return self.db.songs()
+
+    def get_song(self, song_id: str) -> dict[str, Any]:
+        song = self._song(song_id)
+        lyr = self.db.lyrics(song_id)
+        d = self.song_dir(song_id)
+        return song | {
+            "steps": self.db.steps(song_id),
+            "lyrics": lyr,
+            "lyrics_history": self.db.lyrics_history(song_id),
+            "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
+        }
+
+    # lyrics --------------------------------------------------------------------------
+    def save_lyrics(self, song_id: str, payload: dict[str, Any], source: str,
+                    model: str | None = None, expected_version: int | None = None,
+                    note: str | None = None, realign: bool | None = None) -> dict[str, Any]:
+        """Save lyrics from any producer (in-app AI, agent, human).
+
+        payload is either {"text": "one line per lyric line"} (untimed; alignment computes
+        the timing) or a full timed {"lines": [...]} structure.
+        realign: run forced alignment after saving (default: when the lyrics are untimed).
+        """
+        if source not in LYRICS_SOURCES:
+            raise ServiceError(f"source must be one of {', '.join(LYRICS_SOURCES)}")
+        self._song(song_id)
+        try:
+            if "text" in payload and "lines" not in payload:
+                text = str(payload["text"])
+                lyrics = from_lrc(text) if re.search(r"^\[\d+:\d", text, re.M) else \
+                    from_plain_text(text)
+            else:
+                lyrics = Lyrics.from_dict(payload)
+        except ValueError as exc:
+            raise ServiceError(f"Invalid lyrics: {exc}") from exc
+        if not lyrics.lines:
+            raise ServiceError("Lyrics are empty")
+        try:
+            version = self.db.save_lyrics(song_id, lyrics.to_dict(), source, model, note,
+                                          expected_version)
+        except VersionConflict as exc:
+            raise ServiceError(str(exc), 409) from exc
+        if realign is None:
+            realign = not lyrics.timed
+        if realign:
+            self.process(song_id, "align")
+        return {"version": version, "timed": lyrics.timed, "realign": realign}
+
+    def set_offset(self, song_id: str, offset_ms: int) -> dict[str, Any]:
+        self._song(song_id)
+        if not -10000 <= offset_ms <= 10000:
+            raise ServiceError("Offset must be between -10000 and 10000 ms")
+        self.db.update_song(song_id, offset_ms=offset_ms)
+        return self._song(song_id)
+
+    def delete_song(self, song_id: str) -> None:
+        song = self._song(song_id)
+        if song["status"] == "processing":
+            raise ServiceError("Song is being processed; try again when it finishes", 409)
+        self.db.delete_song(song_id)
+        shutil.rmtree(self.song_dir(song_id), ignore_errors=True)
+        src = Path(song["source_path"])
+        if src.parent == self.uploads_dir:  # only delete files we own
+            src.unlink(missing_ok=True)
+
+
+def _title_from(path: Path, tag_title: str | None, tag_artist: str | None
+                ) -> tuple[str, str | None]:
+    if tag_title:
+        return tag_title, tag_artist
+    stem = path.stem.replace("_", " ")
+    stem = re.sub(r"\s*\[[\w-]{11}\]$", "", stem)  # yt-dlp video id suffix
+    topic = re.match(r"^(.+?)\s+Topic\s+(.+)$", stem)  # YouTube "<Artist> - Topic" channels
+    if topic:
+        return topic.group(2).strip(), tag_artist or topic.group(1).strip()
+    if " - " in stem:
+        artist, title = stem.split(" - ", 1)
+        return title.strip(), tag_artist or artist.strip()
+    return re.sub(r"\s+", " ", stem), tag_artist
+
+
+def _safe_name(name: str) -> str:
+    name = Path(name).name
+    name = re.sub(r"[^\w.\- ()\[\]]", "_", name, flags=re.UNICODE).strip(". ")
+    return name or "upload"
+
+
+def _unique(path: Path) -> Path:
+    if not path.exists():
+        return path
+    for i in range(1, 10000):
+        cand = path.with_name(f"{path.stem} ({i}){path.suffix}")
+        if not cand.exists():
+            return cand
+    raise ServiceError("Too many files with the same name")

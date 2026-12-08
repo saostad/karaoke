@@ -1,0 +1,108 @@
+import numpy as np
+import pytest
+
+from karaoke import transcribe as tr
+from karaoke.lyrics import Word
+from karaoke.vocals import split_long, vocal_regions
+
+SR = 16000
+
+
+def _song() -> np.ndarray:
+    """0–2 s silence, 2–8 s 'singing', 8–12 s silence, 12–15 s singing."""
+    rng = np.random.default_rng(0)
+    a = np.zeros(15 * SR, dtype=np.float32)
+    for s, e in [(2, 8), (12, 15)]:
+        a[s * SR:e * SR] = 0.3 * rng.standard_normal((e - s) * SR)
+    return a
+
+
+def test_vocal_regions_and_split():
+    regions = vocal_regions(_song(), SR, threshold_ratio=0.1, min_gap_s=1.0)
+    assert len(regions) == 2
+    assert regions[0][0] == pytest.approx(1.75, abs=0.1)
+    assert regions[1][1] == pytest.approx(15.0, abs=0.1)
+    chunks = split_long(_song(), SR, regions, max_chunk_s=4)
+    assert all(b - a <= 4 + 1e-6 for a, b in chunks)
+    assert chunks[0][0] == regions[0][0] and chunks[-1][1] == regions[-1][1]
+
+
+def _opts(**kw):
+    base = dict(backend="faster-whisper", model_hf="h", model_mlx="m", model_faster="f",
+                compute_type="int8",
+                language="fa", beam_size=1, condition_on_previous=False, initial_prompt="",
+                suppress_words="موسیقی", max_words_per_line=3, vad_threshold=0.1,
+                vad_min_gap=1.0, chunk_seconds=28)
+    return tr.AsrOptions(**(base | kw))
+
+
+def test_music_only_chunk_is_retried_with_suppression(monkeypatch):
+    calls = []
+
+    def fake(audio, opts, banned):
+        calls.append(list(banned))
+        if not banned:  # Whisper's real failure mode on sung passages
+            return [[Word("موسیقی", 0.0, 1.0)]]
+        words = "بیا بنویسیم روی خاک".split()
+        return [[Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(words)]]
+
+    monkeypatch.setattr(tr, "_faster", fake)
+    lyrics, model_id, stats = tr.transcribe(_song(), _opts())
+    assert model_id == "faster-whisper:f"
+    assert stats.chunks == 2 and stats.retried_chunks == 2
+    assert calls == [[], ["موسیقی"], [], ["موسیقی"]]
+    # 4 words per passage, max 3 per line → split evenly 2 + 2; times shifted to song time
+    assert [ln.text for ln in lyrics.lines][:2] == ["بیا بنویسیم", "روی خاک"]
+    assert lyrics.lines[0].start == pytest.approx(1.75, abs=0.1)
+
+
+def test_passage_with_no_text_is_reported(monkeypatch):
+    monkeypatch.setattr(tr, "_faster", lambda audio, opts, banned: [])
+    lyrics, _, stats = tr.transcribe(_song(), _opts())
+    assert not lyrics.lines
+    assert len(stats.empty_chunks) == 2
+
+
+def test_silence_is_never_sent_to_whisper(monkeypatch):
+    monkeypatch.setattr(tr, "_faster", lambda *a: pytest.fail("called on silence"))
+    lyrics, _, stats = tr.transcribe(np.zeros(5 * SR, dtype=np.float32), _opts())
+    assert stats.chunks == 0 and not lyrics.lines
+
+
+def test_partial_music_answer_also_retried(monkeypatch):
+    def fake(audio, opts, banned):
+        if not banned:
+            return [[Word("موسیقی", 0.0, 1.0), Word("دیگر", 1.0, 1.5)]]
+        return [[Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate("بیا بنویسیم".split())]]
+
+    monkeypatch.setattr(tr, "_faster", fake)
+    lyrics, _, stats = tr.transcribe(_song(), _opts())
+    assert stats.retried_chunks == 2
+    assert lyrics.lines[0].text == "بیا بنویسیم"
+
+
+def test_looping_passage_is_decoded_again_with_guards(monkeypatch):
+    calls = []
+
+    def fake(audio, opts, banned, anti_repeat=False):
+        calls.append(anti_repeat)
+        text = "گلیس " * 40 if not anti_repeat else "بیا بنویسیم روی خاک"
+        return [[Word(w, i * 0.1, i * 0.1 + 0.1) for i, w in enumerate(text.split())]]
+
+    monkeypatch.setattr(tr, "_faster", fake)
+    lyrics, _, stats = tr.transcribe(_song(), _opts(suppress_words=""))
+    assert stats.loop_retries == 2 and calls == [False, True, False, True]
+    assert lyrics.lines[0].text == "بیا بنویسیم"
+
+
+def test_transformers_engine_keeps_passage_whole_with_estimated_timing(monkeypatch):
+    def fake(audio, opts, banned, anti_repeat=False):
+        n = len(audio) / SR
+        words = "بیا بنویسیم روی خاک رو درخت".split()
+        return [[Word(w, i * n / 6, (i + 1) * n / 6) for i, w in enumerate(words)]]
+
+    monkeypatch.setattr(tr, "_hf", fake)
+    lyrics, model_id, stats = tr.transcribe(_song(), _opts(backend="auto", suppress_words=""))
+    assert model_id == "transformers:h" and stats.estimated_timing
+    assert len(lyrics.lines) == 2 and len(lyrics.lines[0].words) == 6  # not split yet
+    assert lyrics.lines[0].start == pytest.approx(1.75, abs=0.1)
