@@ -67,6 +67,7 @@ const routes = [
   [/^#\/play\/(\w+)$/, viewPlayer],
   [/^#\/edit\/(\w+)$/, viewEditor],
   [/^#\/settings$/, viewSettings],
+  [/^#\/connect$/, viewConnect],  // the Karaoke menu's "Connect a phone or TV…"
   [/^#\/remote$/, viewRemote],
   [/^#\/add\?(.*)$/, viewAddLink],
 ];
@@ -156,6 +157,12 @@ async function aiAction(ev, after) {
     toast("Downloading the AI components…");
     after?.();
   } catch (e) { report(e, "Could not start the download"); }
+}
+
+// The Songs page with the phone / TV connection box (QR code and address) open.
+async function viewConnect() {
+  await viewLibrary();
+  document.getElementById("connect").click();
 }
 
 async function viewLibrary() {

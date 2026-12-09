@@ -45,7 +45,12 @@ class WorkerProcess:
         r, self._lifeline = os.pipe()
         # UTF-8 mode: Persian text in the worker's stdio and logs on every OS (Windows
         # would otherwise use its ANSI code page).
-        env = os.environ | {"PYTHONUTF8": "1"}
+        # The worker may run from another environment (the AI components); PYTHONPATH finds
+        # this copy of the app's code wherever it is installed.
+        code = str(Path(__file__).resolve().parent.parent)
+        paths = [code, *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+        env = os.environ | {"PYTHONUTF8": "1",
+                            "PYTHONPATH": os.pathsep.join(dict.fromkeys(paths))}
         extra: dict = {}
         if os.name == "nt":  # Windows can't pass file descriptors; it inherits one handle
             import msvcrt
@@ -54,6 +59,8 @@ class WorkerProcess:
             os.set_handle_inheritable(handle, True)
             extra["startupinfo"] = subprocess.STARTUPINFO(
                 lpAttributeList={"handle_list": [handle]})
+            # no console window of its own when the server runs from the Karaoke menu
+            extra["creationflags"] = subprocess.CREATE_NO_WINDOW
             env["KARAOKE_LIFELINE_HANDLE"] = str(handle)
         else:
             extra["pass_fds"] = (r,)

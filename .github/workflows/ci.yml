@@ -1,9 +1,9 @@
 name: CI
 
-# Tests on Windows, macOS and Linux; the downloadable app (Karaoke-<version>.zip) started on
-# a clean machine; the Windows installer and the Android TV app built. Every push to main
-# that passes all of it is published as a GitHub release, v<major>.<minor>.<run number>
-# (major.minor from pyproject.toml).
+# Tests on Windows, macOS and Linux, then each OS's installable app built and used the way a
+# user would (installed, opened, its menu's commands, quit, uninstalled), and the Android TV
+# app built. Every push to main that passes all of it is published as a GitHub release,
+# v<major>.<minor>.<run number> (major.minor from pyproject.toml).
 on:
   push:
     branches: [main]
@@ -27,9 +27,7 @@ jobs:
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync pytest -q
 
-  bundle:
-    # Built once on Linux, so the files keep their LF line endings, and used by every job
-    # below: what is tested is what is released.
+  version:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -39,140 +37,143 @@ jobs:
         run: |
           base=$(python3 -c 'import tomllib; v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]; print(".".join(v.split(".")[:2]))')
           echo "version=$base.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-      - run: python3 scripts/make_bundle.py dist --version "${{ steps.version.outputs.version }}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: zip
-          path: dist/Karaoke-*.zip
-          if-no-files-found: error
-          retention-days: 14
 
-  starter:
-    # What a user does: unzip, double-click the starter. It fetches uv, Python and the app,
-    # then the AI components are downloaded on demand (here via the Download button's API).
-    needs: bundle
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      KARAOKE_PORT: "8799"
-      BROWSER: "none-in-ci"  # --open finds no browser and only logs a warning
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: zip
-          path: dist
-      - name: Unzip the app
-        shell: bash
-        run: |
-          zip=$(ls dist/Karaoke-*.zip)
-          mkdir unpacked
-          # unzip keeps karaoke.sh runnable; Windows doesn't need that, Python's zipfile will do
-          (cd unpacked && unzip -q "../$zip") || python -m zipfile -e "$zip" unpacked
-      - name: Start the app with the starter (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $env:KARAOKE_DATA_DIR = "$env:RUNNER_TEMP\karaoke-data"
-          New-Item -ItemType Directory -Force $env:KARAOKE_DATA_DIR | Out-Null
-          Set-Content "$env:KARAOKE_DATA_DIR\settings.json" '{"tv_discovery": false}'
-          Start-Process cmd -ArgumentList '/c', 'unpacked\Karaoke\Karaoke.cmd > starter.log 2>&1'
-      - name: Start the app with the starter (macOS, Linux)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          export KARAOKE_DATA_DIR="$RUNNER_TEMP/karaoke-data"
-          mkdir -p "$KARAOKE_DATA_DIR"
-          echo '{"tv_discovery": false}' > "$KARAOKE_DATA_DIR/settings.json"
-          nohup ./unpacked/Karaoke/karaoke.sh > starter.log 2>&1 &
-      - name: The app answers, then installs its AI components
-        shell: bash
-        run: |
-          base="http://localhost:$KARAOKE_PORT"
-          for i in $(seq 1 180); do curl -sf -o /dev/null "$base/api/songs" && break; sleep 2; done
-          curl -sf "$base/api/runtime" || { echo "app did not start"; cat starter.log; exit 1; }
-          echo; curl -sf -X POST "$base/api/runtime/install" > /dev/null
-          for i in $(seq 1 450); do
-            state=$(curl -sf "$base/api/runtime" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])" 2>/dev/null \
-              || curl -sf "$base/api/runtime" | python -c "import json,sys; print(json.load(sys.stdin)['state'])")
-            [ "$state" = ready ] || [ "$state" = error ] && break
-            sleep 2
-          done
-          curl -sf "$base/api/runtime"; echo
-          [ "$state" = ready ] || { echo "AI components did not install"; cat starter.log; exit 1; }
-      - name: Starter log
-        if: always()
-        shell: bash
-        run: cat starter.log || true
-
-  windows-installer:
-    # Karaoke-Setup-<version>.exe (Inno Setup, preinstalled on the runner), installed,
-    # started and uninstalled here the way a user would.
-    needs: bundle
+  windows:
+    # Karaoke-Setup-<version>.exe: Karaoke.exe (C#, compiled with the csc.exe that comes with
+    # Windows) and the app's code, packed by Inno Setup (preinstalled on the runner).
+    needs: version
     runs-on: windows-latest
     env:
-      VERSION: ${{ needs.bundle.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
       KARAOKE_PORT: "8798"
-      BROWSER: "none-in-ci"
+      BROWSER: "none-in-ci"  # no browser here: opening it only shows a notice
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: zip
-          path: dist
-      - name: Build the installer
+      - name: Build Karaoke.exe and the installer
         shell: pwsh
         run: |
-          Expand-Archive "dist\Karaoke-$env:VERSION.zip" unpacked
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DBundleDir=$PWD\unpacked\Karaoke" "/DOutputDir=$PWD\installer-out" installer\karaoke.iss
+          python scripts/make_bundle.py windows --version $env:VERSION --out dist
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize+ `
+            /out:dist\windows\Karaoke.exe /win32icon:launchers\karaoke.ico `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll installer\KaraokeLauncher.cs
+          if ($LASTEXITCODE) { throw "csc failed with exit code $LASTEXITCODE" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DBundleDir=$PWD\dist\windows" "/DOutputDir=$PWD\installer-out" installer\karaoke.iss
           if ($LASTEXITCODE) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
           Get-ChildItem installer-out
-      - name: Install, start and uninstall it
+      - name: Install, open, use the menu, quit, uninstall
         shell: pwsh
         run: |
-          $setup = "$PWD\installer-out\Karaoke-Setup-$env:VERSION.exe"
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\install.log" -Wait -PassThru
+          $data = "$env:RUNNER_TEMP\karaoke-data"
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content "$data\settings.json" '{"tv_discovery": false}'
+          $env:KARAOKE_DATA_DIR = $data
+          $p = Start-Process "installer-out\Karaoke-Setup-$env:VERSION.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\install.log" -Wait -PassThru
           if ($p.ExitCode) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Karaoke"
-          foreach ($f in "$app\Karaoke.cmd", "$app\karaoke.ico", "$app\app\uv.lock", "$app\app\karaoke\server.py",
-                         "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Karaoke.lnk", "$app\unins000.exe") {
+          foreach ($f in "$app\Karaoke.exe", "$app\app\karaoke\tray.py", "$app\unins000.exe",
+                         "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Karaoke.lnk") {
             if (-not (Test-Path $f)) { throw "missing after install: $f" }
           }
-
-          $env:KARAOKE_DATA_DIR = "$env:RUNNER_TEMP\karaoke-data"
-          New-Item -ItemType Directory -Force $env:KARAOKE_DATA_DIR | Out-Null
-          Set-Content "$env:KARAOKE_DATA_DIR\settings.json" '{"tv_discovery": false}'
-          $server = Start-Process cmd -ArgumentList '/c', "$app\Karaoke.cmd > $PWD\installed.log 2>&1" -PassThru
-          $up = $false
-          for ($i = 0; $i -lt 180 -and -not $up; $i++) {
-            try { Invoke-RestMethod "http://localhost:$env:KARAOKE_PORT/api/runtime" | Out-Null; $up = $true }
-            catch { Start-Sleep 2 }
-          }
-          taskkill /T /F /PID $server.Id | Out-Null
-          Get-Content installed.log
-          if (-not $up) { throw "the installed app did not start" }
-
-          Start-Sleep 3  # let the stopped processes release their files
+          Start-Process "$app\Karaoke.exe"  # what the Start menu shortcut does
+          python scripts/ci_check_app.py running $data $env:KARAOKE_PORT "$app\app" --expect-icon
+          if ($LASTEXITCODE) { throw "the installed app failed its checks" }
+          $q = Start-Process "$app\Karaoke.exe" -ArgumentList '--quit' -Wait -PassThru
+          if ($q.ExitCode) { Get-Content "$data\logs\launcher.log"; throw "Karaoke.exe --quit exited with $($q.ExitCode)" }
+          python scripts/ci_check_app.py quit $data $env:KARAOKE_PORT
+          if ($LASTEXITCODE) { throw "Karaoke did not quit" }
           Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
           for ($i = 0; $i -lt 30 -and (Test-Path $app); $i++) { Start-Sleep 2 }
           if (Test-Path $app) { Get-ChildItem -Recurse $app | Select-Object -First 30 FullName; throw "uninstall left files behind" }
-          if (-not (Test-Path "$env:KARAOKE_DATA_DIR\settings.json")) { throw "uninstall removed the user's data" }
+          if (-not (Test-Path "$data\settings.json")) { throw "uninstall removed the user's data" }
+      - name: Logs
+        if: always()
+        shell: bash
+        run: tail -n 60 "$RUNNER_TEMP"/karaoke-data/logs/*.log || echo "no logs"
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-installer
+          name: windows
           path: installer-out/Karaoke-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  macos:
+    # Karaoke-<version>-macOS.dmg with Karaoke.app (a menu bar app).
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      KARAOKE_PORT: "8797"
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/make_bundle.py macos --version "$VERSION" --out dist
+      - name: Install from the disk image, open, use the menu, quit, uninstall
+        run: |
+          data="$RUNNER_TEMP/karaoke-data"
+          mkdir -p "$data" ~/Applications
+          echo '{"tv_discovery": false}' > "$data/settings.json"
+          mnt=$(hdiutil attach -nobrowse -readonly "dist/Karaoke-$VERSION-macOS.dmg" | tail -1 | awk -F'\t' '{print $NF}')
+          cp -R "$mnt/Karaoke.app" ~/Applications/   # what dragging it to Applications does
+          hdiutil detach -quiet "$mnt"
+          app=~/Applications/Karaoke.app
+          open --env KARAOKE_DATA_DIR="$data" --env KARAOKE_PORT="$KARAOKE_PORT" --env BROWSER=none-in-ci "$app"
+          python3 scripts/ci_check_app.py running "$data" "$KARAOKE_PORT" "$app/Contents/Resources/app" --expect-icon
+          KARAOKE_DATA_DIR="$data" "$app/Contents/MacOS/Karaoke" --quit
+          python3 scripts/ci_check_app.py quit "$data" "$KARAOKE_PORT"
+          rm -rf "$app"   # uninstalling is moving it to the Trash
+      - name: Logs
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP"/karaoke-data/logs/*.log || echo "no logs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/Karaoke-*-macOS.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    # Karaoke-<version>-Linux.tar.gz: install.sh adds Karaoke to the app menu. The runner
+    # has no display, so this also checks that Karaoke runs without its tray icon.
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      KARAOKE_PORT: "8796"
+      BROWSER: "none-in-ci"
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/make_bundle.py linux --version "$VERSION" --out dist
+      - name: Install, start, use the menu, quit, uninstall
+        run: |
+          export KARAOKE_DATA_DIR="$RUNNER_TEMP/karaoke-data"
+          mkdir -p "$KARAOKE_DATA_DIR" unpacked
+          echo '{"tv_discovery": false}' > "$KARAOKE_DATA_DIR/settings.json"
+          tar xzf "dist/Karaoke-$VERSION-Linux.tar.gz" -C unpacked
+          ./unpacked/Karaoke/install.sh   # installs and starts it
+          dest=~/.local/share/karaoke
+          test -f ~/.local/share/applications/karaoke.desktop
+          python3 scripts/ci_check_app.py running "$KARAOKE_DATA_DIR" "$KARAOKE_PORT" "$dest/app"
+          "$dest/karaoke.sh" --quit
+          python3 scripts/ci_check_app.py quit "$KARAOKE_DATA_DIR" "$KARAOKE_PORT"
+          "$dest/uninstall.sh" --yes
+          test ! -e "$dest" && test ! -e ~/.local/share/applications/karaoke.desktop
+          test -f "$KARAOKE_DATA_DIR/settings.json"   # the user's data stays
+      - name: Logs
+        if: always()
+        run: tail -n 60 "$RUNNER_TEMP"/karaoke-data/logs/*.log || echo "no logs"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/Karaoke-*-Linux.tar.gz
           if-no-files-found: error
           retention-days: 14
 
   apk:
     # The Android TV / Android app, signed with the release key so each release installs
     # over the previous one.
-    needs: bundle
+    needs: version
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ needs.bundle.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -214,12 +215,12 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, bundle, starter, windows-installer, apk]
+    needs: [test, version, windows, macos, linux, apk]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.bundle.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
       GH_TOKEN: ${{ github.token }}
       COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
     steps:
@@ -230,7 +231,7 @@ jobs:
       - name: Publish the release
         run: |
           ls -l assets
-          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-$VERSION.zip" "Karaoke-TV-$VERSION.apk"; do
+          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-$VERSION-macOS.dmg" "Karaoke-$VERSION-Linux.tar.gz" "Karaoke-TV-$VERSION.apk"; do
             [ -f "assets/$f" ] || { echo "::error::$f was not built"; exit 1; }
           done
           {
@@ -240,11 +241,14 @@ jobs:
             echo
             echo "| File | For |"
             echo "| --- | --- |"
-            echo "| **Karaoke-Setup-$VERSION.exe** | Windows 10 and 11 (64-bit). Run it, then start Karaoke from the Start menu. If SmartScreen warns, choose *More info → Run anyway*. |"
-            echo "| **Karaoke-$VERSION.zip** | macOS and Linux (or Windows without installing). Unzip, then double-click \`Karaoke.command\` (macOS), run \`./karaoke.sh\` (Linux) or double-click \`Karaoke.cmd\` (Windows). |"
-            echo "| **Karaoke-TV-$VERSION.apk** | Android TV, Google TV and Android phones and tablets. The player and remote: it finds the Karaoke app on your computer over Wi-Fi. |"
+            echo "| **Karaoke-Setup-$VERSION.exe** | Windows 10 and 11. Run it (if SmartScreen warns: *More info → Run anyway*), then start Karaoke from the Start menu. |"
+            echo "| **Karaoke-$VERSION-macOS.dmg** | macOS 11 or later. Open it and drag Karaoke to Applications. The first time, macOS may block it: open **System Settings → Privacy & Security** and choose **Open Anyway**. |"
+            echo "| **Karaoke-$VERSION-Linux.tar.gz** | Linux. Unpack it and run \`./install.sh\`: Karaoke appears in the app menu. |"
+            echo "| **Karaoke-TV-$VERSION.apk** | Android TV, Google TV and Android phones and tablets: the player and remote. It finds Karaoke on your computer over Wi-Fi. |"
             echo
-            echo "The computer app is the server: it processes the songs and serves them to the browser, phones and the TV app. It is a small download; the first start fetches Python and the app's libraries (about 130 MB) and the first song the AI components for that computer (about 400 MB, over 2 GB with an NVIDIA GPU)."
+            echo "On the computer, Karaoke lives in the menu bar (macOS), next to the clock (Windows) or in the tray (Linux): start and stop it there, open it, open Settings, connect a phone or TV, or have it start when you log in. Stopping it ends the server, so it uses no memory or CPU until you start it again."
+            echo
+            echo "The app is a small download; the first start fetches Python and the app's libraries (about 130 MB) and the first song the AI components for that computer (about 400 MB, over 2 GB with an NVIDIA GPU). Uninstalling keeps your songs in the Karaoke folder in your home folder."
             echo
             echo "**Installing the APK:** on the TV, allow *Install unknown apps* for the app you open the file with (for example a file manager or Downloader), or from a computer run \`adb install -r Karaoke-TV-$VERSION.apk\`. Later releases install over it."
           } > notes.md

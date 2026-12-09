@@ -58,39 +58,58 @@ song with the same name, and the transcription step is skipped.
 
 ## Install (Windows, macOS, Linux)
 
-The app is a small download (about 0.2 MB). Everything else downloads on your computer when
-it is first needed, picked for that computer, and lives in your `Karaoke` folder
-(`%USERPROFILE%\Karaoke` on Windows, `~/Karaoke` elsewhere). No admin rights are needed.
+Karaoke installs like any other app, for your user only and without admin rights. The
+download is small (about 1 MB); everything else downloads on your computer when it is first
+needed, picked for that computer, into your `Karaoke` folder (`%USERPROFILE%\Karaoke` on
+Windows, `~/Karaoke` elsewhere), which also holds your songs.
 
 Download the latest release from the repository's **Releases** page. Every push to `main`
-that passes CI publishes one (`v0.1.<build>`) with three files:
+that passes CI publishes one (`v0.1.<build>`):
 
-| File | For |
+| File | Install | Uninstall |
+| --- | --- | --- |
+| `Karaoke-Setup-<version>.exe` (Windows 10/11) | Run it (if SmartScreen warns: *More info → Run anyway*). Karaoke starts and is in the Start menu. | Settings → Apps → Karaoke → Uninstall, or **Uninstall Karaoke…** in its menu |
+| `Karaoke-<version>-macOS.dmg` (macOS 11+) | Open it and drag Karaoke to Applications, then open Karaoke. The first time, macOS may block it (it isn't notarized by Apple): System Settings → Privacy & Security → **Open Anyway**. | **Uninstall Karaoke…** in its menu, or drag it from Applications to the Trash |
+| `Karaoke-<version>-Linux.tar.gz` | Unpack it and run `./install.sh`. Karaoke starts and is in the app menu. | **Uninstall Karaoke** in the app menu, or `~/.local/share/karaoke/uninstall.sh` |
+| `Karaoke-TV-<version>.apk` | The Android TV / Google TV app (also on Android phones and tablets); see [Google TV / Android TV app](#google-tv--android-tv-app) | Like any Android app |
+
+Uninstalling keeps your songs and settings; the Windows and Linux uninstallers offer to
+delete the downloaded components too (delete the `Karaoke` folder to remove everything).
+
+### The Karaoke menu
+
+The computer app is the server: it processes the songs, and the browser, phones and the TV
+app connect to it. It lives in the **menu bar** (macOS), **next to the clock** (Windows) or
+in the **tray** (Linux), and the menu there has:
+
+| Item | What it does |
 | --- | --- |
-| `Karaoke-Setup-<version>.exe` | Windows 10/11 (64-bit): installs for your user only, no admin rights, with a Start menu shortcut. Uninstalling keeps your songs. |
-| `Karaoke-<version>.zip` | macOS and Linux, or Windows without installing |
-| `Karaoke-TV-<version>.apk` | The Android TV / Google TV app (also runs on Android phones and tablets); see [Google TV / Android TV app](#google-tv--android-tv-app) |
+| *Karaoke is running at http://192.168.0.10:8765/* | The state, and the address phones and the TV use |
+| Open Karaoke | The Songs page in your browser (clicking the icon does this on Windows) |
+| Connect a phone or TV… | The QR code and address for a phone, and whether the TV app can find this computer |
+| Stop server / Start server, Restart server | Stopping ends the server and the AI worker, so they use no memory or CPU; only the small icon stays (about 40 MB, no CPU) |
+| Settings… | All settings, in the browser |
+| Open Karaoke folder, Show log | Your songs and settings; the log for when something goes wrong |
+| Start Karaoke when I log in | Starts it quietly at login |
+| Uninstall Karaoke… | See above |
+| Quit Karaoke | Stops the server and removes the icon |
 
-The computer app is the server (it processes the songs); the TV app and phones connect to it.
+Starting Karaoke again while it runs opens the browser. If something goes wrong (the port is
+taken, the server stops unexpectedly), the menu says so and a notification explains it.
+When Windows asks whether Python may use the network, allow **Private networks** so phones
+and the TV app can connect. On a Linux desktop without a tray (GNOME without the
+AppIndicator extension) Karaoke runs without the icon; stop it with
+`~/.local/share/karaoke/karaoke.sh --quit`.
 
-1. **Windows:** run `Karaoke-Setup-<version>.exe` (if SmartScreen warns, choose *More info →
-   Run anyway*), then start **Karaoke** from the Start menu. **macOS, Linux:** unzip
-   `Karaoke-<version>.zip` anywhere, for example your Desktop.
-2. Double-click the starter (the installer's shortcut does this for you):
-   - **Windows:** `Karaoke.cmd`. If Windows warns about a file from the internet, choose
-     *More info → Run anyway*. When Windows asks whether Python may use the network, allow
-     **Private networks** so your phone and the TV app can connect.
-   - **macOS:** `Karaoke.command`. The first time, macOS may refuse to open a downloaded
-     script: right-click it, choose **Open**, then **Open** again.
-   - **Linux:** run `./karaoke.sh` in a terminal.
-3. The app opens in your browser at <http://localhost:8765>. Keep the starter's window open
-   while you use the app; close it (or press Ctrl+C) to stop.
+From a terminal or a script: `karaoke tray --server start|stop|restart` and
+`karaoke tray --quit` control the running app (`Karaoke.exe --quit`,
+`Karaoke.app/Contents/MacOS/Karaoke --quit` or `karaoke.sh --quit` in the installed app).
 
 What downloads, and when (measured 2026-12-08 on an M1 Pro, empty caches):
 
 | When | What | Size |
 | --- | --- | --- |
-| First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none) | about 130 MB; the app opens about 15 s after the double-click |
+| First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none); a progress window (Windows) or notification (macOS, Linux) shows meanwhile | about 130 MB; the app opens about 15 s after the double-click |
 | First song | The AI components, built for this computer: Apple GPU (MLX) on a Mac with Apple Silicon, NVIDIA GPU (CUDA 13.2 PyTorch) on a Windows PC that has one with a current driver, otherwise CPU | 389 MB on a Mac (30 s); over 2 GB for the NVIDIA build. Progress shows on the Songs page and the TV |
 | First use of each model | The AI models (vocal separation, transcription, word timing) | about 5 GB in total |
 
@@ -100,23 +119,31 @@ used on an NVIDIA GPU, where it takes well under a minute). Settings → AI comp
 force the CPU or NVIDIA build or turn off the automatic download (then press Download there).
 
 Songs are processed in the background, one at a time, and keep going if you close the
-browser tab. To remove the app, delete its folder and your `Karaoke` folder (that also
-deletes your songs).
+browser tab.
 
 ### For developers
 
 ```sh
 uv sync --extra ai        # the app plus the AI libraries in one environment
-uv run karaoke serve      # http://localhost:8765; the worker uses this environment
+uv run karaoke tray       # the desktop app: the menu icon, which runs the server
+uv run karaoke serve      # or only the server: http://localhost:8765
 uv run pytest             # tests
-uv run python scripts/make_bundle.py   # dist/Karaoke-<version>.zip
+uv run python scripts/make_bundle.py linux macos windows   # the installable apps, in dist/
 ```
 
-Releases are built by `.github/workflows/ci.yml`: the zip on Linux, the Windows installer
-from it with Inno Setup (`installer/karaoke.iss`; CI installs, starts and uninstalls it), and
-the TV app signed with the release key from the `KARAOKE_KEYSTORE_BASE64` and
-`KARAOKE_KEYSTORE_PASSWORD` secrets (alias `karaoke`). Keep a backup of that key: Android only
-installs an update over the TV app when it is signed with the same key.
+The installed apps are a launcher plus the app's code: `Karaoke.exe` (`installer/
+KaraokeLauncher.cs`), `Karaoke.app` and `karaoke.sh` (`launchers/karaoke.sh`) set up uv and
+the app's environment in `Karaoke/runtime/app-env`, then run `python -m karaoke tray`
+(`karaoke/tray.py`). The menu runs the server as a child process (`karaoke serve
+--control-stdin`) that stops when told to on its stdin or when the menu goes away.
+
+Releases are built by `.github/workflows/ci.yml`. Each OS's job builds its app, then installs
+it, opens it, checks its menu icon, installs the AI components, stops and starts the server
+through the menu, quits and uninstalls it (`scripts/ci_check_app.py`). The Windows installer
+is Inno Setup (`installer/karaoke.iss`). The TV app is signed with the release key from the
+`KARAOKE_KEYSTORE_BASE64` and `KARAOKE_KEYSTORE_PASSWORD` secrets (alias `karaoke`). Keep a
+backup of that key: Android only installs an update over the TV app when it is signed with
+the same key.
 
 The app's dependencies are only the server side (`pyproject.toml` dependencies); the AI
 libraries are the `ai` extra (`cuda` adds the NVIDIA build on Windows). When the app's own
@@ -271,5 +298,5 @@ Data lives in `~/Karaoke` (`karaoke.db`, `songs/<id>/` stems, `uploads/` with do
 in `uploads/links/`, `models/`).
 
 yt-dlp has to keep up with YouTube changes. If links stop working, update it with
-`uv lock --upgrade-package yt-dlp && uv sync --extra ai` (the starter and the AI components
+`uv lock --upgrade-package yt-dlp && uv sync --extra ai` (the installed app and the AI components
 pick up the new lock file on their next start).

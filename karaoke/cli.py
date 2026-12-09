@@ -1,10 +1,12 @@
-"""Command line: `karaoke serve`, `karaoke add <files, folders or links>`."""
+"""Command line: `karaoke tray` (the desktop app), `karaoke serve`, `karaoke add <...>`."""
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
+import threading
 from pathlib import Path
 
 
@@ -23,17 +25,34 @@ class _ExtraFormatter(logging.Formatter):
         return base
 
 
-def setup_logging(level: str = "INFO") -> None:
-    handler = logging.StreamHandler()
-    handler.setFormatter(_ExtraFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s",
-                                         "%H:%M:%S"))
-    logging.basicConfig(level=level, handlers=[handler], force=True)
+def setup_logging(level: str = "INFO", log_file: Path | None = None) -> None:
+    """Log to the console when there is one, and to log_file (the desktop app's log)."""
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:  # pythonw (the desktop app on Windows) has no console
+        handlers.append(logging.StreamHandler())
+    if log_file is not None:
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    fmt = _ExtraFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s", "%H:%M:%S")
+    for handler in handlers:
+        handler.setFormatter(fmt)
+    logging.basicConfig(level=level, handlers=handlers, force=True)
 
 
-def _open_when_up(port: int, wait_seconds: float = 60.0) -> None:
+def _stop_on_stdin(server, stream) -> None:
+    """serve --control-stdin: stop when the Karaoke menu says "stop" or goes away (its end of
+    the pipe closes however it ends), so a server is never left running on its own."""
+    reason = "the Karaoke menu closed"
+    for line in stream:
+        if line.strip() == "stop":
+            reason = "asked by the Karaoke menu"
+            break
+    logging.getLogger(__name__).info("stopping the server", extra={"reason": reason})
+    server.should_exit = True
+
+
+def _open_when_up(port: int, wait_seconds: float) -> None:
     """Open http://localhost:<port> in the browser as soon as the server accepts connections."""
     import socket
-    import threading
     import time
     import webbrowser
 
@@ -68,6 +87,20 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8765)
     p_serve.add_argument("--open", action="store_true",
                          help="Open the app in the web browser once it is running")
+    p_serve.add_argument("--control-stdin", action="store_true",
+                         help=argparse.SUPPRESS)  # run by the Karaoke menu (karaoke tray)
+    p_tray = sub.add_parser(
+        "tray", help="Start the desktop app: an icon in the menu bar (macOS), next to the "
+                     "clock (Windows) or in the tray (Linux) that starts, stops and "
+                     "configures the server")
+    p_tray.add_argument("--port", type=int, default=int(os.environ.get("KARAOKE_PORT", 8765)),
+                        help="server port (default: $KARAOKE_PORT or 8765)")
+    p_tray.add_argument("--background", action="store_true",
+                        help="started at login: don't open the browser")
+    p_tray.add_argument("--quit", action="store_true",
+                        help="quit the running Karaoke menu and its server")
+    p_tray.add_argument("--server", choices=["start", "stop", "restart"],
+                        help="start, stop or restart the server of the running Karaoke menu")
     p_add = sub.add_parser("add", help="Add and process files, folders or YouTube links")
     p_add.add_argument("paths", nargs="+", help="audio/video files, folders, or https:// links")
     p_add.add_argument("--from-step", default=None,
@@ -77,22 +110,18 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # Persian text in a Windows console or log file
         if stream is not None and hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if args.cmd == "tray":
+        from . import tray
+
+        if args.quit or args.server:
+            setup_logging()
+            return tray.quit_running(args.port) if args.quit else tray.tell_running(args.server)
+        return tray.main(args.port, background=args.background)  # sets up its own log
     setup_logging()
 
     if args.cmd == "serve":
-        import uvicorn
-
-        from .config import Settings
-        from .server import create_app
-
-        if args.open:
-            _open_when_up(args.port)
-        # Open pages keep a live event stream for the remote; without a limit the server
-        # would wait for every tab to close before it could stop.
-        uvicorn.run(create_app(announce_port=args.port), host=args.host, port=args.port,
-                    log_level="info",
-                    timeout_graceful_shutdown=Settings()["shutdown_timeout"])
-        return 0
+        return serve(args.host, args.port, open_browser=args.open,
+                     control_stdin=args.control_stdin)
 
     from .config import Settings
     from .pipeline import Pipeline
@@ -135,6 +164,28 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  NOTICE: {n}")
             print(f"  ready: {len(done['lyrics']['data']['lines'])} lyric lines")
     return 1 if failures else 0
+
+
+def serve(host: str, port: int, open_browser: bool = False, control_stdin: bool = False) -> int:
+    import uvicorn
+
+    from .config import Settings
+    from .server import create_app
+
+    settings = Settings()
+    if open_browser:
+        _open_when_up(port, settings["server_start_timeout"])
+    # Open pages keep a live event stream for the remote; without a limit the server would
+    # wait for every tab to close before it could stop. Run by the Karaoke menu, requests
+    # aren't logged one by one: its log file would grow for as long as the app runs.
+    server = uvicorn.Server(uvicorn.Config(
+        create_app(announce_port=port), host=host, port=port, log_level="info",
+        access_log=not control_stdin, timeout_graceful_shutdown=settings["shutdown_timeout"]))
+    if control_stdin:
+        threading.Thread(target=_stop_on_stdin, args=(server, sys.stdin), name="control",
+                         daemon=True).start()
+    server.run()
+    return 0
 
 
 if __name__ == "__main__":

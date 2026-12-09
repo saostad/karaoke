@@ -267,6 +267,17 @@ FIELDS: tuple[Field, ...] = (
     Field("countdown_seconds", "Count down from", 3, "int",
           "Number the countdown starts at, one number per second (3 = 3, 2, 1).",
           min=1, max=10, group="Display"),
+    # Desktop app (the Karaoke menu: menu bar on macOS, next to the clock on Windows)
+    Field("open_browser", "Open Karaoke in the browser when it starts", True, "bool",
+          "When you start Karaoke from its icon, the Start menu or the app menu, the Songs "
+          "page opens in your web browser. Not when it starts at login.", group="Desktop app"),
+    Field("server_start_timeout", "Server start wait (seconds)", 60.0, "float",
+          "How long the Karaoke menu waits for the server to answer after starting it before "
+          "it reports a problem.", min=5.0, max=600.0, group="Desktop app"),
+    Field("server_stop_timeout", "Server stop wait (seconds)", 15.0, "float",
+          "How long Stop and Quit wait for the server to finish (it lets open pages "
+          "disconnect and the AI worker exit) before closing it forcibly.", min=1.0,
+          max=600.0, group="Desktop app"),
 )
 
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
