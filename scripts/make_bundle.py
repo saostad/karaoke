@@ -88,6 +88,11 @@ def build_macos_app(out: Path, version: str) -> Path:
         "LSRequiresNativeExecution": True,
         "LSArchitecturePriority": ["arm64", "x86_64"],
         "NSHighResolutionCapable": True,
+        # macOS asks once whether Karaoke may use the local network; without a yes, the TV app
+        # can't find the server
+        "NSLocalNetworkUsageDescription":
+            "Karaoke uses your local network so your TV and phones can find it and play songs.",
+        "NSBonjourServices": ["_karaoke._tcp"],  # karaoke/discovery.py SERVICE_TYPE
     }))
     return app
 

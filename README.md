@@ -132,7 +132,9 @@ in the **tray** (Linux), and the menu there has:
 Starting Karaoke again while it runs opens the browser. If something goes wrong (the port is
 taken, the server stops unexpectedly), the menu says so and a notification explains it.
 When Windows asks whether Python may use the network, allow **Private networks** so phones
-and the TV app can connect. On a Linux desktop without a tray (GNOME without the
+and the TV app can connect. When macOS asks whether Karaoke may find devices on the local
+network, choose **Allow** (to change it later: System Settings → Privacy & Security → Local
+Network), or the TV app can't find the server. On a Linux desktop without a tray (GNOME without the
 AppIndicator extension) Karaoke runs without the icon; stop it with
 `~/.local/share/karaoke/karaoke.sh --quit`.
 

@@ -24,6 +24,10 @@ FAKE_SERVER = textwrap.dedent("""
         time.sleep(60)
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/api/connect" and mode == "slow-address":
+                time.sleep(0.8)
+            if self.path == "/api/connect" and mode == "no-address":
+                return self.send_error(500)
             body = {"/api/runtime": {"state": "ready"},
                     "/api/connect": {"urls": [f"http://192.168.0.10:{port}/"]}}.get(self.path)
             self.send_response(200 if body else 404)
@@ -116,6 +120,24 @@ def test_start_then_stop_leaves_nothing_running(fake, tmp_path):
     assert tray.probe(ctl.port) is None and ctl._proc is None
     assert rec.states == ["starting", "running", "stopping", "stopped"]
     assert all(n is None for _, n in rec.changes)
+
+
+def test_the_address_is_shown_after_a_slow_first_start(fake, monkeypatch):
+    monkeypatch.setattr(tray, "PROBE_TIMEOUT", 0.4)  # shorter than the address takes
+    ctl, rec = fake("slow-address")
+    ctl.start()
+    assert wait_for(lambda: ctl.status.state == "running")
+    assert ctl.status.address.startswith("http://192.168.0.10:")
+    assert rec.changes[-1][1] is None
+    ctl.stop()
+
+
+def test_the_user_is_told_when_the_address_is_unknown(fake):
+    ctl, rec = fake("no-address")
+    ctl.start()
+    assert wait_for(lambda: ctl.status.state == "running")
+    assert ctl.status.address == "" and "Connect a phone or TV" in rec.changes[-1][1]
+    ctl.stop()
 
 
 def test_restart_starts_a_new_process(fake):

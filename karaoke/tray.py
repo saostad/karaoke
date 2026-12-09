@@ -174,10 +174,11 @@ class ServerControl:
         deadline = time.monotonic() + timeout
         while proc.poll() is None:
             if probe(self.port) is not None:
-                address = self._address()
+                # The first start after an install or update is slow: give it the rest of the wait
+                address, notice = self._address(max(PROBE_TIMEOUT, deadline - time.monotonic()))
                 with self._lock:
                     if not self._stopping:
-                        self._set(Status("running", address=address))
+                        self._set(Status("running", address=address), notice)
                 log.info("server is running", extra={"port": self.port, "address": address})
                 break
             if time.monotonic() > deadline:
@@ -205,16 +206,18 @@ class ServerControl:
                   f"The Karaoke server stopped unexpectedly (exit code {code}). See the logs "
                   "(Show logs), then start it again from the menu.")
 
-    def _address(self) -> str:
+    def _address(self, timeout: float) -> tuple[str, str | None]:
+        """The address for phones and the TV ("" without a network), and a notice if unknown."""
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/api/connect",
-                                        timeout=PROBE_TIMEOUT) as resp:
+                                        timeout=timeout) as resp:
                 urls = json.loads(resp.read()).get("urls") or []
         except (OSError, ValueError) as exc:
             log.warning("could not get the phone and TV address", exc_info=True,
                         extra={"fallback": True, "error": str(exc)})
-            return ""
-        return urls[0] if urls else ""
+            return "", ("Karaoke is running, but its address for phones and the TV couldn't be "
+                        "read. Choose Connect a phone or TV… to see it.")
+        return (urls[0] if urls else ""), None
 
     def stop(self) -> None:
         with self._lock:
