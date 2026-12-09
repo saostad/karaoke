@@ -372,6 +372,11 @@ class Pipeline:
                                "passages": stats.empty_chunks})
             self._add_notice(song["id"], f"{len(stats.empty_chunks)} sung passage(s) could not "
                              f"be transcribed (at {where}). Add those lines in the lyrics editor.")
+        if stats.unsupported_options:
+            self._add_notice(song["id"], f"{opts.model_hf} does not support "
+                             f"{' or '.join(stats.unsupported_options)}, so it was used "
+                             "without; it may write words during music or in the wrong "
+                             "language.")
         if stats.implausible_chunks:
             where = ", ".join(f"{int(a // 60)}:{int(a % 60):02d}"
                               for a, _ in stats.implausible_chunks)

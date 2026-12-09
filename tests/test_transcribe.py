@@ -102,7 +102,10 @@ def test_transformers_engine_keeps_passage_whole_with_estimated_timing(monkeypat
         return [[Word(w, i * n / 6, (i + 1) * n / 6) for i, w in enumerate(words)]]
 
     monkeypatch.setattr(tr, "_hf", fake)
+    monkeypatch.setattr(tr, "hf_capabilities", lambda opts: {"timestamps": True,
+                                                            "language": True})
     lyrics, model_id, stats = tr.transcribe(_song(), _opts(backend="auto", suppress_words=""))
+    assert not stats.unsupported_options
     assert model_id == "transformers:h" and stats.estimated_timing
     assert len(lyrics.lines) == 2 and len(lyrics.lines[0].words) == 6  # not split yet
     assert lyrics.lines[0].start == pytest.approx(1.75, abs=0.1)
@@ -129,3 +132,22 @@ def test_text_too_long_to_have_been_sung_is_dropped_and_reported(monkeypatch):
     assert len(stats.implausible_chunks) == 1
     assert stats.implausible_chunks[0][0] == pytest.approx(11.75, abs=0.3)
     assert not stats.empty_chunks
+
+
+def test_model_without_timestamp_or_language_support_falls_back_visibly(monkeypatch):
+    """BuzzASR/persian ships an old generation config; transformers refuses both options."""
+    seen = []
+
+    def fake_hf(audio, opts, banned, anti_repeat=False):
+        if opts.hf_timestamps or opts.hf_force_language:  # what transformers does
+            raise ValueError("The generation config is outdated")
+        seen.append(True)
+        return [[Word("بیا", 0.0, 0.5)]]
+
+    monkeypatch.setattr(tr, "_hf", fake_hf)
+    monkeypatch.setattr(tr, "hf_capabilities", lambda opts: {"timestamps": False,
+                                                            "language": False})
+    lyrics, _, stats = tr.transcribe(_song(), _opts(backend="transformers", hf_timestamps=True,
+                                                    hf_force_language=True))
+    assert stats.unsupported_options == ["timestamp mode", "setting the language"]
+    assert seen and lyrics.lines

@@ -27,7 +27,7 @@ import math
 import re
 import threading
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -77,6 +77,8 @@ class AsrStats:
     empty_chunks: list[tuple[float, float]] = field(default_factory=list)
     # Passages whose text was far too long to have been sung in them (made-up text).
     implausible_chunks: list[tuple[float, float]] = field(default_factory=list)
+    # Settings that were on but the model does not support, so they were skipped.
+    unsupported_options: list[str] = field(default_factory=list)
     estimated_timing: bool = False  # word times are spread evenly until alignment runs
 
 
@@ -137,6 +139,19 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
     stats.estimated_timing = backend == "transformers"
     lines: list[Line] = []
     with _lock:
+        if backend == "transformers" and chunks and (opts.hf_timestamps
+                                                       or opts.hf_force_language):
+            caps = hf_capabilities(opts)
+            if opts.hf_timestamps and not caps["timestamps"]:
+                stats.unsupported_options.append("timestamp mode")
+                opts = replace(opts, hf_timestamps=False)
+            if opts.hf_force_language and not caps["language"]:
+                stats.unsupported_options.append("setting the language")
+                opts = replace(opts, hf_force_language=False)
+            if stats.unsupported_options:
+                log.warning("model lacks decoding options; decoding without them",
+                            extra={"fallback": True, "model": opts.model_hf,
+                                   "options": stats.unsupported_options})
         for a, b in chunks:
             piece = audio16k[int(a * SR):int(b * SR)]
             segs = run(piece, opts, [])
@@ -180,9 +195,7 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
 # backends -------------------------------------------------------------------------------
 
 
-def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
-        anti_repeat: bool = False) -> list[list[Word]]:
-    """Hugging Face Whisper-style model. Returns one segment with evenly spread rough times."""
+def _hf_model(opts: AsrOptions):
     import torch
     from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
@@ -193,18 +206,40 @@ def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
         proc = AutoProcessor.from_pretrained(opts.model_hf)
         model = AutoModelForSpeechSeq2Seq.from_pretrained(opts.model_hf, dtype=dtype)
         _cache[key] = (proc, model.to(opts.device).eval())
-    proc, model = _cache[key]
+    return _cache[key]
+
+
+def hf_capabilities(opts: AsrOptions) -> dict[str, bool]:
+    """Which decoding options the model's generation config supports.
+
+    Some fine-tunes (e.g. BuzzASR/persian) ship an old config without Whisper's timestamp
+    tokens or language table; transformers then refuses return_timestamps / language.
+    """
+    _proc, model = _hf_model(opts)
+    gc = model.generation_config
+    return {"timestamps": getattr(gc, "no_timestamps_token_id", None) is not None,
+            "language": bool(getattr(gc, "lang_to_id", None))
+            and bool(getattr(gc, "task_to_id", None))}
+
+
+def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
+        anti_repeat: bool = False) -> list[list[Word]]:
+    """Hugging Face Whisper-style model. Returns one segment with evenly spread rough times."""
+    import torch
+
+    dtype = torch.float16 if opts.device in ("mps", "cuda") else torch.float32
+    proc, model = _hf_model(opts)
     feats = proc(audio, sampling_rate=SR, return_tensors="pt").input_features
     kwargs: dict = {
-        "task": "transcribe",
         "num_beams": opts.beam_size,
         "repetition_penalty": opts.loop_repetition_penalty if anti_repeat
         else opts.repetition_penalty,
         "no_repeat_ngram_size": opts.loop_no_repeat_ngram if anti_repeat
         else opts.no_repeat_ngram,
     }
-    if opts.hf_force_language:
+    if opts.hf_force_language:  # needs the same config tables as `task`
         kwargs["language"] = opts.language
+        kwargs["task"] = "transcribe"
     if opts.hf_timestamps:
         kwargs["return_timestamps"] = True
     if banned:

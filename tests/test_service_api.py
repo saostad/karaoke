@@ -97,3 +97,20 @@ def test_title_from_youtube_topic_filename():
         ("Bia Benevisim", "Mahasti")
     assert _title_from(Path("Googoosh - Pol [dQw4w9WgXcQ].mp4"), None, None) == \
         ("Pol", "Googoosh")
+
+
+def test_transcription_model_is_a_dropdown_of_tested_persian_models(data_dir):
+    import pytest
+
+    from karaoke.config import Settings, SettingsError
+
+    st = Settings()
+    field = next(f for f in Settings.schema() if f["key"] == "asr_model_hf")
+    assert field["kind"] == "choice"
+    assert field["default"] == "givia/whisper-large-v3-turbo-persian"
+    assert {"BuzzASR/persian", "MohammadGholizadeh/whisper-large-v3-turbo-persian",
+            "openai/whisper-large-v3"} <= set(field["choices"])
+    st.update({"asr_model_hf": "BuzzASR/persian"})
+    assert Settings()["asr_model_hf"] == "BuzzASR/persian"  # saved and reloaded
+    with pytest.raises(SettingsError):
+        st.update({"asr_model_hf": "some/untested-model"})

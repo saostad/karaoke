@@ -120,10 +120,20 @@ FIELDS: tuple[Field, ...] = (
           "GPU). mlx = stock Whisper via MLX (Apple Silicon only). faster-whisper = stock "
           "Whisper via CTranslate2 (CPU/CUDA). auto = transformers.",
           choices=("auto", "transformers", "mlx", "faster-whisper"), group="Transcription"),
-    Field("asr_model_hf", "Hugging Face model", "givia/whisper-large-v3-turbo-persian", "str",
-          "Whisper-style speech recognition model for the transformers engine. "
-          "givia/whisper-large-v3-turbo-persian made half the errors of BuzzASR/persian on "
-          "9 sung Persian songs and is faster.", group="Transcription"),
+    Field("asr_model_hf", "Persian transcription model", "givia/whisper-large-v3-turbo-persian",
+          "choice",
+          "Model for the transformers engine. Character errors on 9 sung Persian songs "
+          "(lower is better), measured 2026-12-08: givia/whisper-large-v3-turbo-persian 12.8% "
+          "(fastest); MohammadGholizadeh/whisper-large-v3-turbo-persian 14.4%; BuzzASR/persian "
+          "24.6% (15.4% with the unheard-line check); openai/whisper-large-v3 (stock Whisper, "
+          "not Persian-tuned) often answers «موسیقی» on singing. Each model downloads once "
+          "(1.6–3 GB) the first time it is used. To compare, change this, then press Process "
+          "on a song; the lyrics history keeps each model's version.",
+          choices=("givia/whisper-large-v3-turbo-persian",
+                   "MohammadGholizadeh/whisper-large-v3-turbo-persian",
+                   "BuzzASR/persian",
+                   "openai/whisper-large-v3"),
+          group="Transcription"),
     Field("asr_model_mlx", "mlx-whisper model", "mlx-community/whisper-large-v3-mlx", "str",
           "Hugging Face repo of an MLX Whisper model.", group="Transcription"),
     Field("asr_model_faster", "faster-whisper model", "large-v3", "str",
