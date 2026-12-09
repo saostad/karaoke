@@ -145,6 +145,27 @@ class Pipeline:
                 self.enqueue(song["id"], first)
         self._thread = threading.Thread(target=self._run, name="pipeline", daemon=True)
         self._thread.start()
+        threading.Thread(target=self.prepare_videos, name="videos", daemon=True).start()
+
+    def prepare_videos(self) -> None:
+        """Songs from before Karaoke converted videos for TVs (or with the setting changed)."""
+        for song in self.db.songs():
+            if song["status"] == "ready" and song["has_video"] and \
+                    Path(song["source_path"]).is_file():
+                self._prepare_video(song["id"])
+
+    def _prepare_video(self, song_id: str) -> str:
+        """The song is fine without the copy, so a failure is a warning next to its name."""
+        try:
+            return self.svc.prepare_video(song_id)
+        except (media.MediaError, OSError) as exc:
+            if self.db.song(song_id) is None:
+                return "deleted"  # meanwhile
+            log.warning("video not converted; playing the original",
+                        extra={"fallback": True, "song_id": song_id, "error": str(exc)})
+            self._add_notice(song_id, "The video could not be converted for TVs. The original "
+                             "is shown instead and may stutter there.")
+            return "failed"
 
     def enqueue(self, song_id: str, from_step: str = "extract") -> None:
         with self._lock:
@@ -357,7 +378,10 @@ class Pipeline:
         if not src.exists():
             raise StepError(f"Source file is missing: {src}")
         ctx["audio"] = media.decode(src, separate.SAMPLE_RATE, 2)
-        return {"frames": int(len(ctx["audio"])), "sample_rate": separate.SAMPLE_RATE}
+        detail = {"frames": int(len(ctx["audio"])), "sample_rate": separate.SAMPLE_RATE}
+        if ctx["song"]["has_video"]:
+            detail["tv_video"] = self._prepare_video(ctx["song"]["id"])
+        return detail
 
     def _step_separate(self, ctx) -> dict:
         s = self.svc.settings

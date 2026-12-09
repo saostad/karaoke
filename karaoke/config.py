@@ -47,6 +47,14 @@ FIELDS: tuple[Field, ...] = (
     Field("youtube_max_height", "Max video height (pixels)", 720, "int",
           "Higher looks sharper on a TV but downloads slower.", min=144, max=2160,
           group="YouTube links"),
+    Field("tv_video_copy", "Convert videos that TVs can't play smoothly", True, "bool",
+          "Videos in newer formats (AV1, VP9, HEVC) stutter on older TVs. Karaoke keeps the "
+          "original and plays an H.264 copy.", group="Library"),
+    Field("tv_video_max_height", "Converted videos: max height (pixels)", 1080, "int",
+          "Larger videos are made smaller in the copy.", min=144, max=2160, group="Library"),
+    Field("tv_video_crf", "Converted videos: compression", 21, "int",
+          "Lower looks better and makes larger files; 18 to 24 is sensible.", min=10, max=40,
+          group="Library"),
     Field("youtube_max_minutes", "Longest video to accept (minutes)", 15.0, "float",
           "Stops a long mix or live stream from being downloaded by accident.",
           min=1.0, max=240.0, group="YouTube links"),
@@ -307,6 +315,10 @@ FIELDS: tuple[Field, ...] = (
           "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
           "hide after this long while a song plays. Move the mouse or tap the screen to show "
           "them again. 0 keeps them on screen.", min=0.0, max=60.0, group="Display"),
+    Field("video_ahead_mb", "Load videos up to this size before the song starts (MB)", 300,
+          "int", "Then the picture never waits for the network. Larger videos load while they "
+          "play; the light part of the progress bar shows how much is ready. 0 = always while "
+          "playing.", min=0, max=4000, group="Display"),
     Field("song_list_refresh_seconds", "Look for new songs every (seconds)", 4.0, "float",
           "How often the TV's song list and the guests' Add a song page show new songs and "
           "progress.", min=1.0, max=60.0, group="Display"),

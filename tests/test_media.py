@@ -62,3 +62,24 @@ def test_without_ffmpeg_installed_the_apps_own_copy_is_used(data_dir, monkeypatc
 def test_ffmetadata_escapes():
     text = ";FFMETADATA1\ntitle=a\\=b\;c\\\\\nartist=line1\\\nline2\n[STREAM]\ntitle=x\n"
     assert media._ffmetadata(text) == {"title": "a=b;c\\", "artist": "line1\nline2"}
+
+
+def test_only_h264_in_mp4_plays_on_every_tv(tmp_path):
+    clip = ["-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1", "-c:v"]
+    h264 = _make(tmp_path / "h264.mp4", *clip, "libx264", "-pix_fmt", "yuv420p")
+    ten_bit = _make(tmp_path / "ten.mp4", *clip, "libx264", "-pix_fmt", "yuv420p10le")
+    vp9 = _make(tmp_path / "vp9.webm", *clip, "libvpx-vp9", "-pix_fmt", "yuv420p")
+    assert media.plays_everywhere(h264)
+    assert not media.plays_everywhere(ten_bit) and not media.plays_everywhere(vp9)
+
+
+def test_video_copy_plays_everywhere_and_is_not_larger_than_asked(tmp_path):
+    src = _make(tmp_path / "src.webm", "-f", "lavfi", "-i",
+                "testsrc=size=200x151:rate=10:duration=1",
+                "-c:v", "libvpx-vp9", "-pix_fmt", "yuv444p")
+    for limit, height in ((101, 100), (1080, 150)):  # H.264 needs even sizes
+        out = tmp_path / f"video{limit}.mp4"
+        media.video_copy(src, out, limit, 30)
+        assert media.plays_everywhere(out)
+        assert f"x{height}" in media._inspect(out)[1]
+    assert {p.name for p in tmp_path.iterdir()} == {"src.webm", "video101.mp4", "video1080.mp4"}

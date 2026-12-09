@@ -202,6 +202,8 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
     lang = settings["asr_language"]
     opts = _base_opts(settings, logger) | {
         "format": fmt, "merge_output_format": "mp4",
+        # The sharpest allowed; of those, H.264 (see media.plays_everywhere).
+        "format_sort": [f"res:{h}", "vcodec:h264"],
         "outtmpl": str(dest_dir / "%(id)s.%(ext)s"),
         "writesubtitles": bool(settings["youtube_use_subtitles"]),
         "writeautomaticsub": False,  # auto captions of singing are not lyrics

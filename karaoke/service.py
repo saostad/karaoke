@@ -225,6 +225,27 @@ class Service:
             raise ServiceError("Could not make artwork for this song", 502) from exc
         return out
 
+    def video_path(self, song: dict[str, Any]) -> Path:
+        """The video to play: the copy that every TV can play, or the original."""
+        copy = self.song_dir(song["id"]) / "video.mp4"
+        return copy if copy.exists() else Path(song["source_path"])
+
+    def prepare_video(self, song_id: str) -> str:
+        """Make that copy if the song's video needs one. Returns "original", "copy" (it was
+        there already) or "converted". Raises MediaError."""
+        song = self._song(song_id)
+        src, copy = Path(song["source_path"]), self.song_dir(song_id) / "video.mp4"
+        if not self.settings["tv_video_copy"] or media.plays_everywhere(src):
+            copy.unlink(missing_ok=True)  # of an earlier download
+            return "original"
+        if copy.exists() and copy.stat().st_mtime >= src.stat().st_mtime:
+            return "copy"
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        media.video_copy(src, copy, self.settings["tv_video_max_height"],
+                         self.settings["tv_video_crf"])
+        log.info("video converted for TVs", extra={"song_id": song_id})
+        return "converted"
+
     # lyrics --------------------------------------------------------------------------
     def save_lyrics(self, song_id: str, payload: dict[str, Any], source: str,
                     model: str | None = None, expected_version: int | None = None,

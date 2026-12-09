@@ -167,7 +167,12 @@ body.guest main { max-width: 560px; }
 @keyframes cdpop { from { transform: scale(1.7); opacity: 0; } to { transform: none; opacity: 1; } }
 .controls { position: relative; padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
   background: linear-gradient(to top, rgb(0 0 0 / .55), transparent); }
-.seek { width: 100%; }
+/* played, loaded (light), not loaded yet */
+.controls .seek { --at: 0%; --ready: 0%; appearance: none; width: 100%; height: 6px; margin: 8px 0; border: 0;
+  border-radius: 6px; cursor: pointer; background: linear-gradient(90deg, var(--accent) var(--at),
+  rgb(255 255 255 / .45) var(--at) var(--ready), rgb(255 255 255 / .16) var(--ready)); }
+.seek::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); }
+.seek::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 50%; background: var(--accent); }
 .controls .row { margin-top: 6px; }
 .ctl-group { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .ctl-group input[type=range] { width: 120px; }
@@ -354,8 +359,9 @@ body.tv .tva-done:focus { background: var(--tv-text); color: var(--tv-bg); }
 .tvp .lyric-line.gone { transition: opacity .6s; }
 .tvp .lyric-line.past { font-size: 1.8rem; color: rgb(246 244 251 / .3); }
 .tvp .lyric-line.later { font-size: 1.8rem; color: rgb(246 244 251 / .32); }
+/* drawn again on every frame while words fill: a layer of its own, without a blurred shadow */
 .tvp .lyric-line.current { font-size: 3.9rem; font-weight: 800; line-height: 1.45; color: var(--tv-text);
-  text-shadow: 0 .3rem 2.4rem rgb(0 0 0 / .55); }
+  text-shadow: none; will-change: transform; }
 .tvp .current .w { background: linear-gradient(to left, var(--tv-gold) calc(var(--p) * 100%),
   var(--tv-text) calc(var(--p) * 100%)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .tvp .lyric-line.cd { gap: 1rem; }
@@ -366,9 +372,10 @@ body.tv .tva-done:focus { background: var(--tv-text); color: var(--tv-bg); }
 .tvp-progress { position: absolute; left: 4rem; right: 4rem; bottom: 2.4rem; z-index: 3; display: flex;
   align-items: center; gap: 1.2rem; font-size: 1.05rem; font-weight: 600; color: var(--tv-muted);
   font-variant-numeric: tabular-nums; transition: opacity .4s var(--tv-ease); }
-.tvp-track { flex: 1; height: .32rem; border-radius: 1rem; background: rgb(255 255 255 / .2); overflow: hidden;
+.tvp-track { position: relative; flex: 1; height: .32rem; border-radius: 1rem; background: rgb(255 255 255 / .2); overflow: hidden;
   transition: height .25s var(--tv-ease); }
-.tvp-track i { display: block; height: 100%; transform-origin: left; transform: scaleX(0);
+.tvp-track b { position: absolute; inset: 0; transform-origin: left; transform: scaleX(0); background: rgb(255 255 255 / .3); }
+.tvp-track i { position: relative; display: block; height: 100%; transform-origin: left; transform: scaleX(0); will-change: transform;
   background: linear-gradient(90deg, #ffb020, var(--tv-gold)); }
 .tvp.show-ui .tvp-track, .tvp.paused .tvp-track { height: .5rem; }
 .tvp:not(.show-ui):not(.paused) .tvp-progress { opacity: .55; }

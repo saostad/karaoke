@@ -567,42 +567,41 @@ function pickOutputs(devices, audienceId, headphonesId) {
 
 class StemPlayer {
   // Plays instrumental + vocals in perfect sync through Web Audio, with a vocal volume.
-  constructor() {
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+  constructor(options) {
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)(options);
     this.gainI = this.ctx.createGain(); this.gainV = this.ctx.createGain();
     this.gainI.connect(this.ctx.destination); this.gainV.connect(this.ctx.destination);
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
     this.onended = null;
+    this.onerror = null;  // the sound stopped by itself (see TvStemPlayer)
     this.headphones = null;  // a HeadphoneMix while the singer uses headphones
   }
-  async load(urls, onProgress = null) {
-    // onProgress(fraction) while downloading, then onProgress("decode") while decoding.
-    const total = {}, got = {};
-    const tell = () => {
-      const t = Object.values(total).reduce((a, b) => a + b, 0);
-      if (t) onProgress?.(Object.values(got).reduce((a, b) => a + b, 0) / t);
-    };
+  async download(urls, tell) {  // { track: its MP3 file }; tell(track, bytes so far, all bytes)
     const keys = Object.keys(urls);
     const raw = await Promise.all(keys.map(async (k) => {
       const res = await fetch(urls[k]);
       if (!res.ok) throw new Error(`Could not load the ${k} track (${res.status})`);
-      total[k] = Number(res.headers.get("content-length")) || 0;
-      if (!res.body || !total[k]) return res.arrayBuffer();
+      const total = Number(res.headers.get("content-length")) || 0;
+      tell(k, 0, total);
+      if (!res.body || !total) return res.arrayBuffer();
       const reader = res.body.getReader(), parts = [];
-      for (got[k] = 0; ;) {
+      let got = 0;
+      for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        parts.push(value); got[k] += value.length; tell();
+        parts.push(value); got += value.length; tell(k, got, total);
       }
-      const buf = new Uint8Array(got[k]);
+      const buf = new Uint8Array(got);
       let at = 0;
       for (const part of parts) { buf.set(part, at); at += part.length; }
       return buf.buffer;
     }));
-    onProgress?.("decode");
-    const decoded = await Promise.all(raw.map((buf) => this.ctx.decodeAudioData(buf)));
-    const entries = keys.map((k, i) => [k, decoded[i]]);
-    this.buffers = Object.fromEntries(entries);
+    return Object.fromEntries(keys.map((k, i) => [k, raw[i]]));
+  }
+  async load(urls, tell = () => {}) {
+    const raw = await this.download(urls, tell);
+    this.buffers = Object.fromEntries(await Promise.all(Object.entries(raw).map(async ([k, buf]) =>
+      [k, await this.ctx.decodeAudioData(buf)])));
     this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
   }
   get time() { return this.playing ? this.ctx.currentTime - this.startedAt : this.offset; }
@@ -633,6 +632,222 @@ class StemPlayer {
     if (was) this.play();
   }
   close() { this.stopSources(); this.headphones?.close(); this.headphones = null; this.ctx.close(); }
+}
+
+// Where the frames of an MP3 file (as Karaoke writes them) start, and what to leave out: the
+// encoder and the decoder put `skip` samples of silence in front of the song.
+const MP3_FRAME = 1152, MP3_DECODER_DELAY = 529;  // samples
+function mp3Frames(b) {
+  const KBPS = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], HZ = [44100, 48000, 32000];
+  let p = b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33 ? 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]) : 0;
+  const at = [];
+  let rate = 0;
+  while (p + 4 <= b.length && b[p] === 0xff && (b[p + 1] & 0xfe) === 0xfa) {  // MPEG-1 layer III
+    const kbps = KBPS[b[p + 2] >> 4], hz = HZ[(b[p + 2] >> 2) & 3];
+    if (!kbps || !hz) break;
+    const size = Math.floor((144000 * kbps) / hz) + ((b[p + 2] >> 1) & 1);
+    if (p + size > b.length) break;  // cut off
+    at.push(p); p += size; rate = hz;
+  }
+  // The first frame describes the file: "Info" or "Xing", then the encoder's silence.
+  const mono = at.length && (b[at[0] + 3] >> 6) === 3, tag = at[0] + (mono ? 21 : 36);
+  const name = at.length ? String.fromCharCode(...b.subarray(tag, tag + 4)) : "";
+  if (at.length < 2 || !["Info", "Xing"].includes(name)) throw new Error("This song's sound can't be read. Process the song again on the computer.");
+  const d = tag + 141, delay = (b[d] << 4) | (b[d + 1] >> 4), padding = ((b[d + 1] & 15) << 8) | b[d + 2];
+  at.shift(); at.push(p);  // the end of the last frame
+  return { at, rate, skip: delay + MP3_DECODER_DELAY, samples: (at.length - 1) * MP3_FRAME - delay - padding };
+}
+
+// For the TV: decodes a song piece by piece while it plays. Decoded at once, a song takes
+// 46 MB per minute, and a TV's browser runs out of memory on a long one and crashes. The
+// pieces join exactly; each fades into the next for FADE samples, where both are the same.
+const STEM_RATE = 44100;  // what the vocal separation writes
+const PIECE = 384 * MP3_FRAME, FADE = 441, AHEAD = 10;  // samples; samples; seconds
+class TvStemPlayer extends StemPlayer {
+  constructor() {
+    super({ sampleRate: STEM_RATE });
+    this.tracks = {}; this.pieces = new Map(); this.run = 0; this.starting = false; this.next = 0;
+  }
+  async load(urls, tell = () => {}) {
+    const raw = await this.download(urls, tell);
+    for (const [k, buf] of Object.entries(raw)) {
+      const bytes = new Uint8Array(buf);
+      this.tracks[k] = { bytes, ...mp3Frames(bytes) };
+      if (this.tracks[k].rate !== STEM_RATE) throw new Error("This song's sound can't be read. Process the song again on the computer.");
+    }
+    this.samples = Math.max(...Object.values(this.tracks).map((t) => t.samples));
+    this.duration = this.samples / STEM_RATE;
+    await this.piece(0);
+  }
+  // Piece n of every track: { track: { buffer, from } }, from = the song's sample it starts at.
+  piece(n) {
+    if (!this.pieces.has(n)) {
+      const decode = async ([k, t]) => {
+        // MP3 frames build on the ones before them: start a few early.
+        const a = Math.max(0, Math.floor((n * PIECE + t.skip) / MP3_FRAME) - 4);
+        const b = Math.min(t.at.length - 1, Math.ceil(((n + 1) * PIECE + FADE + t.skip) / MP3_FRAME) + 1);
+        if (a >= b) return [k, null];  // this track is shorter
+        const buffer = await this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer);
+        return [k, { buffer, from: a * MP3_FRAME - t.skip }];
+      };
+      const p = Promise.all(Object.entries(this.tracks).map(decode)).then(Object.fromEntries);
+      p.catch(() => this.pieces.delete(n));  // whoever waits for it shows the error
+      this.pieces.set(n, p);
+    }
+    return this.pieces.get(n);
+  }
+  schedule(n, piece, begin) {
+    const start = Math.max(n * PIECE, begin), end = Math.min((n + 1) * PIECE, this.samples), last = end === this.samples;
+    const when = (sample) => this.startedAt + sample / STEM_RATE;
+    for (const [k, out] of [["instrumental", this.gainI], ["vocals", this.gainV]]) {
+      if (!piece[k]) continue;
+      const { buffer, from } = piece[k];
+      const s = this.ctx.createBufferSource(), fade = this.ctx.createGain();
+      s.buffer = buffer; s.connect(fade); fade.connect(out);
+      if (start > begin) { fade.gain.setValueAtTime(0, when(start)); fade.gain.linearRampToValueAtTime(1, when(start + FADE)); }
+      if (!last) { fade.gain.setValueAtTime(1, when(end)); fade.gain.linearRampToValueAtTime(0, when(end + FADE)); }
+      s.start(when(start), (start - from) / STEM_RATE, (end - start + (last ? 0 : FADE)) / STEM_RATE);
+      s.onended = () => {
+        this.sources = this.sources.filter((x) => x !== s); fade.disconnect();
+        if (last && !this.sources.length && this.playing) { this.halt(); this.offset = 0; this.onended?.(); }
+      };
+      this.sources.push(s);
+    }
+    this.next = n + 1;
+    for (const k of this.pieces.keys()) if (k < n || k > n + 1) this.pieces.delete(k);
+  }
+  async play() {
+    if (this.playing || this.starting) return;
+    const run = ++this.run;
+    this.starting = true;
+    try {
+      const begin = Math.round(this.offset * STEM_RATE), n = Math.floor(begin / PIECE);
+      const [piece] = await Promise.all([this.piece(n), this.ctx.resume()]);  // fill() may have just held it
+      if (run !== this.run) return;  // moved or closed meanwhile
+      // On a whole sample, so the pieces are played as they are and not resampled.
+      this.startedAt = (Math.ceil((this.ctx.currentTime + 0.05) * STEM_RATE) - begin) / STEM_RATE;
+      this.playing = true;
+      this.schedule(n, piece, begin);
+      this.fill(run, begin);
+    } finally { if (run === this.run) this.starting = false; }
+  }
+  // Keeps the next pieces ready. If one is late, the song waits for it: sound, lyrics and all.
+  async fill(run, begin) {
+    try {
+      while (run === this.run && this.next * PIECE < this.samples) {
+        const n = this.next, left = () => (n * PIECE) / STEM_RATE - this.time;
+        if (left() > AHEAD) { await new Promise((r) => setTimeout(r, 500)); continue; }
+        let held = false;
+        const late = setTimeout(() => {
+          if (run !== this.run) return;
+          held = true; this.ctx.suspend();
+          console.warn("[karaoke] the TV is decoding too slowly; the song waits", { piece: n });
+        }, Math.max(0, left() - 0.2) * 1000);
+        let piece;
+        try { piece = await this.piece(n); } finally { clearTimeout(late); }
+        if (run !== this.run) return;
+        this.schedule(n, piece, begin);
+        if (held) await this.ctx.resume();
+      }
+    } catch (e) {
+      if (run !== this.run) return;
+      this.pause(); this.onerror?.(e);
+    }
+  }
+  halt() { this.run++; this.starting = false; this.stopSources(); this.playing = false; }
+  pause() { if (this.playing) this.offset = this.time; this.halt(); }
+  seek(t) {
+    const was = this.playing || this.starting;
+    this.pause();
+    this.offset = Math.max(0, Math.min(t, this.duration - 0.1));
+    if (was) this.play().catch((e) => this.onerror?.(e));
+  }
+  close() { this.run++; super.close(); this.pieces.clear(); this.tracks = {}; }
+}
+
+// Adds up downloads: returns tell(name, bytes so far, all bytes), which calls show(0…1) once
+// the size of every name is known.
+function tally(names, show) {
+  const parts = {};
+  return (name, got, total) => {
+    parts[name] = [got, total];
+    if (names.some((n) => !parts[n])) return;
+    const sum = (i) => Object.values(parts).reduce((a, p) => a + p[i], 0);
+    show(sum(1) ? sum(0) / sum(1) : 1);
+  };
+}
+
+// Downloads a video of up to maxBytes completely, so it never waits for the network while it
+// plays. Returns { src, ahead }: a larger one is played from the server (ahead: false).
+function videoAhead(url, maxBytes, tell, signal) {
+  return new Promise((resolve) => {
+    const x = new XMLHttpRequest();  // not fetch: the browser keeps the file out of the page's memory
+    const stream = () => { tell("video", 0, 0); resolve({ src: url, ahead: false }); };
+    const failed = (why) => {
+      if (signal.aborted) return;
+      console.warn("[karaoke] video not loaded ahead; playing it from the server", { fallback: true, url, why });
+      if (!TV) toast("The video could not be loaded before the song. It may pause while it plays.", "err");
+      stream();
+    };
+    x.open("GET", url);
+    x.responseType = "blob";
+    x.onreadystatechange = () => {
+      if (x.readyState !== 2 || x.status !== 200) return;
+      const size = Number(x.getResponseHeader("content-length"));
+      if (size && size <= maxBytes) tell("video", 0, size);
+      else { x.onreadystatechange = x.onload = x.onerror = null; x.abort(); stream(); }
+    };
+    x.onprogress = (e) => { if (x.status === 200 && e.total) tell("video", e.loaded, e.total); };
+    x.onload = () => {
+      if (x.status === 200) resolve({ src: URL.createObjectURL(x.response), ahead: true });
+      else failed(`status ${x.status}`);
+    };
+    x.onerror = () => failed("network");
+    signal.addEventListener("abort", () => x.abort());
+    x.send();
+  });
+}
+
+// How far the video is loaded without a gap from where it plays, in seconds.
+function bufferedUntil(v) {
+  for (let i = 0; i < v.buffered.length; i++) {
+    if (v.buffered.start(i) <= v.currentTime + 0.5 && v.currentTime <= v.buffered.end(i)) {
+      return v.buffered.end(i) >= v.duration - 1 ? Infinity : v.buffered.end(i);  // to its end
+    }
+  }
+  return v.currentTime;
+}
+
+// Keeps the (silent) video with the sound. Small differences are caught up by playing a bit
+// faster or slower. A jump is for large ones: the picture freezes until it is done, longer on
+// a TV than the difference itself, so it aims ahead by as much as the last one came out late,
+// and jumps that don't help get rarer instead of following each other without end.
+const VIDEO_OK = 0.12, VIDEO_EXACT = 0.03, VIDEO_JUMP = 1, VIDEO_RATE = 0.25;  // s; s; s; share
+class VideoSync {
+  constructor(video) { this.video = video; this.lead = 0; this.jumped = false; this.rest(); }
+  rest() { this.pause = 2000; this.lastJump = -Infinity; }  // ms between jumps
+  jump(t) {
+    this.video.currentTime = Math.min(t + this.lead, this.video.duration || Infinity);
+    this.jumped = true;
+  }
+  // The song starts or was moved to t.
+  moveTo(t) { this.rest(); if (Math.abs(this.video.currentTime - t) > VIDEO_OK) this.jump(t); }
+  follow(t, now) {
+    const v = this.video;
+    if (v.seeking || v.readyState < 3 || t >= v.duration) return;  // busy, or the video is over
+    const behind = t - v.currentTime;
+    if (this.jumped) { this.jumped = false; this.lead = Math.max(0, Math.min(3, this.lead + behind)); }
+    if (Math.abs(behind) > VIDEO_JUMP && now - this.lastJump > this.pause) {
+      this.pause = now - this.lastJump > 60000 ? 2000 : Math.min(60000, this.pause * 2);
+      this.lastJump = now;
+      this.jump(t);
+      return;
+    }
+    // In steps of 5%, and left alone while it is close, so the rate isn't changed all the time.
+    const rate = Math.abs(behind) < (v.playbackRate === 1 ? VIDEO_OK : VIDEO_EXACT) ? 1
+      : 1 + Math.max(-VIDEO_RATE, Math.min(VIDEO_RATE, Math.ceil(Math.abs(behind) * 10) / 20 * Math.sign(behind)));
+    if (v.playbackRate !== rate) v.playbackRate = rate;
+  }
 }
 
 // The player's 🎧 button and panel: which output the singer's headphones and the audience
@@ -929,6 +1144,7 @@ async function viewTvLibrary() {
     try {
       const { add } = await api("/api/connect");
       if (!box.isConnected) return;
+      if (add === undefined) throw new Error("Karaoke was updated on the computer. Restart its server there: Karaoke's menu → Restart server.");
       if (!add) throw new Error("The Karaoke computer is not connected to a network.");
       box.innerHTML = add.qr;
       document.getElementById("tvaUrl").innerHTML = `Or open <b>${esc(add.url.replace("http://", ""))}</b> in the phone's browser`;
@@ -1090,7 +1306,7 @@ async function viewPlayer(id) {
   const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
 
   $app.innerHTML = TV ? `<div class="stage tvp" id="stage">
-    ${song.has_video ? `<video id="vid" src="/media/${id}/source" poster="/media/${id}/thumb.jpg" muted playsinline preload="auto"></video>`
+    ${song.has_video ? `<video id="vid" poster="/media/${id}/thumb.jpg" muted playsinline preload="auto"></video>`
       : `<div class="tvp-art" style="${artStyle(song)}">${artImg(song)}</div>`}
     <div class="tvp-scrim"></div>
     <div class="tvp-info">
@@ -1121,16 +1337,16 @@ async function viewPlayer(id) {
           <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
       </div>
     </div>
-    <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
+    <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><b id="ready"></b><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
   </div>` : `<div class="stage" id="stage">
-    ${song.has_video ? `<video id="vid" src="/media/${id}/source" muted playsinline preload="auto"></video>` : ""}
+    ${song.has_video ? `<video id="vid" muted playsinline preload="auto"></video>` : ""}
     <div class="stage-top">
       <a class="btn" href="#/">←</a>
       <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
         <div class="muted small" title="Where these lyrics came from">${esc(provenance(song.lyrics))}</div></div>
       <a class="btn" href="#/edit/${id}">✎ Lyrics</a>
     </div>
-    <div class="lyrics" id="lyrics"><div class="muted">Loading tracks…</div></div>
+    <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
@@ -1149,10 +1365,10 @@ async function viewPlayer(id) {
   </div>`;
 
   const $ = (sel) => document.getElementById(sel);
-  const player = new StemPlayer();
-  const vid = $("vid"), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
+  const player = TV ? new TvStemPlayer() : new StemPlayer();
+  const vid = $("vid"), video = vid && new VideoSync(vid), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
-  let raf = 0, shownKey = "", shownGone = false, wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
+  let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
@@ -1177,8 +1393,11 @@ async function viewPlayer(id) {
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; }
   showVocals(); showOffset();
 
+  const leaving = new AbortController();
+  let videoFile = null;  // { src, ahead } of videoAhead
   cleanup = () => {
-    alive = false;
+    alive = false; leaving.abort();
+    if (videoFile?.ahead) { vid.removeAttribute("src"); vid.load(); URL.revokeObjectURL(videoFile.src); }
     cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); player.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
@@ -1186,11 +1405,20 @@ async function viewPlayer(id) {
   };
 
   try {
-    await player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, (p) => {
+    const tell = tally(["instrumental", "vocals", ...(vid ? ["video"] : [])], (p) => {
+      if (!alive) return;
+      $("loadText").textContent = p < 1 ? `Loading song… ${Math.round(p * 100)}%` : "Getting the music ready…";
       if (!TV) return;
-      if (p === "decode") { $("loadText").textContent = "Getting the music ready…"; $("loading").classList.add("decoding"); }
-      else { $("loadFill").style.width = `${Math.round(p * 100)}%`; $("loadText").textContent = `Loading song… ${Math.round(p * 100)}%`; }
+      $("loading").classList.toggle("decoding", p === 1);
+      $("loadFill").style.width = `${Math.round(p * 100)}%`;
     });
+    const file = vid && videoAhead(`/media/${id}/video`, cfg.video_ahead_mb * 1e6, tell, leaving.signal);
+    await player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell);
+    if (vid && alive) {
+      const got = await file;
+      if (!alive) { if (got.ahead) URL.revokeObjectURL(got.src); return; }
+      videoFile = got; vid.src = got.src;
+    }
   } catch (e) {
     if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
     else lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -1220,6 +1448,7 @@ async function viewPlayer(id) {
       + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
     const cur = lyricsEl.querySelector(".current");
     wordEls = cur ? [...cur.querySelectorAll(".w")] : [];
+    wordFill = [];
   }
 
   function lineIndexAt(t) {
@@ -1246,17 +1475,29 @@ async function viewPlayer(id) {
       for (let k = 0; k < wordEls.length; k++) {
         const w = ws[k];
         const p = lt <= w.start ? 0 : lt >= w.end ? 1 : (lt - w.start) / Math.max(w.end - w.start, 0.01);
-        wordEls[k].style.setProperty("--p", p.toFixed(3));
+        if (wordFill[k] !== p) { wordFill[k] = p; wordEls[k].style.setProperty("--p", p.toFixed(3)); }
       }
     }
     if (TV) {
       progFill.style.transform = `scaleX(${Math.min(1, t / player.duration).toFixed(4)})`;
-      clock.textContent = fmt(t);
     } else {
       if (document.activeElement !== seekEl) seekEl.value = Math.round((t / player.duration) * 1000);
-      clock.textContent = `${fmt(t)} / ${fmt(player.duration)}`;
+      const at = `${(seekEl.value / 10).toFixed(1)}%`;
+      if (at !== shownAt) { shownAt = at; seekEl.style.setProperty("--at", at); }
     }
-    if (vid && player.playing && Math.abs(vid.currentTime - t) > 0.3) vid.currentTime = t;
+    // Only what changed: every write makes the browser draw again, which a TV can't do 60
+    // times a second next to a video.
+    const time = TV ? fmt(t) : `${fmt(t)} / ${fmt(player.duration)}`;
+    if (time !== shownTime) { shownTime = time; clock.textContent = time; }
+    // The light part of the bar: what is loaded. The sound always is, before the song starts.
+    const until = !vid || videoFile.ahead ? Infinity : bufferedUntil(vid);
+    const ready = Math.min(1, until / player.duration).toFixed(2);
+    if (ready !== shownReady) {
+      shownReady = ready;
+      if (TV) $("ready").style.transform = `scaleX(${ready})`;
+      else seekEl.style.setProperty("--ready", `${ready * 100}%`);
+    }
+    if (player.playing) video?.follow(t, performance.now());
     raf = requestAnimationFrame(tick);
   }
   raf = requestAnimationFrame(tick);
@@ -1268,13 +1509,14 @@ async function viewPlayer(id) {
     }, 700);
     try {
       if (player.playing) { player.pause(); vid?.pause(); }
-      else { await player.play(); if (vid) { vid.currentTime = player.time; vid.play().catch(() => {}); } }
+      else { await player.play(); if (vid && player.playing) { video.moveTo(player.time); vid.play().catch(() => {}); } }
       showPlaying();
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
   player.onended = () => { showPlaying(); vid?.pause(); sendState(true); if (TV) showBar("[data-tv=restart]"); };
-  function seekTo(t) { player.seek(t); if (vid) vid.currentTime = player.time; sendState(true); }
+  player.onerror = (e) => { showPlaying(); vid?.pause(); report(e, "Playback failed"); };
+  function seekTo(t) { player.seek(t); video?.moveTo(player.time); sendState(true); }
   function setVocals(v) {
     player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));

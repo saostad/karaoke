@@ -326,3 +326,51 @@ def test_vpn_addresses_come_after_the_home_networks(monkeypatch):
     found = ["127.0.0.1", "100.109.1.2", "192.168.0.5", ("fe80::1", 0, 0)]
     monkeypatch.setattr(ifaddr, "get_adapters", lambda: [NS(ips=[NS(ip=ip)]) for ip in found])
     assert server.lan_addresses() == ["192.168.0.5", "100.109.1.2"]
+
+
+def _video_song(service, tmp_path, codec, name):
+    import subprocess
+
+    src = tmp_path / name
+    subprocess.run([media.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=64x48:rate=10", "-f", "lavfi", "-i", "sine", "-t", "1",
+                    "-c:v", codec, "-pix_fmt", "yuv420p", str(src)], check=True)
+    song = service.add_file(src, enqueue=False)
+    service.db.update_song(song["id"], status="ready")
+    return song
+
+
+def test_players_get_a_video_every_tv_can_play(service, tmp_path):
+    """Also for songs that were in the library before: converted when the server starts."""
+    from karaoke.pipeline import Pipeline
+    from karaoke.server import create_app
+
+    new = _video_song(service, tmp_path, "libvpx-vp9", "new.webm")
+    plain = _video_song(service, tmp_path, "libx264", "plain.mp4")
+    Pipeline(service).prepare_videos()
+    copy = service.song_dir(new["id"]) / "video.mp4"
+    assert media.plays_everywhere(copy)
+    assert not (service.song_dir(plain["id"]) / "video.mp4").exists()
+    client = TestClient(create_app(service, start_pipeline=False))
+    assert client.get(f"/media/{new['id']}/video").content == copy.read_bytes()
+    assert client.get(f"/media/{plain['id']}/video").content == \
+        (tmp_path / "plain.mp4").read_bytes()
+    made = copy.stat().st_mtime_ns
+    assert service.prepare_video(new["id"]) == "copy" and copy.stat().st_mtime_ns == made
+    service.settings.update({"tv_video_copy": False})
+    assert service.prepare_video(new["id"]) == "original" and not copy.exists()
+
+
+def test_a_video_that_cannot_be_converted_is_only_a_warning(service, tmp_path, monkeypatch):
+    from karaoke.pipeline import Pipeline
+
+    song = _video_song(service, tmp_path, "libvpx-vp9", "new.webm")
+
+    def fail(*_args):
+        raise media.MediaError("ffmpeg could not convert the video")
+
+    monkeypatch.setattr(media, "video_copy", fail)
+    Pipeline(service).prepare_videos()
+    after = service.db.song(song["id"])
+    assert after["status"] == "ready" and "may stutter" in after["notices"][0]
+    assert service.video_path(after).name == "new.webm"

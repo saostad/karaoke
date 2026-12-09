@@ -2,6 +2,7 @@ package com.karaoke.tv
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -28,11 +29,13 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -252,6 +255,17 @@ class MainActivity : Activity() {
                     pageFailed = true
                     Log.e(LOG, "page failed: ${err.errorCode} ${err.description} url=${req.url}")
                     search(lost = true)
+                }
+
+                // The system's browser engine stopped, usually because the TV ran out of memory.
+                // Not handled, Android closes the whole app. Start over at the song list.
+                @TargetApi(Build.VERSION_CODES.O)
+                override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    Log.e(LOG, "page stopped: crashed=${detail.didCrash()} url=${v.url}")
+                    tell("The song stopped because $here ran out of memory. Please start it again.")
+                    (v.parent as? ViewGroup)?.removeView(v)
+                    recreate()
+                    return true
                 }
 
                 override fun onPageFinished(v: WebView, url: String) {

@@ -1,0 +1,82 @@
+"""The player on a TV (karaoke/static/app.js), run with node: the sound decoded in pieces, and
+the video kept with it. A TV has little memory, and jumping in a video takes it long."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from karaoke import media
+
+HERE = Path(__file__).resolve().parent
+APP_JS = HERE.parent / "karaoke" / "static" / "app.js"
+
+
+def run(what, **data):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the player's JavaScript")
+    out = subprocess.run([node, str(HERE / "tv_player_sim.js"), str(APP_JS), what,
+                          json.dumps(data)],
+                         capture_output=True, text=True, encoding="utf-8", check=True)
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("seconds", [1.0, 3.21])
+def test_reads_the_mp3_files_karaoke_writes(tmp_path, seconds):
+    samples = int(seconds * 44100)
+    stem = tmp_path / "vocals.mp3"
+    media.encode(np.zeros((samples, 2), np.float32), 44100, stem, 192)
+    got = run("frames", file=str(stem))
+    assert got["samples"] == samples  # exactly the song, without the encoder's silence
+    assert got["rate"] == 44100 and got["end"] == stem.stat().st_size
+
+
+def check_joins(got, begin, samples):
+    """Every sample of the song at its time, each piece running into the next."""
+    plays = got["plays"][::2]  # both tracks are the same
+    at = begin
+    for p in plays:
+        assert p["from"] == pytest.approx(at, abs=0.01)
+        assert (p["when"] - got["startedAt"]) * 44100 == pytest.approx(at, abs=0.01)
+        assert p["fits"] and (p["warmup"] >= 3 * 1152 or at < got["piece"])
+        at = (at // got["piece"] + 1) * got["piece"]
+        end = p["from"] + p["length"]
+        assert end == pytest.approx(min(at + 441, samples), abs=0.01)
+    assert end == pytest.approx(samples, abs=0.01)
+
+
+def test_a_long_song_plays_in_full_with_a_few_pieces_in_memory():
+    got = run("song", seconds=600, decode={})
+    check_joins(got, 0, 600 * 44100)
+    assert got["ended"] and not got["playing"] and not got["errors"]
+    assert got["late"] == got["holds"] == 0
+    assert got["most"] <= 5  # of 60; a decoded piece is 7 MB
+
+
+def test_moving_in_the_song_starts_at_the_right_place():
+    # Twice in a row, as with a held button: the second comes while the first is starting.
+    got = run("song", seconds=60, decode={}, seeks=[[5, 33.3]])
+    check_joins(got, round(33.3 * 44100), 60 * 44100)
+    assert got["ended"]
+
+
+def test_the_song_waits_for_a_piece_that_is_late():
+    got = run("song", seconds=60, decode={"2": 25})
+    assert got["holds"] == 1 and got["late"] == 0
+    check_joins(got, 0, 60 * 44100)
+
+
+def test_video_catches_up_when_jumping_takes_the_tv_long():
+    # It used to jump again as soon as a jump was done, and showed a frame per second.
+    got = run("video", seconds=40, jump=1.4, speed=1)
+    assert got["jumps"] <= 3 and got["shown"] > 0.85
+    assert abs(got["behind"]) < 0.15
+
+
+def test_video_the_tv_is_too_slow_for_still_moves():
+    got = run("video", seconds=120, jump=1.4, speed=0.5)
+    assert got["shown"] > 0.85

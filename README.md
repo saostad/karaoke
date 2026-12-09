@@ -206,6 +206,11 @@ Audio (`.mp3 .m4a .wav .flac .ogg .opus`) and video (`.mp4 .mkv .webm .mov`) bot
 For videos, the video plays dimmed behind the lyrics. Links download the music video (up to
 720p) by default; choose audio only in Settings → YouTube links for faster downloads.
 
+**Videos on a TV.** Older TVs only play H.264 video smoothly. Links are downloaded as H.264 when
+YouTube has it in the same quality; any other video (AV1, VP9, HEVC, 10-bit) gets an H.264 copy
+next to the song, and songs already in the library get theirs when the server starts
+(Settings → Library). The original file is kept.
+
 If YouTube refuses a video (age-restricted, or "confirm you're not a bot"), pick your browser
 in Settings → YouTube links → **Sign in with cookies from browser** so the download uses your
 YouTube login.
@@ -227,6 +232,10 @@ and only the next lines stay, dimmed (both times are in Settings → Display).
 A **⚠** next to a song's name means something about it is worth knowing, such as a part that
 could not be transcribed. Click it to read it; it is also on the song's ✎ Lyrics page. The
 player and the TV never show these.
+
+A song is loaded completely, sound and video, before it starts, so it never waits for the
+network. Videos over 300 MB load while they play (Settings → Display). The light part of the
+progress bar shows how much is ready.
 
 ### Headphones for the singer
 

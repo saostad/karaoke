@@ -182,6 +182,41 @@ def has_picture(path: Path) -> bool:
     return code == 0 and any(kind == "Video" for kind, _ in _STREAM.findall(info))
 
 
+_VIDEO = re.compile(r"^\s*(\w+)[^,]*, (\w+)")  # " h264 (Main) (avc1 / 0x...), yuv420p(tv, ..."
+
+
+def plays_everywhere(path: Path) -> bool:
+    """True for 8-bit H.264 in an MP4 file, the one video format every TV, phone and browser
+    decodes in hardware. Newer ones (AV1, VP9, HEVC) look the same, but an older TV decodes
+    them in software, a few frames a second."""
+    code, info, _ = _inspect(path)
+    if code != 0:
+        raise MediaError(f"Not a readable video file: {path.name}")
+    for kind, rest in _STREAM.findall(info):
+        if kind == "Video" and "(attached pic)" not in rest:
+            m = _VIDEO.match(rest)
+            return bool(m) and m[1] == "h264" and m[2] in ("yuv420p", "yuvj420p") \
+                and path.suffix.lower() in (".mp4", ".m4v", ".mov")
+    raise MediaError(f"No video in {path.name}")
+
+
+def video_copy(src: Path, out: Path, max_height: int, crf: int) -> None:
+    """Write src's picture (no sound: the player has the stems) as a video that plays
+    everywhere. A key frame every 2 s at most, so that moving in the song is quick."""
+    tmp = out.with_name(f"{out.stem}.{os.getpid()}.part{out.suffix}")
+    proc = subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", "0:V:0", "-an",
+         "-vf", f"scale=-2:'2*trunc(min({max_height},ih)/2)'", "-c:v", "libx264",
+         "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
+         "-force_key_frames", "expr:gte(t,n_forced*2)", "-movflags", "+faststart", str(tmp)],
+        capture_output=True, **TEXT)
+    if proc.returncode != 0 or not tmp.exists():
+        tmp.unlink(missing_ok=True)
+        raise MediaError(f"ffmpeg could not convert the video of {src.name}: "
+                         f"{proc.stderr.strip()[-300:]}")
+    tmp.replace(out)
+
+
 def _black_bars(src: Path, at_seconds: float) -> str | None:
     """ffmpeg crop filter that removes letterbox bars around at_seconds, or None."""
     proc = subprocess.run(

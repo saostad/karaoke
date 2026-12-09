@@ -344,6 +344,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             return resp
         if name == "source":
             path = Path(song["source_path"])
+        elif name == "video":
+            path = svc.video_path(song)
         elif name in ("vocals.mp3", "instrumental.mp3"):
             path = svc.song_dir(song_id) / name
         else:

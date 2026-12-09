@@ -1,0 +1,91 @@
+// Runs the player code of karaoke/static/app.js for test_tv_player.py, on simulated time:
+//   node tv_player_sim.js <app.js> frames|song|video <JSON input>
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
+const grab = (start, end) => {
+  const at = src.indexOf(start);
+  if (at < 0) throw new Error(`${start} not found in app.js`);
+  return src.slice(at, src.indexOf(end, at) + end.length);
+};
+const input = JSON.parse(process.argv[4]);
+const mp3 = grab("const MP3_FRAME", ";") + grab("function mp3Frames(", "\n}\n");
+
+function frames() {
+  const { at, ...rest } = new Function(mp3 + "return mp3Frames;")()(new Uint8Array(fs.readFileSync(input.file)));
+  return { frames: at.length - 1, end: at.at(-1), ...rest };
+}
+
+// Plays a made-up song. Decoding a piece takes input.decode[piece] ?? 0.2 seconds.
+async function song() {
+  let wall = 0, timerId = 0;
+  const timers = new Map();
+  const later = (fn, ms) => { timers.set(++timerId, { fn, at: wall + ms / 1000 }); return timerId; };
+  const param = () => ({ value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} });
+  const SAMPLES = Math.round(input.seconds * 44100), SKIP = 1105;
+  const log = { plays: [], holds: 0, late: 0, ended: false, errors: [] };
+  class Ctx {
+    constructor() { this.t = 0; this.on = true; this.mark = 0; this.live = []; }
+    get currentTime() { if (this.on) this.t += wall - this.mark; this.mark = wall; return this.t; }
+    suspend() { this.currentTime; this.on = false; log.holds++; }
+    async resume() { this.currentTime; this.on = true; }
+    close() {}
+    createGain() { return { gain: param(), connect() {}, disconnect() {} }; }
+    createBufferSource() {
+      const s = { connect() {}, stop() { s.end = -1; }, start: (when, offset, length) => {
+        if (when < this.currentTime) log.late++;
+        s.end = when + length; this.live.push(s);
+        log.plays.push({ when, from: s.buffer.first * 1152 - SKIP + offset * 44100, length: length * 44100,
+          warmup: offset * 44100, fits: (offset + length) * 44100 <= s.buffer.frames * 1152 + 0.01 });
+      } };
+      return s;
+    }
+    decodeAudioData({ a, b }) {
+      const n = Math.max(0, Math.round((a * 1152) / (384 * 1152)));
+      return new Promise((r) => later(() => r({ first: a, frames: b - a }), (input.decode[n] ?? 0.2) * 1000));
+    }
+  }
+  const Player = new Function("window", "setTimeout", "clearTimeout", "console",
+    grab("class StemPlayer {", "\n}\n") + mp3 + grab("const STEM_RATE", ";") + grab("const PIECE", ";") + grab("class TvStemPlayer", "\n}\n") + "return TvStemPlayer;")(
+    { AudioContext: Ctx }, later, (id) => timers.delete(id), { warn() {} });
+  const p = new Player();
+  const count = Math.ceil((SAMPLES + 1920) / 1152);
+  const track = () => ({ at: Array.from({ length: count + 1 }, (_, i) => i), skip: SKIP, samples: SAMPLES, bytes: { slice: (a, b) => ({ buffer: { a, b } }) } });
+  p.tracks = { instrumental: track(), vocals: track() };
+  p.samples = SAMPLES; p.duration = SAMPLES / 44100;
+  p.onended = () => { log.ended = true; }; p.onerror = (e) => log.errors.push(e.message);
+  const settle = () => new Promise((r) => setImmediate(r));
+  const until = async (end) => {
+    for (;;) {
+      await settle();
+      const next = [...timers].sort((x, y) => x[1].at - y[1].at)[0];
+      wall = Math.min(end, next ? next[1].at : Infinity, wall + 0.25);
+      if (next && next[1].at <= wall) { timers.delete(next[0]); next[1].fn(); }
+      for (const s of p.ctx.live.filter((x) => x.end <= p.ctx.currentTime)) { p.ctx.live = p.ctx.live.filter((x) => x !== s); if (s.end >= 0) s.onended?.(); }
+      log.most = Math.max(log.most || 0, p.pieces.size + p.ctx.live.length / 2);
+      if (wall >= end) return;
+    }
+  };
+  p.play();
+  for (const [at, to] of input.seeks || []) { await until(at); p.seek(to); p.seek(to); log.plays = []; }
+  await until(input.until ?? input.seconds + 30);
+  return { ...log, startedAt: p.startedAt, time: p.time, playing: p.playing, piece: 384 * 1152 };
+}
+
+// A video next to a song that moves 60 s ahead after 5 s. Each jump takes input.jump seconds,
+// and the picture runs at input.speed of what was asked.
+function video() {
+  let now = 0, done = 0, shown = 0, jumps = 0, pos = 0;
+  const v = { duration: 400, readyState: 4, playbackRate: 1, get seeking() { return now < done; },
+    get currentTime() { return pos; }, set currentTime(x) { pos = x; done = now + input.jump; jumps++; } };
+  const VideoSync = new Function(grab("const VIDEO_OK", ";") + grab("class VideoSync {", "\n}\n") + "return VideoSync;")();
+  const sync = new VideoSync(v), step = 1 / 60;
+  let t = 0, moved = false;
+  for (; now < input.seconds; now += step, t += step) {
+    if (!moved && now > 5) { moved = true; t += 60; sync.moveTo(t); }
+    if (now >= done) { pos += step * v.playbackRate * input.speed; shown += step; }
+    sync.follow(t, now * 1000);
+  }
+  return { jumps, shown: shown / input.seconds, behind: t - pos, rate: v.playbackRate };
+}
+
+Promise.resolve({ frames, song, video }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
