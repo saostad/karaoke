@@ -153,8 +153,8 @@ backup of that key: Android only installs an update over the TV app when it is s
 the same key.
 
 The app's dependencies are only the server side (`pyproject.toml` dependencies); the AI
-libraries are the `ai` extra (`cuda` adds the NVIDIA build on Windows). When the app's own
-environment has no AI libraries, it installs them with `uv sync --frozen --extra ai` into
+libraries are the `ai` extra, or `ai-cuda` instead of it for the NVIDIA build on Windows. When
+the app's own environment has no AI libraries, it installs them with `uv sync --frozen` into
 `Karaoke/runtime/ai-<apple|cuda|cpu>` and runs the worker from there (`karaoke/runtime.py`).
 ffmpeg comes from the system if installed, otherwise from the imageio-ffmpeg package.
 

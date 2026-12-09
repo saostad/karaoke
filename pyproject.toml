@@ -23,11 +23,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Vocal separation, transcription and word timing (downloaded on demand by the app).
+# Vocal separation, transcription and word timing (downloaded on demand by the app): "ai", or
+# "ai-cuda" instead of it on a Windows PC with an NVIDIA GPU. The two differ only in the build
+# of PyTorch and can't be installed together (tool.uv.conflicts).
 ai = [
+    "karaoke[ai-common]",
     "torch>=2.13",
     "torchvision>=0.28",  # pulled in by audio-separator; listed so Linux gets the matching CPU build
     "torchaudio>=2.11.1",
+]
+ai-cuda = ["karaoke[ai-common]", "torch>=2.13", "torchvision>=0.28", "torchaudio>=2.11.1"]
+ai-common = [
     "audio-separator[cpu]>=0.49",
     "transformers>=5.27",
     "faster-whisper>=1.2.1",
@@ -35,8 +41,6 @@ ai = [
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "demucs-mlx>=1.6.1 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
-# Windows PC with an NVIDIA GPU: the CUDA build of PyTorch instead of the CPU one.
-cuda = ["torch>=2.13", "torchvision>=0.28", "torchaudio>=2.11.1"]
 
 [project.scripts]
 karaoke = "karaoke.cli:main"
@@ -51,21 +55,25 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["karaoke"]
 
+[tool.uv]
+# Without this, uv picks one PyTorch for both extras on Windows: the 2 GB NVIDIA build.
+conflicts = [[{ extra = "ai" }, { extra = "ai-cuda" }]]
+
 # Linux gets the small CPU-only torch build; macOS uses PyPI torch (has MPS); Windows uses
-# PyPI torch (CPU) or, with the "cuda" extra, the CUDA 13.2 build (the older of the two CUDA
+# PyPI torch (CPU) or, with the "ai-cuda" extra, the CUDA 13.2 build (the older of the two CUDA
 # builds PyTorch 2.15 publishes for Windows, so it works with more drivers; checked 2026-12-08).
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "ai-cuda" },
 ]
 torchvision = [
     { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "ai-cuda" },
 ]
 torchaudio = [
     { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
-    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "ai-cuda" },
 ]
 
 [[tool.uv.index]]

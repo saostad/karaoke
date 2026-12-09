@@ -2,15 +2,33 @@ version = 1
 revision = 5
 requires-python = ">=3.12, <3.14"
 resolution-markers = [
-    "python_full_version >= '3.13' and sys_platform == 'linux'",
-    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version >= '3.13' and sys_platform == 'win32'",
-    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
-    "python_full_version < '3.13' and sys_platform == 'linux'",
-    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version < '3.13' and sys_platform == 'win32'",
-    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
+    "python_full_version >= '3.13' and sys_platform == 'linux' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and sys_platform == 'linux' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and sys_platform == 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and sys_platform == 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and sys_platform == 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and sys_platform == 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and sys_platform == 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and sys_platform == 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
 ]
+conflicts = [[
+    { package = "karaoke", extra = "ai" },
+    { package = "karaoke", extra = "ai-cuda" },
+]]
 
 [[package]]
 name = "absl-py"
@@ -78,9 +96,9 @@ dependencies = [
     { name = "scipy" },
     { name = "six" },
     { name = "soundfile" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
     { name = "tqdm" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/3e/ee/167ed7ee5e7dd64e7702b157bdbcc6c0b6619383518d07c4a2943ec6cad9/audio_separator-0.49.1.tar.gz", hash = "sha256:df52cb60887d2debfe6171d1fd3c817ebc3d48985b2338ed2902820ab4d4ba85", size = 384587, upload-time = "2026-12-01T05:18:39.067Z" }
@@ -459,8 +477,8 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cython" },
     { name = "numpy" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5a/fd/4c58807bf855c5929ffa6da55f26dd6b9ae462a4193f5e09cc49fbbfd451/diffq-0.2.4.tar.gz", hash = "sha256:049064861e974ebf00d0badab8b324c775037371419eda3150985b9d477b5bd2", size = 157139, upload-time = "2023-05-05T12:39:43.089Z" }
 
@@ -471,7 +489,9 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cython" },
     { name = "numpy" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-7-karaoke-ai'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "extra == 'extra-7-karaoke-ai-cuda'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/be/96/8ca5acf5ecfd4108aa6f345cef171f2fda0c081cf0e7430671712586f172/diffq_fixed-0.2.4.tar.gz", hash = "sha256:cbc906b76fa23d1cf3c0ae517fbab744d9624980a068fe7fbb00dede1d83208d", size = 189695, upload-time = "2024-11-07T21:33:26.204Z" }
 wheels = [
@@ -731,9 +751,9 @@ name = "julius"
 version = "0.2.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1d/c6/5c2aea2b11ead1680bb5b17c996def31f8ccade471cada37cdb93855e06f/julius-0.2.8.tar.gz", hash = "sha256:d691e651200930affea4f6c849c26e95fec846087281ae3d1a7757eac90253d5", size = 48081, upload-time = "2026-06-03T16:05:34.52Z" }
 wheels = [
@@ -761,32 +781,43 @@ dependencies = [
 
 [package.optional-dependencies]
 ai = [
+    { name = "audio-separator", extra = ["cpu"], marker = "extra == 'extra-7-karaoke-ai'" },
+    { name = "audioread" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "faster-whisper" },
+    { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchaudio", version = "2.11.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "transformers" },
+]
+ai-common = [
     { name = "audio-separator", extra = ["cpu"] },
     { name = "audioread" },
     { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "faster-whisper" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
-    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchaudio", version = "2.11.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
-    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
     { name = "transformers" },
 ]
-cuda = [
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
-    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchaudio", version = "2.11.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
-    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
+ai-cuda = [
+    { name = "audio-separator", extra = ["cpu"], marker = "extra == 'extra-7-karaoke-ai-cuda'" },
+    { name = "audioread" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "faster-whisper" },
+    { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchaudio", version = "2.11.1", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchaudio", version = "2.11.1+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchaudio", version = "2.11.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(sys_platform == 'linux' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "transformers" },
 ]
 
 [package.dev-dependencies]
@@ -798,14 +829,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "audio-separator", extras = ["cpu"], marker = "extra == 'ai'", specifier = ">=0.49" },
-    { name = "audioread", marker = "extra == 'ai'", specifier = ">=3.1.0" },
-    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai'", specifier = ">=1.6.1" },
+    { name = "audio-separator", extras = ["cpu"], marker = "extra == 'ai-common'", specifier = ">=0.49" },
+    { name = "audioread", marker = "extra == 'ai-common'", specifier = ">=3.1.0" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai-common'", specifier = ">=1.6.1" },
     { name = "fastapi", specifier = ">=0.165" },
-    { name = "faster-whisper", marker = "extra == 'ai'", specifier = ">=1.2.1" },
+    { name = "faster-whisper", marker = "extra == 'ai-common'", specifier = ">=1.2.1" },
     { name = "ifaddr", specifier = ">=0.2" },
     { name = "imageio-ffmpeg", specifier = ">=0.8.2" },
-    { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai'", specifier = ">=0.4.3" },
+    { name = "karaoke", extras = ["ai-common"], marker = "extra == 'ai'" },
+    { name = "karaoke", extras = ["ai-common"], marker = "extra == 'ai-cuda'" },
+    { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai-common'", specifier = ">=0.4.3" },
     { name = "numpy", specifier = ">=2" },
     { name = "pillow", specifier = ">=13.0" },
     { name = "pystray", specifier = ">=0.19.5" },
@@ -813,26 +846,26 @@ requires-dist = [
     { name = "qrcode", specifier = ">=8.2" },
     { name = "soundfile", specifier = ">=0.14" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'ai'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torch", marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torch", marker = "sys_platform == 'linux' and extra == 'ai-cuda'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "sys_platform != 'linux' and extra == 'ai'", specifier = ">=2.13" },
-    { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda'", specifier = ">=2.13" },
-    { name = "torch", marker = "sys_platform == 'win32' and extra == 'cuda'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "cuda" } },
+    { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'ai-cuda'", specifier = ">=2.13" },
+    { name = "torch", marker = "sys_platform == 'win32' and extra == 'ai-cuda'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "ai-cuda" } },
     { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'ai'", specifier = ">=2.11.1", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = ">=2.11.1", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torchaudio", marker = "sys_platform == 'linux' and extra == 'ai-cuda'", specifier = ">=2.11.1", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchaudio", marker = "sys_platform != 'linux' and extra == 'ai'", specifier = ">=2.11.1" },
-    { name = "torchaudio", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda'", specifier = ">=2.11.1" },
-    { name = "torchaudio", marker = "sys_platform == 'win32' and extra == 'cuda'", specifier = ">=2.11.1", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "cuda" } },
+    { name = "torchaudio", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'ai-cuda'", specifier = ">=2.11.1" },
+    { name = "torchaudio", marker = "sys_platform == 'win32' and extra == 'ai-cuda'", specifier = ">=2.11.1", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "ai-cuda" } },
     { name = "torchvision", marker = "sys_platform == 'linux' and extra == 'ai'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torchvision", marker = "sys_platform == 'linux' and extra == 'cuda'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torchvision", marker = "sys_platform == 'linux' and extra == 'ai-cuda'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchvision", marker = "sys_platform != 'linux' and extra == 'ai'", specifier = ">=0.28" },
-    { name = "torchvision", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'cuda'", specifier = ">=0.28" },
-    { name = "torchvision", marker = "sys_platform == 'win32' and extra == 'cuda'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "cuda" } },
-    { name = "transformers", marker = "extra == 'ai'", specifier = ">=5.27" },
+    { name = "torchvision", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'ai-cuda'", specifier = ">=0.28" },
+    { name = "torchvision", marker = "sys_platform == 'win32' and extra == 'ai-cuda'", specifier = ">=0.28", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "karaoke", extra = "ai-cuda" } },
+    { name = "transformers", marker = "extra == 'ai-common'", specifier = ">=5.27" },
     { name = "uvicorn", specifier = ">=0.56" },
     { name = "yt-dlp", extras = ["default", "deno"], specifier = ">=2026.12.6" },
     { name = "zeroconf", specifier = ">=0.150" },
 ]
-provides-extras = ["ai", "cuda"]
+provides-extras = ["ai", "ai-cuda", "ai-common"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1059,17 +1092,34 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/03/16/ff9bffca106677398bd4593c465f2922eedff15d1117efadf8e5ec73341e/mlx-0.32.5-cp313-cp313t-macosx_27_0_arm64.whl", hash = "sha256:40656dd3d1ec7ddc88f2ba0d4572f64ab6577940feb71d8aa57abc396478661d", size = 696658, upload-time = "2026-11-25T05:33:35.948Z" },
 ]
 
+[package.optional-dependencies]
+cpu = [
+    { name = "mlx-cpu", marker = "(sys_platform == 'linux' and extra != 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+]
+
 [[package]]
 name = "mlx-audio-io"
 version = "1.3.24"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mlx" },
+    { name = "mlx", extra = ["cpu"], marker = "extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/36/12/c338f0e83d3827650a746a211d2e7e0012789164419e0010affcf02cc128/mlx_audio_io-1.3.24.tar.gz", hash = "sha256:e7404707d090be8ea218b0b7de6ec90ea382e05be86f56e742c3cfd005a38ee1", size = 362829, upload-time = "2026-10-05T16:59:16.237Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/14/ba/6b1f7790f403b97e6b3f52d1875b8e8fa0ac9abe2ae08cc67fd21d755b11/mlx_audio_io-1.3.24-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:8009f6d70b94edc9679017a182025897eeb70eb81dd8e46bb89826cd9eba94c1", size = 344796, upload-time = "2026-10-05T16:59:11.568Z" },
     { url = "https://files.pythonhosted.org/packages/0d/fc/00b5c2de7f90d9c21356b41d5adec3b4f86dfe34725f3b090d446d0b578c/mlx_audio_io-1.3.24-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:754bedf1b033c0e1973df68634bec996675c189528fc35e1c4bbf9acf2ff6e95", size = 344856, upload-time = "2026-10-05T16:59:13.086Z" },
+]
+
+[[package]]
+name = "mlx-cpu"
+version = "0.32.5"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/90/ed/044a3203f09e490ec782722da0054cc0bca97b22bdd398a615551ebb3b7a/mlx_cpu-0.32.5-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:60477f5f7228010d39e01185cd45f7e8a461f44d5073ed6bb4fadc79f3da176a", size = 9077978, upload-time = "2026-11-25T05:32:24.726Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/74/2b6badd2a3651f38eacbcac14807c5733827e4f7ab345e5bd4108a8c5734/mlx_cpu-0.32.5-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:4fb802611c867df9f2b5a6b4d7bf233c7732c550ec40e93838da256f111e41e3", size = 10540648, upload-time = "2026-11-25T05:32:26.576Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/6c/a174aff1481381763c277befa3fa88139b5ae58b1c07895ac787c16f6729/mlx_cpu-0.32.5-py3-none-win_amd64.whl", hash = "sha256:d64732989128abf28cddfcb948292a99f0328fbc914520cd3e965a115c661ac5", size = 15738589, upload-time = "2026-11-25T05:32:29.156Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/07/1c5c2595d4969f6b0678fc3a0c660ad2a4237c5aa77cc45347af09074dea/mlx_cpu-0.32.5-py3-none-win_arm64.whl", hash = "sha256:c92022a1600865845044a2ef805a61f5bfb110acad59d14acad83d215adcdd9b", size = 7811678, upload-time = "2026-11-25T05:32:31.131Z" },
 ]
 
 [[package]]
@@ -1109,6 +1159,8 @@ dependencies = [
     { name = "scipy" },
     { name = "tiktoken" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" } },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'" },
     { name = "tqdm" },
 ]
 wheels = [
@@ -1270,12 +1322,12 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "onnx-weekly" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
-    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1e/bb/6301c1ea4c8f8859aff60d2d58a038fd68f9cdb507d1c60776d4e3b93b1f/onnx2torch_py313-1.6.0.tar.gz", hash = "sha256:d27b54c7e170f12ad252fe186e6cab8f3cade8ee4e596682acc5a3afddadb753", size = 49594, upload-time = "2025-04-11T03:52:32.88Z" }
 wheels = [
@@ -1743,9 +1795,9 @@ version = "0.6.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "einops" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/99/7e/8dbb4a950a99ec2f459ec1eb73818c519b56a1fee8a9a98f7a57460a0d5a/rotary_embedding_torch-0.6.5.tar.gz", hash = "sha256:a3623274c559e0215922edc7cd14068d5a64dea1ca469e1ecd642b293ee8af78", size = 7114, upload-time = "2024-08-20T20:52:44.155Z" }
 wheels = [
@@ -2059,23 +2111,35 @@ name = "torch"
 version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
-    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
 ]
 dependencies = [
-    { name = "filelock" },
-    { name = "fsspec" },
-    { name = "jinja2" },
-    { name = "networkx" },
-    { name = "setuptools" },
-    { name = "sympy" },
-    { name = "typing-extensions" },
+    { name = "filelock", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "fsspec", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "jinja2", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "networkx", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "setuptools", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "sympy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "typing-extensions", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/17/24/7b9b755e8c4dd2395c6a94bab6a4ed8aded1735ff2538bc63cbba8abeddd/torch-2.15.0-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:593e5fd0c204284890d1c3dff643be34e549e1d24523e13402510f960d4da438", size = 138558517, upload-time = "2026-10-28T15:16:35.918Z" },
+    { url = "https://files.pythonhosted.org/packages/56/c9/ac253c63f13212393483bfa6c180b684c8e5437960c06ec9292797e09357/torch-2.15.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:9e51cf9460c5441dcd2a4f31ece207e35ea7c3d2535be0f929cca4944e2eeb18", size = 483664949, upload-time = "2026-10-28T15:17:27.418Z" },
+    { url = "https://files.pythonhosted.org/packages/42/43/612036bf387d34afff1ec77d3aabe0d16776f1727b00b8bc4540fe5472b1/torch-2.15.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:6d8c86f4e33a9f12a58149bd9b0d64351632b8eb44479be8ff85e5389932dd79", size = 539172785, upload-time = "2026-10-28T15:17:47.95Z" },
+    { url = "https://files.pythonhosted.org/packages/74/0b/a57c0b58a64b7a197dc40fc464bb96c0de867f95a2b1cbb3ec9e54414fde/torch-2.15.0-cp312-cp312-win_amd64.whl", hash = "sha256:f2bd0a3709a7493a6ef2ac5a654111242a854439f7558f910b6b653b56f7504d", size = 126738207, upload-time = "2026-10-28T15:16:40.586Z" },
     { url = "https://files.pythonhosted.org/packages/87/fa/efeb85d3ba1d8ef497664db5358ac72a7d1d0f1d8a8ad487cba89753f279/torch-2.15.0-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:fbefd73b521d3c75c5a1d7c77056b2c6339b81468d14d4e33c55f525418a5855", size = 138556890, upload-time = "2026-10-28T15:16:45.195Z" },
+    { url = "https://files.pythonhosted.org/packages/16/e7/4d67a9c8aef527423510e21ecf6f6a6ce45946b0891c54b04bc5edc5a9e2/torch-2.15.0-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:a46cf67c6b574311ecdc24364a5c3a694c60dd3619043f594cfebb8f0b283ea4", size = 483665057, upload-time = "2026-10-28T15:18:13.892Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/23/70a1ae507f5ff94505c2c85bf20111020f7a19ecc6f5b36f6275c51b97d8/torch-2.15.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:241fea2bac4ed8351307cd13eca5020fbe231f990891be299cf683897caebfbc", size = 539167086, upload-time = "2026-10-28T15:18:30.056Z" },
+    { url = "https://files.pythonhosted.org/packages/3d/6c/f26ed528d197859cf8a634bbfafc3bc136f5590b6620df179d1858a34fdc/torch-2.15.0-cp313-cp313-win_amd64.whl", hash = "sha256:e079089d36401261ebe145504309d0114fb9a00529eac4b33048221d2376a15c", size = 126736947, upload-time = "2026-10-28T15:17:36.768Z" },
 ]
 
 [[package]]
@@ -2085,23 +2149,31 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'linux'",
     "python_full_version < '3.13' and sys_platform == 'linux'",
+    "python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux'",
+    "python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin'",
+    "python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux'",
 ]
 dependencies = [
-    { name = "filelock" },
-    { name = "fsspec" },
-    { name = "jinja2" },
-    { name = "networkx" },
-    { name = "setuptools" },
-    { name = "sympy" },
-    { name = "typing-extensions" },
+    { name = "filelock", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "fsspec", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "jinja2", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "networkx", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "setuptools", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "sympy", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "typing-extensions", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-linux_s390x.whl", hash = "sha256:29c74659a82483d9a9c5d7f9e1112973dfa2dce5b3956dba5d1b97381b94cfae", upload-time = "2026-10-28T13:18:25Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:75941d429aaf4450bcd364345d7677e2d54aad45b38fbfcb1c0552450a6e9c40", upload-time = "2026-10-28T13:18:32Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3", upload-time = "2026-10-28T13:18:39Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_amd64.whl", hash = "sha256:5af9fb357790db09e62484b12032304f046c22c4b1895ca88c4cf5987ea369ca", upload-time = "2026-10-28T13:18:45Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-win_arm64.whl", hash = "sha256:fe17318e964a6eb4b1380fd6dcd5405264af3e54b10bce7abcce5fa701a3f049", upload-time = "2026-10-28T13:18:48Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-linux_s390x.whl", hash = "sha256:88f5fe2c5d25a809a315a4a3f494e367539a307356f37752d89cd0b9d84f175a", upload-time = "2026-10-28T13:18:52Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:ab35875b15ac536a645e165b296300fed71df7b4f2ddbae40c725ab08f0a5e78", upload-time = "2026-10-28T13:18:58Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:0f6f69701b2d38ddc412364dfb92e2e13e74960d33fa3573b4930ced626e81c7", upload-time = "2026-10-28T13:19:05Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-win_amd64.whl", hash = "sha256:086f79c78c941b428410dc15f898ce2420a4580ae6983ea314692d71ce76c619", upload-time = "2026-10-28T13:19:11Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-win_arm64.whl", hash = "sha256:e01d89c7cbc6c07a5d8a03ecff767083a2d997ee030622e96e406f92a06cee11", upload-time = "2026-10-28T13:19:15Z" },
 ]
 
 [[package]]
@@ -2113,16 +2185,20 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'win32'",
 ]
 dependencies = [
-    { name = "filelock" },
-    { name = "fsspec" },
-    { name = "jinja2" },
-    { name = "networkx" },
-    { name = "setuptools" },
-    { name = "sympy" },
-    { name = "typing-extensions" },
+    { name = "filelock", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "fsspec", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "jinja2", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "networkx", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "setuptools", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "sympy", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "typing-extensions", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:b72cf81b4700684763b9439416b6cb70c0c1f1ded371a16add93349e45d81019", upload-time = "2026-10-28T13:23:00Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:84936484ed0a2e55fc89f29c7e580be2eff4fb4c9c2c46c88849cf8062281f96", upload-time = "2026-10-28T13:23:20Z" },
     { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp312-cp312-win_amd64.whl", hash = "sha256:14424b1514fc10a8a2352710234869c9af86a9223b582c3767b7512ec038f979", upload-time = "2026-10-28T13:24:14Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-manylinux_2_28_aarch64.whl", hash = "sha256:022983253b6eac844f370225c61b00b5b2b4cac46b4c7a78caabccf90fafb7e7", upload-time = "2026-10-28T13:25:11Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:7e88f63f67b25eb889eda48fe86c3b614f67f22feecdb5841f21799aa6076d4e", upload-time = "2026-10-28T13:25:33Z" },
     { url = "https://download-r2.pytorch.org/whl/cu132/torch-2.15.0%2Bcu132-cp313-cp313-win_amd64.whl", hash = "sha256:7b54774dedca2a1147f1ae47451d9a8a7e88b80665fc505bf6a4f1f427d21e97", upload-time = "2026-10-28T13:26:25Z" },
 ]
 
@@ -2131,16 +2207,23 @@ name = "torchaudio"
 version = "2.11.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
-    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
 ]
 dependencies = [
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" } },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/95/2a/c2b0f44906f8a4e8d90facdf68bc76bb14e72a0cbb9cc0457ca1c2fcd101/torchaudio-2.11.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:917667ab3e357d286b0e2405a33dc538e4344d554b72e1b2b03382a4352ca857", size = 699189, upload-time = "2026-10-28T15:21:42.129Z" },
+    { url = "https://files.pythonhosted.org/packages/90/c7/e352c0a0f34653f3f6a581b580352ab1c83e5d04019826ade4dfc26cf664/torchaudio-2.11.1-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:ad1175202b5cdb7585a38c1330845430e128c4ed8ceb770639318aa40fc1994b", size = 1678033, upload-time = "2026-10-28T15:21:43.28Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/ad/b0bf9bfa9db80acf0ce660e01a67b3b735343ab51ce1410b18d2aaed254c/torchaudio-2.11.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:0173b5b51e1368aa88de3cbe4e98508b5e9df4d8d59356c4e1fbc830c96191ef", size = 1816417, upload-time = "2026-10-28T15:21:45.007Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/9e/549c9bb2d139fe78c90c9381f9ffbfc87232336df4537a65ea31d51fcdee/torchaudio-2.11.1-py3-none-win_amd64.whl", hash = "sha256:46ea71634d181f797370f046075ea982043c228b38d674fd7d9fc1c855a37b6a", size = 334360, upload-time = "2026-10-28T15:21:40.715Z" },
 ]
 
 [[package]]
@@ -2152,11 +2235,12 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'linux'",
 ]
 dependencies = [
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" } },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'linux'" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.1%2Bcpu-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:684d418d5aa2c98a8dff9a4e8911825da1109cda9b9e757eaf58ff9428c4577b", upload-time = "2026-10-28T14:19:39Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.1%2Bcpu-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:fc050a1aeb556f8a7f5ee01531e6ae9f130aed81452da6d9052d3429e3a68d9e", upload-time = "2026-10-28T14:19:39Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.1%2Bcpu-py3-none-win_amd64.whl", hash = "sha256:225163573057c05095824dcb7955b4bf605cae688add842951cba20d54cc4470", upload-time = "2026-10-28T14:19:39Z" },
 ]
 
 [[package]]
@@ -2168,9 +2252,11 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'win32'",
 ]
 dependencies = [
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform == 'win32'" },
 ]
 wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:7b0e2a7f61c3a9bbeae0c3ef3bf944695bc4be760d74f85af92f85035e38c9d8", upload-time = "2026-10-28T14:19:51Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:0fe03185cf2f6e0492c622bcce6222b2492646c8e651f98ff3c1b3e8544b1aee", upload-time = "2026-10-28T14:19:51Z" },
     { url = "https://download-r2.pytorch.org/whl/cu132/torchaudio-2.11.1%2Bcu132-py3-none-win_amd64.whl", hash = "sha256:c3a9228e74828810bc7afcf6cc3df5bd8f6557ba07fc73d14d66c981b221b3ab", upload-time = "2026-10-28T14:19:51Z" },
 ]
 
@@ -2179,18 +2265,27 @@ name = "torchvision"
 version = "0.29.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
-    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra != 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "(python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda')",
+    "python_full_version >= '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
+    "python_full_version < '3.13' and platform_machine == 'arm64' and sys_platform == 'darwin' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" } },
+    { name = "numpy", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "pillow", marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "(platform_machine == 'arm64' and sys_platform == 'darwin') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai') or (sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai') or (sys_platform == 'darwin' and extra == 'extra-7-karaoke-ai-cuda') or (sys_platform == 'win32' and extra == 'extra-7-karaoke-ai') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/60/ec/ce97c46e5322b588b95be388f2c21878d014ca20838478e7aab59edd128a/torchvision-0.29.2-py3-none-macosx_14_0_arm64.whl", hash = "sha256:d412494ff011f24c884a3cffd33eba1cb45a0299d4e26c1e175113f9d3b3ebc7", size = 1823414, upload-time = "2026-10-28T15:21:31.892Z" },
+    { url = "https://files.pythonhosted.org/packages/30/7a/414f8188d01925491f74d8d125fe00e9c2354b6f0ede21c07737c2619ea4/torchvision-0.29.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:a47f8f586df22d9e8e436854f9f613448e36788af8fb2e0eba91516034df2189", size = 7739265, upload-time = "2026-10-28T15:21:33.018Z" },
+    { url = "https://files.pythonhosted.org/packages/92/74/699d28bed7453dbe40b09d37aab8f6cd75f19a77a77d5ab4588a4f3239e7/torchvision-0.29.2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:0875f7a23bd298813240f716c56df44ce72ddb45146589442a38edd0e1f59637", size = 7585493, upload-time = "2026-10-28T15:21:34.372Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/9a/a728c3af061bff5e0c8a8389b6dfe99646f8290a2f6a5f8fb624a0c15b92/torchvision-0.29.2-py3-none-win_amd64.whl", hash = "sha256:5812c312d4401c3587a045fa4c6228d982ebc4faa9b472275d11afe5852e24f9", size = 1379121, upload-time = "2026-10-28T15:21:30.558Z" },
 ]
 
 [[package]]
@@ -2200,15 +2295,20 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.13' and sys_platform == 'linux'",
     "python_full_version < '3.13' and sys_platform == 'linux'",
+    "python_full_version >= '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.13' and sys_platform != 'darwin' and sys_platform != 'linux'",
+    "python_full_version < '3.13' and platform_machine != 'arm64' and sys_platform == 'darwin'",
+    "python_full_version < '3.13' and sys_platform != 'darwin' and sys_platform != 'linux'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" } },
+    { name = "numpy", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "pillow", marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'arm64' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or sys_platform == 'linux' or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-7-karaoke-ai' and extra != 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:0be2f85933012cb487f844c7483665191653ee8684da89d6d0e34fd63c3a0a88", upload-time = "2026-10-28T14:18:50Z" },
     { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:87631236a47be98ab21301e8cb4fc1cbb9325fe0aa7a022e18d2f894087b68c3", upload-time = "2026-10-28T14:18:50Z" },
+    { url = "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-win_amd64.whl", hash = "sha256:84cb034b4ad99ccfda755270f6a7fff8a1c6694450e29880b99e4a60274e800b", upload-time = "2026-10-28T14:18:50Z" },
 ]
 
 [[package]]
@@ -2220,11 +2320,13 @@ resolution-markers = [
     "python_full_version < '3.13' and sys_platform == 'win32'",
 ]
 dependencies = [
-    { name = "numpy" },
-    { name = "pillow" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
+    { name = "numpy", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "pillow", marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
+    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "(sys_platform == 'win32' and extra == 'extra-7-karaoke-ai-cuda') or (extra == 'extra-7-karaoke-ai' and extra == 'extra-7-karaoke-ai-cuda')" },
 ]
 wheels = [
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:1467eb5b8395d363d4b1e860ff852df79dcbf824b2684a66b9a4d2202e931a94", upload-time = "2026-10-28T14:19:01Z" },
+    { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:9fd706c86025799e7dfec503513cd92f10081f3b99f1dd69994e2201406b8211", upload-time = "2026-10-28T14:19:01Z" },
     { url = "https://download-r2.pytorch.org/whl/cu132/torchvision-0.29.2%2Bcu132-py3-none-win_amd64.whl", hash = "sha256:862549c03c6b69e5ce1178a29c0224983fa477b331f1518f59574e9123fd3562", upload-time = "2026-10-28T14:19:01Z" },
 ]
 

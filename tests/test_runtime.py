@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,7 @@ def test_first_use_installs_the_cpu_build_and_reports_progress(rt):
     assert Path(python) == rt.python_for("cpu") and Path(python).exists()
     args = rt.args()
     assert args[:2] == ["sync", "--project"] and "--frozen" in args
-    assert args[args.index("--extra") + 1] == "ai" and "cuda" not in args
+    assert args[args.index("--extra"):] == ["--extra", "ai"]
     st = rt.status
     assert st["state"] == "ready" and st["done_bytes"] == st["total_bytes"] > 2 * 1024 ** 3
     assert (Path(python).parents[2] / "status.json").exists()  # for agents / after restart
@@ -90,7 +91,20 @@ def test_nvidia_gpu_on_windows_gets_the_cuda_build(rt, monkeypatch):
     assert rt.variant() == ("cuda", "")
     rt.ensure()
     args = rt.args()
-    assert ["--extra", "ai", "--extra", "cuda"] == args[args.index("--extra"):][:4]
+    assert args[args.index("--extra"):] == ["--extra", "ai-cuda"]
+
+
+def test_only_the_nvidia_install_downloads_the_2_gb_pytorch():
+    # uv.lock once had the CUDA build for every Windows PC, also those without an NVIDIA GPU
+    lock = tomllib.loads((runtime.ROOT / "uv.lock").read_text("utf-8"))
+    (app,) = [p for p in lock["package"] if p["name"] == "karaoke"]
+
+    def cuda_packages(extra):
+        return {d["name"] for d in app["optional-dependencies"][extra]
+                if "+cu" in d.get("version", "")}
+
+    assert cuda_packages("ai") == set()
+    assert cuda_packages("ai-cuda") == {"torch", "torchvision", "torchaudio"}
 
 
 def test_old_nvidia_driver_falls_back_to_cpu_with_a_notice(rt, monkeypatch, caplog):

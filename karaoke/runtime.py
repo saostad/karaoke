@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent  # the app folder: pyproject.toml + uv.lock
 AI_MODULES = ("torch", "transformers", "audio_separator")
-CUDA_BUILD = (13, 2)  # pyproject's "cuda" extra is PyTorch for CUDA 13.2 (cu132)
+CUDA_BUILD = (13, 2)  # pyproject's "ai-cuda" extra is PyTorch for CUDA 13.2 (cu132)
 VARIANT_LABEL = {"apple": "Apple GPU", "cuda": "NVIDIA GPU (CUDA)", "cpu": "CPU"}
 
 _DOWNLOADING = re.compile(r"^Downloading (\S+) \(([\d.]+)\s*(B|KiB|MiB|GiB)\)")
@@ -235,9 +235,9 @@ class Runtime:
         return [uv]
 
     def command(self, variant: str) -> list[str]:
-        extras = ["--extra", "ai"] + (["--extra", "cuda"] if variant == "cuda" else [])
+        extra = "ai-cuda" if variant == "cuda" else "ai"  # one or the other (pyproject.toml)
         return [*self._uv(), "sync", "--project", str(self.root), "--frozen", "--no-dev",
-                "--color", "never", "--python", sys.executable, *extras]
+                "--color", "never", "--python", sys.executable, "--extra", extra]
 
     def _sync(self, variant: str) -> None:
         if not (self.root / "uv.lock").is_file():
