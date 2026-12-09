@@ -296,6 +296,10 @@ FIELDS: tuple[Field, ...] = (
           "How long before a line starts it becomes the current line, once the line above "
           "has been sung to its last word (a line is never cut off early).", min=0.0, max=10.0,
           group="Display"),
+    Field("player_controls_hide_seconds", "Hide player controls after (seconds)", 3.0, "float",
+          "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
+          "hide after this long while a song plays. Move the mouse or tap the screen to show "
+          "them again. 0 keeps them on screen.", min=0.0, max=60.0, group="Display"),
     Field("countdown_enabled", "Count down before singing starts again", True, "bool",
           "After the intro and after each long instrumental part, the player counts down "
           "(3, 2, 1) where the lyrics are, with the next line right under it, so the singers "

@@ -214,7 +214,16 @@ YouTube login.
 
 Press **▶ Sing**. The **🎤 Singer** slider sets how much of the original voice you hear (0 = pure
 karaoke, a little is helpful while learning a song). If the lyrics run early or late, use the
-**Sync − / +** buttons; the setting is saved per song. Keyboard: Space plays/pauses, ← → jump 5 s.
+**Sync − / +** buttons; the setting is saved per song.
+
+The player works like a video player. Click to play or pause; double-click, press **F** or use
+the button at the bottom right for full screen (Esc leaves it). Space plays/pauses, ← → jump
+5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the
+screen (Settings → Display → Hide player controls).
+
+A **⚠** next to a song's name means something about it is worth knowing, such as a part that
+could not be transcribed. Click it to read it (on the TV, press ▲ on the song); it is also on
+the song's ✎ Lyrics page, never on the player.
 
 ## Using your Pixel phone
 

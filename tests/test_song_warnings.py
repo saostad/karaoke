@@ -1,0 +1,55 @@
+"""Song warnings are behind an icon in the Songs list (karaoke/static/app.js), run with node."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+APP_JS = Path(__file__).resolve().parent.parent / "karaoke" / "static" / "app.js"
+
+# Runs the real songRow with the helpers it uses, for one song.
+RUNNER = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
+const grab = (start, end) => {
+  const at = src.indexOf(start);
+  if (at < 0) throw new Error(`${start} not found in app.js`);
+  return src.slice(at, src.indexOf(end, at) + end.length);
+};
+const songRow = new Function([
+  grab("const esc =", ");\n"), grab("const fmt =", "\n};\n"), grab("const STEP_LABEL", "};\n"),
+  grab("const ICON =", "\n};\n"), grab("const icon =", ";\n"), grab("const warnCount", ";\n"),
+  grab("function songRow(", "\n}\n"), "return songRow;"].join("\n"))();
+const { song, open } = JSON.parse(process.argv[2]);
+console.log(songRow(song, open));
+"""
+
+
+def row(notices, warnings_open=False):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the page's JavaScript")
+    song = {"id": "abc", "title": "Song", "artist": "Singer", "duration": 60, "status": "ready",
+            "has_video": False, "error": None, "source_url": None, "notices": notices}
+    out = subprocess.run([node, "-e", RUNNER, str(APP_JS),
+                          json.dumps({"song": song, "open": warnings_open})],
+                         capture_output=True, text=True, encoding="utf-8", check=True)
+    return out.stdout
+
+
+def test_no_icon_without_warnings():
+    assert 'data-act="warnings"' not in row([])
+
+
+def test_warnings_are_closed_until_the_icon_is_pressed():
+    html = row(["2 lines <unclear>", "Slow model used"])
+    assert 'data-act="warnings" aria-expanded="false" aria-label="2 warnings' in html
+    assert '<div class="warnings" hidden>' in html
+    assert "2 lines &lt;unclear&gt;" in html and "Slow model used" in html
+
+
+def test_opened_warnings_stay_open_when_the_list_is_redrawn():
+    html = row(["2 lines unclear"], warnings_open=True)
+    assert 'aria-expanded="true" aria-label="1 warning about' in html
+    assert 'class="warnings"' in html and 'class="warnings" hidden' not in html

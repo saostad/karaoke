@@ -78,6 +78,10 @@ async function route() {
   const hash = location.hash || "#/";
   document.querySelectorAll(".topbar nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === hash));
+  // Full screen is the player's; it stays on when a phone switches to another song.
+  if (document.fullscreenElement && !hash.startsWith("#/play/")) {
+    document.exitFullscreen().catch((e) => report(e, "Could not leave full screen"));
+  }
   window.karaokeBack = () => false;
   if (TV && (hash === "#/" || hash === "#")) {
     try { await viewTvLibrary(); } catch (e) {
@@ -103,16 +107,22 @@ window.addEventListener("hashchange", route);
 // ---------- library ----------
 const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", correct: "Check words", align: "Time words" };
 
-function songRow(s) {
+const warnCount = (s) => `${s.notices.length} warning${s.notices.length === 1 ? "" : "s"}`;
+
+// Warnings (fallbacks, passages that could not be heard...) are behind the icon next to the
+// song's name, never on the player: nothing may cover the stage while someone sings.
+function songRow(s, warningsOpen = false) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
   return `<div class="song" data-id="${s.id}">
     <div class="info">
-      <div class="title" dir="auto">${esc(s.title)}</div>
+      <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
+        ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
       <div class="muted small" dir="auto">${[s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "video" : ""].filter(Boolean).map(esc).join(" · ")}</div>
       ${s.steps ? `<div class="steps">${steps}</div>` : ""}
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
+      <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
     </div>
     <span class="badge ${s.status}">${esc(s.status)}</span>
     ${playable ? `<a class="btn primary" href="#/play/${s.id}">▶ Sing</a>` :
@@ -188,6 +198,7 @@ async function viewLibrary() {
   const aiBox = document.getElementById("aiBox");
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); refresh(); });
   let timer = null, alive = true;
+  const warningsOpen = new Set();  // song ids; the list is redrawn every few seconds
 
   async function refresh() {
     try {
@@ -207,7 +218,7 @@ async function viewLibrary() {
           return;
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
-      songsEl.innerHTML = detailed.length ? detailed.map(songRow).join("") :
+      songsEl.innerHTML = detailed.length ? detailed.map((s) => songRow(s, warningsOpen.has(s.id))).join("") :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
@@ -222,6 +233,13 @@ async function viewLibrary() {
     const btn = ev.target.closest("button[data-act]");
     if (!btn) return;
     const id = btn.closest(".song").dataset.id;
+    if (btn.dataset.act === "warnings") {
+      const open = !warningsOpen.has(id);
+      if (open) warningsOpen.add(id); else warningsOpen.delete(id);
+      btn.setAttribute("aria-expanded", open);
+      btn.closest(".song").querySelector(".warnings").hidden = !open;
+      return;
+    }
     try {
       if (btn.dataset.act === "process") {
         await api(`/api/songs/${id}/process`, { json: { from_step: "extract" } });
@@ -408,7 +426,7 @@ class StemPlayer {
 }
 
 // ---------- TV ----------
-// Material-style icons (24px grid) for the TV screens.
+// Material-style icons (24px grid).
 const ICON = {
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
@@ -421,6 +439,8 @@ const ICON = {
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
+  windowed: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
   video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
   note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
 };
@@ -489,18 +509,39 @@ async function viewTvLibrary() {
       <div class="tvl-clock" id="tvClock">${clockText()}</div>
     </header>
     <section class="tvl-hero" id="hero"></section>
+    <aside class="tvl-warnings" id="warnings" hidden></aside>
     <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
-  const clock = document.getElementById("tvClock");
+  const clock = document.getElementById("tvClock"), warnings = document.getElementById("warnings");
   let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
+  let warningsId = null;  // the song whose warnings are open
   let lastPlayed = null;
   try { lastPlayed = sessionStorage.getItem("karaoke.tvLast"); } catch { /* per-viewer convenience only */ }
   const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
 
+  // ▲ on a song with warnings opens them; ▲ again, Back or another song closes them.
+  function showWarnings(song) {
+    warningsId = song ? song.id : null;
+    warnings.hidden = !song;
+    warnings.innerHTML = song ? `<h2>${icon("warn")}${warnCount(song)}</h2>
+      ${song.notices.map((n) => `<p dir="auto">${esc(n)}</p>`).join("")}
+      <div class="tvl-hint"><span class="key">▲</span> Close</div>` : "";
+  }
+  function toggleWarnings() {
+    const song = songs.find((x) => x.id === heroId);
+    showWarnings(warningsId === null && song?.status === "ready" && song.notices.length ? song : null);
+  }
+  window.karaokeBack = () => {
+    if (warningsId === null) return false;
+    showWarnings(null);
+    return true;
+  };
+
   function showHero(song) {
     if (!song || song.id === heroId) return;
     heroId = song.id;
+    if (warningsId !== null) showWarnings(warningsId === song.id && song.notices.length ? song : null);
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
     const kind = song.has_video ? "Music video" : "Audio";
@@ -508,7 +549,8 @@ async function viewTvLibrary() {
       <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on the server"}</div>
       <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
       <div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
-      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
+      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song
+          ${song.notices.length ? `<span class="tvl-warn"><span class="key">▲</span> ${icon("warn")} ${warnCount(song)}</span>` : ""}</div>`
         : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}`;
     // Cross-fade the backdrop to this song's artwork (or its generated colours).
     backLayer ^= 1;
@@ -524,6 +566,7 @@ async function viewTvLibrary() {
     return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
       <div class="tvc-art" style="${artStyle(song)}">
         <span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}
+        ${ready && song.notices.length ? `<span class="tvc-warn">${icon("warn")}</span>` : ""}
         ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
           : `<span class="tvc-busy"><span>${esc(prep.text)}</span><span class="bar"><i style="width:${prep.pct}%"></i></span></span>`}
       </div>
@@ -544,7 +587,7 @@ async function viewTvLibrary() {
     }
     const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
-    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
+    const key = JSON.stringify([ready.map((x) => [x.id, x.notices]), busy.map((x) => [x.id, preparing(x)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const focusedId = document.activeElement?.dataset?.id || lastPlayed;
@@ -587,7 +630,9 @@ async function viewTvLibrary() {
     location.hash = `#/play/${song.id}`;
   };
   const onKey = (e) => {
-    if (DPAD[e.key]) { e.preventDefault(); spatialMove(DPAD[e.key], ".tvc", rows); }
+    if (!DPAD[e.key]) return;
+    e.preventDefault();
+    if (!spatialMove(DPAD[e.key], ".tvc", rows) && e.key === "ArrowUp") toggleWarnings();
   };
   document.addEventListener("keydown", onKey);
   cleanup = () => {
@@ -639,6 +684,8 @@ function lineShowTimes(lines, cues, lead) {
   });
 }
 
+const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don't tell)
+
 async function viewPlayer(id) {
   document.body.classList.add("stage-mode");
   const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}`), getSettings()]);
@@ -655,7 +702,6 @@ async function viewPlayer(id) {
     <div class="tvp-info">
       <div class="tvp-title" dir="auto">${esc(song.title)}</div>
       <div class="tvp-sub" dir="auto">${esc(song.artist || "")}</div>
-      ${song.notices.map((n) => `<div class="tvp-chip" dir="auto">${icon("warn")}${esc(n)}</div>`).join("")}
     </div>
     <div class="lyrics" id="lyrics"></div>
     <div class="tvp-load" id="loading">
@@ -682,16 +728,14 @@ async function viewPlayer(id) {
       </div>
     </div>
     <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
-  </div>` : `<div class="stage">
+  </div>` : `<div class="stage" id="stage">
     ${song.has_video ? `<video id="vid" src="/media/${id}/source" muted playsinline preload="auto"></video>` : ""}
     <div class="stage-top">
       <a class="btn" href="#/">←</a>
       <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
         <div class="muted small" title="Where these lyrics came from">${esc(provenance(song.lyrics))}</div></div>
       <a class="btn" href="#/edit/${id}">✎ Lyrics</a>
-      <button id="fs" title="Full screen">⤢</button>
     </div>
-    ${song.notices.map((n) => `<div class="notice" style="margin:0 16px">${esc(n)}</div>`).join("")}
     <div class="lyrics" id="lyrics"><div class="muted">Loading tracks…</div></div>
     <div class="controls">
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
@@ -703,6 +747,7 @@ async function viewPlayer(id) {
           <input type="range" id="vocals" min="0" max="100" value="${Math.round(savedVocals * 100)}"></label>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
+        <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
     </div>
   </div>`;
@@ -710,12 +755,12 @@ async function viewPlayer(id) {
   const $ = (sel) => document.getElementById(sel);
   const player = new StemPlayer();
   const vid = $("vid"), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
-  const seekEl = $("seek"), progFill = $("progFill");
+  const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
   let raf = 0, shownKey = "", wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
-  let barTimer = null, alive = true;
+  let barTimer = null, clickTimer = null, alive = true;
   player.setVocals(savedVocals);
 
   // UI updates shared by the computer and TV layouts
@@ -724,8 +769,8 @@ async function viewPlayer(id) {
     if (TV) {
       playBtn.innerHTML = icon(player.playing ? "pause" : "play");
       playBtn.dataset.label = player.playing ? "Pause" : "Play";
-      $("stage").classList.toggle("paused", !player.playing);
-    } else playBtn.textContent = player.playing ? "❚❚" : "▶";
+      stage.classList.toggle("paused", !player.playing);
+    } else { playBtn.textContent = player.playing ? "❚❚" : "▶"; wake(); }
   }
   function showVocals() {
     if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
@@ -736,7 +781,8 @@ async function viewPlayer(id) {
 
   cleanup = () => {
     alive = false;
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); es?.close(); player.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); player.close();
+    document.removeEventListener("fullscreenchange", showFullScreen);
     sendState(false, true);
   };
 
@@ -833,7 +879,6 @@ async function viewPlayer(id) {
 
   // TV remote: OK toggles, ◀ ▶ seek, ▲ ▼ open the controls, Back closes them / leaves.
   const bar = TV ? $("tvBar") : null;
-  const stage = $("stage");
   function showBar(focusSel = "[data-tv=toggle]") {
     stage.classList.add("show-ui");
     if (!bar.contains(document.activeElement)) bar.querySelector(focusSel)?.focus();
@@ -846,7 +891,34 @@ async function viewPlayer(id) {
     stage.classList.remove("show-ui");
     document.activeElement?.blur();
   }
-  const barOpen = () => stage?.classList.contains("show-ui");
+  const barOpen = () => stage.classList.contains("show-ui");
+
+  // Computer and phone: like a video player. While a song plays, the bars and the pointer
+  // hide until the mouse moves, a key is pressed or the screen is tapped.
+  const onBars = (el) => !!el.closest(".stage-top, .controls");
+  const barsInUse = () => !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
+    || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
+  function wake() {
+    stage.classList.remove("idle");
+    clearTimeout(barTimer);
+    const after = cfg.player_controls_hide_seconds;  // 0: never hide
+    if (player.playing && after) barTimer = setTimeout(rest, after * 1000);
+  }
+  function rest() {
+    if (barsInUse()) wake();
+    else if (player.playing) stage.classList.add("idle");
+  }
+  function toggleFullScreen() {
+    if (!document.fullscreenEnabled) { toast("This browser can't show the player in full screen.", "err"); return; }
+    (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())
+      .catch((e) => report(e, "Full screen not available"));
+  }
+  function showFullScreen() {
+    const on = !!document.fullscreenElement;
+    $("fs").innerHTML = icon(on ? "windowed" : "fullscreen");
+    $("fs").title = `${on ? "Exit full screen" : "Full screen"} (F)`;
+    $("fs").setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
+  }
   const tvActs = {
     songs: () => { location.hash = "#/"; },
     restart: () => seekTo(0),
@@ -875,13 +947,33 @@ async function viewPlayer(id) {
     $("vocals").oninput = (e) => setVocals(e.target.value / 100);
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
-    $("fs").onclick = () => {
-      if (document.fullscreenElement) document.exitFullscreen();
-      else document.documentElement.requestFullscreen?.().catch((e) => report(e, "Full screen not available"));
+    $("fs").onclick = toggleFullScreen;
+    showFullScreen();
+    document.addEventListener("fullscreenchange", showFullScreen);
+    let touch = false, at = "";
+    stage.onpointerdown = (e) => { touch = e.pointerType === "touch"; };
+    // Give the keyboard back to the player after a button or slider was used with the mouse.
+    stage.onpointerup = () => document.activeElement?.blur();
+    stage.onpointermove = (e) => {
+      const now = `${e.screenX},${e.screenY}`;  // browsers also send moves when only the page changed
+      if (e.pointerType !== "touch" && now !== at) { at = now; wake(); }
     };
+    // Click: play or pause. Double-click: full screen, so a click waits for a second one.
+    // Touch: a tap shows or hides the bars.
+    stage.onclick = (e) => {
+      if (onBars(e.target)) { wake(); return; }
+      if (touch) {
+        if (stage.classList.contains("idle")) wake(); else if (player.playing) stage.classList.add("idle");
+        return;
+      }
+      clearTimeout(clickTimer);
+      if (e.detail === 1) clickTimer = setTimeout(toggle, DOUBLE_CLICK_MS);
+    };
+    stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   const onKey = (e) => {
-    if (e.target.matches?.("input, textarea")) return;  // TV app sends media keys to document
+    const slider = e.target.matches?.("input[type=range]");  // TV app sends media keys to document
+    if (!slider && e.target.matches?.("input, textarea")) return;
     if (e.key === "MediaPlayPause" || e.key === "MediaPlay" || e.key === "MediaPause") { e.preventDefault(); toggle(); return; }
     if (e.key === "MediaFastForward") { seekTo(player.time + 10); return; }
     if (e.key === "MediaRewind") { seekTo(player.time - 10); return; }
@@ -899,7 +991,11 @@ async function viewPlayer(id) {
       if (e.key === "ArrowLeft") { e.preventDefault(); seekTo(player.time - 10); return; }
       return;
     }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;  // the browser's own shortcuts
+    wake();
     if (e.code === "Space") { e.preventDefault(); toggle(); }
+    if (e.code === "KeyF" && !e.repeat) toggleFullScreen();
+    if (slider) return;  // the arrow keys move it
     if (e.code === "ArrowRight") seekTo(player.time + 5);
     if (e.code === "ArrowLeft") seekTo(player.time - 5);
   };
@@ -968,6 +1064,7 @@ async function viewEditor(id) {
     <div class="row"><a class="btn" href="#/">←</a><h1 dir="auto" style="margin:0">${esc(song.title)}</h1></div>
     <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
     You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
+    ${song.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}
     ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
     ${song.lyrics ? wordCheckCard(song) : ""}
     <textarea id="txt" spellcheck="false" dir="rtl">${esc(text)}</textarea>
