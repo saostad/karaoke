@@ -83,6 +83,10 @@ def build_macos_app(out: Path, version: str) -> Path:
         "CFBundleVersion": version,
         "LSMinimumSystemVersion": "11.0",
         "LSUIElement": True,  # lives in the menu bar: no Dock icon
+        # Apple silicon: without these, macOS starts the launcher script under Rosetta and it
+        # would download Intel builds of uv and Python (no AI libraries exist for those)
+        "LSRequiresNativeExecution": True,
+        "LSArchitecturePriority": ["arm64", "x86_64"],
         "NSHighResolutionCapable": True,
     }))
     return app

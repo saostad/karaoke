@@ -64,10 +64,11 @@ FIELDS: tuple[Field, ...] = (
           choices=("none", "chrome", "safari", "firefox", "edge", "brave", "chromium"),
           group="YouTube links"),
     # TV
-    Field("tv_discovery", "Let the TV app find this computer", True, "bool",
-          "Announces the app on your Wi-Fi (mDNS) so the Karaoke app on Android TV / Google "
-          "TV connects without typing an address. Takes effect the next time the server "
-          "starts.", group="TV"),
+    Field("tv_discovery", "Let the TV app find this server", True, "bool",
+          "The Karaoke app on Android TV / Google TV finds this server on your network by "
+          "itself (it is announced over mDNS and answers the TV's broadcast on UDP port "
+          "48765), so nobody types an address. Takes effect the next time the server starts.",
+          group="TV"),
     Field("thumbnail_width", "Song artwork width (pixels)", 640, "int",
           "Width of the picture taken from each song's video (or cover art) for the TV "
           "and song cards. Existing pictures are kept; delete thumb.jpg in a song's folder "

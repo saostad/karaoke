@@ -13,6 +13,12 @@
 # KARAOKE_DATA_DIR changes the data folder (default ~/Karaoke), KARAOKE_PORT the port (8765).
 set -eu
 
+# Apple silicon: if this still runs under Rosetta (Intel), run it natively instead, or Intel
+# builds of uv and Python would be downloaded (no AI libraries exist for those).
+if [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+    exec /usr/bin/arch -arm64 /bin/sh "$0" "$@"
+fi
+
 here=$(cd "$(dirname "$0")" && pwd)
 self="$here/$(basename "$0")"
 data="${KARAOKE_DATA_DIR:-$HOME/Karaoke}"
@@ -23,7 +29,7 @@ if [ "${1:-}" = --quit ] && [ ! -x "$runtime/app-env/bin/python" ]; then
     exit 0
 fi
 mkdir -p "$runtime" "$data/logs"
-: > "$log"
+echo "Karaoke launcher on $(uname -sm)" > "$log"
 
 # Messages: printed in a terminal; shown as a notification or a message box when started
 # from the Finder, the Dock or the app menu.

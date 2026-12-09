@@ -746,6 +746,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "ifaddr" },
     { name = "imageio-ffmpeg" },
     { name = "numpy" },
     { name = "pillow" },
@@ -802,6 +803,7 @@ requires-dist = [
     { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai'", specifier = ">=1.6.1" },
     { name = "fastapi", specifier = ">=0.165" },
     { name = "faster-whisper", marker = "extra == 'ai'", specifier = ">=1.2.1" },
+    { name = "ifaddr", specifier = ">=0.2" },
     { name = "imageio-ffmpeg", specifier = ">=0.8.2" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'ai'", specifier = ">=0.4.3" },
     { name = "numpy", specifier = ">=2" },

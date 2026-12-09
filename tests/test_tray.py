@@ -16,7 +16,7 @@ from karaoke import cli, tray
 # Behaves like `karaoke serve --control-stdin` for the parts the menu relies on: answers
 # /api/runtime and /api/connect, and exits when stdin says "stop" or closes.
 FAKE_SERVER = textwrap.dedent("""
-    import json, sys, threading, time
+    import json, socketserver, sys, threading, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     port, mode = int(sys.argv[1]), sys.argv[2]
     if mode == "never-up":
@@ -30,7 +30,11 @@ FAKE_SERVER = textwrap.dedent("""
             self.wfile.write(json.dumps(body).encode())
         def log_message(self, *a):
             pass
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):  # without HTTPServer's host name lookup (slow on some Macs)
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = "localhost", port
+    srv = Server(("127.0.0.1", port), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     if mode == "crash":
         time.sleep(0.5)
@@ -100,10 +104,10 @@ def fake(tmp_path):
             proc.wait()
 
 
-def test_start_then_stop_leaves_nothing_running(fake):
+def test_start_then_stop_leaves_nothing_running(fake, tmp_path):
     ctl, rec = fake()
     ctl.start()
-    assert wait_for(lambda: ctl.status.state == "running")
+    assert wait_for(lambda: ctl.status.state == "running"), (tmp_path / "server.log").read_text()
     assert ctl.status.address.startswith("http://192.168.0.10:")
     proc = ctl._proc
     ctl.stop()

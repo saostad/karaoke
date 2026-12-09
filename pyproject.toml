@@ -16,6 +16,7 @@ dependencies = [
     "qrcode>=8.2",
     "yt-dlp[default,deno]>=2026.12.6",
     "zeroconf>=0.150",
+    "ifaddr>=0.2",  # the computer's network addresses (also used by zeroconf)
     "imageio-ffmpeg>=0.8.2",  # ffmpeg for computers that don't have it installed
     "pystray>=0.19.5",  # the menu bar / notification area icon (karaoke tray)
     "pillow>=13.0",  # the tray icon images

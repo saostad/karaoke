@@ -35,22 +35,29 @@ STATIC = Path(__file__).parent / "static"
 
 
 def lan_addresses() -> list[str]:
-    """Best-effort local network IPs so a phone on the same Wi-Fi can connect."""
-    ips: set[str] = set()
+    """This computer's IPv4 addresses on its networks, so phones and the TV can connect: the
+    one on the default route first. No name lookups: resolving the computer's own host name
+    can take seconds (it delayed the server's start and the phone page)."""
+    primary = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.0.2.1", 9))  # TEST-NET address; no packet is sent for UDP connect
-            ips.add(s.getsockname()[0])
+            primary.append(s.getsockname()[0])
     except OSError as exc:
         log.warning("could not detect LAN address via routing table",
                     extra={"fallback": True, "error": str(exc)})
+    others: set[str] = set()
     try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.add(info[4][0])
+        import ifaddr
+
+        for adapter in ifaddr.get_adapters():
+            others.update(ip.ip for ip in adapter.ips if isinstance(ip.ip, str))
     except OSError as exc:
-        log.warning("hostname lookup failed while listing LAN addresses",
+        log.warning("could not list the network interfaces", exc_info=True,
                     extra={"fallback": True, "error": str(exc)})
-    return sorted(ip for ip in ips if not ip.startswith("127."))
+    usable = [ip for ip in primary + sorted(others - set(primary))
+              if not ip.startswith(("127.", "169.254.", "0."))]
+    return list(dict.fromkeys(usable))
 
 
 def qr_svg(text: str) -> str:
@@ -64,7 +71,7 @@ def qr_svg(text: str) -> str:
 
 
 class Remote:
-    """Tiny pub/sub so a phone can control the player on the laptop/TV screen."""
+    """Tiny pub/sub so a phone can control the player on the computer or TV screen."""
 
     def __init__(self) -> None:
         self.subscribers: set[asyncio.Queue] = set()
@@ -306,7 +313,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         urls = [f"http://{ip}:{port}/" for ip in lan_addresses()]
         st = announcer.status
         return {"urls": urls, "qr": qr_svg(urls[0]) if urls else None,
-                "tv": {"announced": st.ok, "name": st.name, "error": st.error}}
+                "tv": {"announced": st.ok, "name": st.name, "error": st.error,
+                       "mdns": st.mdns, "broadcast": st.broadcast}}
 
     @app.post("/api/remote")
     async def remote_cmd(req: Request):

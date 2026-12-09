@@ -124,7 +124,7 @@ function songRow(s) {
 
 const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 
-// The AI components (downloaded on demand by the laptop app; see karaoke/runtime.py).
+// The AI components (downloaded on demand by the server; see karaoke/runtime.py).
 // Returns a card for the Songs page / Settings, or "" when there is nothing to tell.
 function aiCard(rt, { always = false } = {}) {
   if (!rt) return "";
@@ -251,11 +251,11 @@ async function viewLibrary() {
       const c = await api("/api/connect");
       box.innerHTML = c.urls.length ? `<div class="card row" style="margin-bottom:12px">
         <div class="qr">${c.qr}</div>
-        <div><strong>Scan with your Pixel camera</strong> (same Wi-Fi as this laptop).<br>
+        <div><strong>Scan with your Pixel camera</strong> (same Wi-Fi as this computer).<br>
         Or open: ${c.urls.map((u) => `<code>${esc(u)}</code>`).join(" or ")}<br>
-        <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the laptop screen.</span><br>
-        ${c.tv.announced ? `<span class="small">📺 TV app: open <b>Karaoke</b> on the TV; it finds “${esc(c.tv.name)}” by itself.</span>`
-          : `<span class="notice small">📺 The TV app cannot find this computer by itself (${esc(c.tv.error)}). On the TV, enter ${esc(c.urls[0])}</span>`}</div></div>`
+        <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the player on this computer or the TV.</span><br>
+        ${c.tv.announced ? `<span class="small">📺 TV app: open <b>Karaoke</b> on the TV; it finds this server (“${esc(c.tv.name)}”) by itself.</span>`
+          : `<span class="notice small">📺 The TV app can't find this server by itself (${esc(c.tv.error)}). On the TV, choose <b>Enter the address</b> and type ${esc(c.urls[0])}</span>`}</div></div>`
         : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
     } catch (e) { report(e, "Could not get phone link"); }
   };
@@ -475,7 +475,7 @@ function preparing(song) {
   const running = steps.find((s) => s.status === "running");
   if (!running && song.status === "queued" && tvRuntime?.state === "installing") {
     const pct = tvRuntime.total_bytes ? Math.round((tvRuntime.done_bytes / tvRuntime.total_bytes) * 100) : 0;
-    return { pct, text: `Getting the AI ready on your laptop… ${pct}%` };
+    return { pct, text: `Getting the AI ready on the server… ${pct}%` };
   }
   return { pct: steps.length ? Math.round((done / steps.length) * 100) : 0,
     text: running ? `${STEP_DOING[running.name] || running.name}…` : "Waiting in line…" };
@@ -505,7 +505,7 @@ async function viewTvLibrary() {
     const prep = ready ? null : preparing(song);
     const kind = song.has_video ? "Music video" : "Audio";
     hero.innerHTML = `
-      <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on your laptop"}</div>
+      <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on the server"}</div>
       <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
       <div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
       ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
@@ -535,8 +535,10 @@ async function viewTvLibrary() {
   async function load() {
     try { ({ songs, runtime: tvRuntime } = await api("/api/songs")); }
     catch (e) {
-      rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the laptop</h2><p>${esc(e.message)} Trying again…</p></div>`;
+      rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the Karaoke server</h2><p>${esc(e.message)} Trying again…</p></div>`;
       console.error("[karaoke] TV library refresh failed", e);
+      // In the TV app: look for the server again (it may be back at another address).
+      window.KaraokeTV?.serverLost();
       lastKey = "";
       return;
     }
@@ -549,7 +551,7 @@ async function viewTvLibrary() {
     if (!ready.length && !busy.length) {
       hero.innerHTML = "";
       rows.innerHTML = `<div class="tvl-empty">${icon("mic", "big")}<h2>No songs yet</h2>
-        <p>On your laptop, paste a YouTube link on the Songs page. New songs appear here by themselves.</p></div>`;
+        <p>Open Karaoke on your computer or phone and paste a YouTube link on the Songs page. New songs appear here by themselves.</p></div>`;
       return;
     }
     rows.innerHTML = [
@@ -716,7 +718,7 @@ async function viewPlayer(id) {
   let barTimer = null, alive = true;
   player.setVocals(savedVocals);
 
-  // UI updates shared by the laptop and TV layouts
+  // UI updates shared by the computer and TV layouts
   const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
   function showPlaying() {
     if (TV) {
@@ -1029,7 +1031,7 @@ async function viewSettings() {
 // ---------- phone remote ----------
 async function viewRemote() {
   $app.innerHTML = `<h1>Remote</h1>
-    <p class="muted small">Control the player that is open on the laptop / TV screen.</p>
+    <p class="muted small">Control the player that is open on the computer or the TV.</p>
     <div class="card" id="now"><span class="muted">Nothing playing on the big screen. Open a song there, or pick one below.</span></div>
     <div class="remote-big">
       <button data-a="back">⏪ 10s</button><button data-a="toggle" class="primary">⏯</button><button data-a="fwd">10s ⏩</button>
@@ -1038,7 +1040,7 @@ async function viewRemote() {
     <label class="ctl-group">🎤 Singer voice <input type="range" id="rv" min="0" max="100" value="15" style="flex:1"></label>
     <h2>Play on big screen</h2><div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
-    if (!r.delivered) toast("No screen is listening. Open the karaoke page on the laptop first.", "err");
+    if (!r.delivered) toast("No screen is listening. Open a song on the computer or the TV first.", "err");
   }).catch((e) => report(e, "Remote command failed"));
   const acts = { back: { action: "seek_rel", by: -10 }, fwd: { action: "seek_rel", by: 10 }, toggle: { action: "toggle" },
     restart: { action: "restart" }, early: { action: "offset", by: -100 }, late: { action: "offset", by: 100 } };

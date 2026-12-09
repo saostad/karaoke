@@ -86,7 +86,7 @@ in the **tray** (Linux), and the menu there has:
 | --- | --- |
 | *Karaoke is running at http://192.168.0.10:8765/* | The state, and the address phones and the TV use |
 | Open Karaoke | The Songs page in your browser (clicking the icon does this on Windows) |
-| Connect a phone or TV… | The QR code and address for a phone, and whether the TV app can find this computer |
+| Connect a phone or TV… | The QR code and address for a phone, and whether the TV app can find this server |
 | Stop server / Start server, Restart server | Stopping ends the server and the AI worker, so they use no memory or CPU; only the small icon stays (about 40 MB, no CPU) |
 | Settings… | All settings, in the browser |
 | Open Karaoke folder, Show log | Your songs and settings; the log for when something goes wrong |
@@ -180,18 +180,18 @@ karaoke, a little is helpful while learning a song). If the lyrics run early or 
 
 ## Using your Pixel phone
 
-Your phone and laptop must be on the same Wi-Fi. On the Songs page press **📱 Use your phone**
+Your phone and the computer running Karaoke must be on the same Wi-Fi. On the Songs page press **📱 Use your phone**
 and scan the QR code with the Pixel camera. Then you can:
 
 - **Send a YouTube song from the phone**: in the YouTube app tap **Share → Copy link**, then
   paste it into the link box on the phone's Songs page and tap **Make karaoke**.
 - **Send songs from the phone**: tap the upload area and choose music or video files on the phone.
 - **Sing on the phone**: open any ready song; the phone plays the music and shows the lyrics.
-- **Use the phone as a remote**: open a song on the laptop (or a TV), then on the phone open
+- **Use the phone as a remote**: open a song on the computer (or a TV), then on the phone open
   **Remote** to play/pause, skip, pick the next song, change the singer volume, or fix sync.
-- **Show lyrics on a TV**: in Chrome on the laptop, use ⋮ → Cast… → Cast tab to a Chromecast/Google TV.
+- **Show lyrics on a TV**: in Chrome on the computer, use ⋮ → Cast… → Cast tab to a Chromecast/Google TV.
 
-Using the phone as the **microphone** through the laptop speakers is not recommended: the
+Using the phone as the **microphone** through the computer speakers is not recommended: the
 Wi-Fi delay (echo) makes it hard to sing. A cheap USB or Bluetooth karaoke microphone, or
 simply singing along with no mic, works better.
 
@@ -205,8 +205,12 @@ Network → Firewall → allow `python`.
 
 ## Google TV / Android TV app
 
-`tv-app/` is a small Android TV app. It finds the laptop on the Wi-Fi by itself (the server
-announces itself over mDNS as `_karaoke._tcp`) and shows a TV screen of the app (`/?tv=1`):
+`tv-app/` is a small Android TV app. Open it and it finds the Karaoke server on your network
+by itself and shows the server's TV screen (`/?tv=1`). Nothing is typed or set up: the TV
+looks two ways at once until the server answers (mDNS / DNS-SD for `_karaoke._tcp`, and a
+UDP broadcast on port 48765 that the server answers with its port), so it works on networks
+that drop one of them, and the server can run on any port. If the server stops or moves to
+another address, the TV goes back to looking and reconnects by itself.
 
 | Remote button | What it does |
 | --- | --- |
@@ -216,9 +220,12 @@ announces itself over mDNS as `_karaoke._tcp`) and shows a TV screen of the app 
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+ |
 | Back | Close the control bar, then back to the song list |
 
-The phone remote keeps working alongside the TV remote. If the TV cannot find the laptop
-(for example mDNS is blocked on the network), it asks for the address shown on the laptop
-under Songs → 📱 Use your phone.
+The phone remote keeps working alongside the TV remote. If the TV still hasn't found the
+server after a few seconds, it says what to check (Karaoke running on the computer, both on
+the same network) and keeps looking. Only on a network that blocks both ways can you type
+the address instead (TV: **Enter the address**; computer: Karaoke's menu → Connect a phone or
+TV), and that's when the computer's Songs → 📱 Use your phone box shows that the TV can't
+find it, and why.
 
 **Install from a release:** download `Karaoke-TV-<version>.apk` from the Releases page. On
 the TV, open it with a file manager or the Downloader app and allow *Install unknown apps*
@@ -249,7 +256,7 @@ page, with a description and default for each. They are stored in `~/Karaoke/set
 Set `KARAOKE_DATA_DIR` to keep the library somewhere else.
 
 After the intro and after every long instrumental part, the player counts down 3, 2, 1 where
-the lyrics are, with the next line right under it, so the singers are ready (on the laptop
+the lyrics are, with the next line right under it, so the singers are ready (on the computer
 and the TV). Turn it off or tune it under Settings → Display: **Count down before singing
 starts again**, **Count down after breaks of at least (s)** (default 6 s, so the short
 pauses between lines don't get one) and **Count down from** (default 3).
