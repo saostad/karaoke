@@ -1,6 +1,6 @@
 """Build the downloadable app: dist/Karaoke-<version>.zip (about 1 MB).
 
-    uv run python scripts/make_bundle.py
+    uv run python scripts/make_bundle.py [out_dir] [--version 0.1.42]
 
 The zip holds the starters (Karaoke.cmd for Windows, Karaoke.command for macOS, karaoke.sh
 for Linux) and the app code with its lock file. Everything else (uv, Python, the libraries,
@@ -9,7 +9,6 @@ the AI components, the models) is downloaded on the user's computer when first n
 
 from __future__ import annotations
 
-import sys
 import tomllib
 import zipfile
 from pathlib import Path
@@ -27,8 +26,10 @@ def app_files() -> list[Path]:
     return files
 
 
-def build(out_dir: Path = ROOT / "dist") -> Path:
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+def build(out_dir: Path = ROOT / "dist", version: str | None = None) -> Path:
+    """version: the release version for the file name (default: pyproject's version)."""
+    version = version or tomllib.loads(
+        (ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     out_dir.mkdir(parents=True, exist_ok=True)
     out = out_dir / f"Karaoke-{version}.zip"
     launchers = ROOT / "launchers"
@@ -51,5 +52,11 @@ def build(out_dir: Path = ROOT / "dist") -> Path:
 
 
 if __name__ == "__main__":
-    path = build(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "dist")
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("out_dir", nargs="?", type=Path, default=ROOT / "dist")
+    ap.add_argument("--version", help="release version (default: from pyproject.toml)")
+    args = ap.parse_args()
+    path = build(args.out_dir, args.version)
     print(f"{path} ({path.stat().st_size / 1e6:.1f} MB)")

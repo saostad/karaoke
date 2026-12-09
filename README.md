@@ -62,9 +62,21 @@ The app is a small download (about 0.2 MB). Everything else downloads on your co
 it is first needed, picked for that computer, and lives in your `Karaoke` folder
 (`%USERPROFILE%\Karaoke` on Windows, `~/Karaoke` elsewhere). No admin rights are needed.
 
-1. Unzip `Karaoke-<version>.zip` (made with `uv run python scripts/make_bundle.py`, or ask
-   whoever shared the app) anywhere, for example your Desktop.
-2. Double-click the starter:
+Download the latest release from the repository's **Releases** page. Every push to `main`
+that passes CI publishes one (`v0.1.<build>`) with three files:
+
+| File | For |
+| --- | --- |
+| `Karaoke-Setup-<version>.exe` | Windows 10/11 (64-bit): installs for your user only, no admin rights, with a Start menu shortcut. Uninstalling keeps your songs. |
+| `Karaoke-<version>.zip` | macOS and Linux, or Windows without installing |
+| `Karaoke-TV-<version>.apk` | The Android TV / Google TV app (also runs on Android phones and tablets); see [Google TV / Android TV app](#google-tv--android-tv-app) |
+
+The computer app is the server (it processes the songs); the TV app and phones connect to it.
+
+1. **Windows:** run `Karaoke-Setup-<version>.exe` (if SmartScreen warns, choose *More info →
+   Run anyway*), then start **Karaoke** from the Start menu. **macOS, Linux:** unzip
+   `Karaoke-<version>.zip` anywhere, for example your Desktop.
+2. Double-click the starter (the installer's shortcut does this for you):
    - **Windows:** `Karaoke.cmd`. If Windows warns about a file from the internet, choose
      *More info → Run anyway*. When Windows asks whether Python may use the network, allow
      **Private networks** so your phone and the TV app can connect.
@@ -99,6 +111,12 @@ uv run karaoke serve      # http://localhost:8765; the worker uses this environm
 uv run pytest             # tests
 uv run python scripts/make_bundle.py   # dist/Karaoke-<version>.zip
 ```
+
+Releases are built by `.github/workflows/ci.yml`: the zip on Linux, the Windows installer
+from it with Inno Setup (`installer/karaoke.iss`; CI installs, starts and uninstalls it), and
+the TV app signed with the release key from the `KARAOKE_KEYSTORE_BASE64` and
+`KARAOKE_KEYSTORE_PASSWORD` secrets (alias `karaoke`). Keep a backup of that key: Android only
+installs an update over the TV app when it is signed with the same key.
 
 The app's dependencies are only the server side (`pyproject.toml` dependencies); the AI
 libraries are the `ai` extra (`cuda` adds the NVIDIA build on Windows). When the app's own
@@ -175,7 +193,14 @@ The phone remote keeps working alongside the TV remote. If the TV cannot find th
 (for example mDNS is blocked on the network), it asks for the address shown on the laptop
 under Songs → 📱 Use your phone.
 
-Build and install (TV in Developer options with network debugging on):
+**Install from a release:** download `Karaoke-TV-<version>.apk` from the Releases page. On
+the TV, open it with a file manager or the Downloader app and allow *Install unknown apps*
+for that app when asked; or from a computer (TV in Developer options with network debugging
+on): `adb connect <tv-ip>:5555`, then `adb install -r Karaoke-TV-<version>.apk`. Later
+releases install over it. A TV that has a build you made yourself (signed with your debug
+key) needs that one uninstalled first.
+
+Build and install it yourself (TV in Developer options with network debugging on):
 
 ```sh
 cd tv-app

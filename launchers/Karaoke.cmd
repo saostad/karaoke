@@ -39,6 +39,9 @@ if exist "%UVEXE%" goto run
 echo Karaoke: first start, downloading uv...
 set "UV_INSTALL_DIR=%DATA%\runtime\uv"
 set "UV_NO_MODIFY_PATH=1"
+rem Started from PowerShell 7, the inherited PSModulePath stops Windows PowerShell from
+rem loading its own modules (Get-ExecutionPolicy fails); let it use its defaults.
+set "PSModulePath="
 powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
 if not exist "%UVEXE%" (
     echo Karaoke: could not download uv. Check the internet connection and try again.

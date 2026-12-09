@@ -1,12 +1,17 @@
 name: CI
 
-# Tests, and the downloadable app (dist/Karaoke-<version>.zip) started on a clean machine,
-# on Windows, macOS and Linux.
+# Tests on Windows, macOS and Linux; the downloadable app (Karaoke-<version>.zip) started on
+# a clean machine; the Windows installer and the Android TV app built. Every push to main
+# that passes all of it is published as a GitHub release, v<major>.<minor>.<run number>
+# (major.minor from pyproject.toml).
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -17,14 +22,35 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv sync --frozen --extra ai
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync pytest -q
 
+  bundle:
+    # Built once on Linux, so the files keep their LF line endings, and used by every job
+    # below: what is tested is what is released.
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          base=$(python3 -c 'import tomllib; v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]; print(".".join(v.split(".")[:2]))')
+          echo "version=$base.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - run: python3 scripts/make_bundle.py dist --version "${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zip
+          path: dist/Karaoke-*.zip
+          if-no-files-found: error
+          retention-days: 14
+
   starter:
     # What a user does: unzip, double-click the starter. It fetches uv, Python and the app,
     # then the AI components are downloaded on demand (here via the Download button's API).
+    needs: bundle
     strategy:
       fail-fast: false
       matrix:
@@ -34,11 +60,13 @@ jobs:
       KARAOKE_PORT: "8799"
       BROWSER: "none-in-ci"  # --open finds no browser and only logs a warning
     steps:
-      - uses: actions/checkout@v7
-      - name: Build the downloadable zip
+      - uses: actions/download-artifact@v8
+        with:
+          name: zip
+          path: dist
+      - name: Unzip the app
         shell: bash
         run: |
-          python3 scripts/make_bundle.py dist || python scripts/make_bundle.py dist
           zip=$(ls dist/Karaoke-*.zip)
           mkdir unpacked
           # unzip keeps karaoke.sh runnable; Windows doesn't need that, Python's zipfile will do
@@ -78,3 +106,152 @@ jobs:
         if: always()
         shell: bash
         run: cat starter.log || true
+
+  windows-installer:
+    # Karaoke-Setup-<version>.exe (Inno Setup, preinstalled on the runner), installed,
+    # started and uninstalled here the way a user would.
+    needs: bundle
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.bundle.outputs.version }}
+      KARAOKE_PORT: "8798"
+      BROWSER: "none-in-ci"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zip
+          path: dist
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          Expand-Archive "dist\Karaoke-$env:VERSION.zip" unpacked
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:VERSION" "/DBundleDir=$PWD\unpacked\Karaoke" "/DOutputDir=$PWD\installer-out" installer\karaoke.iss
+          if ($LASTEXITCODE) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Get-ChildItem installer-out
+      - name: Install, start and uninstall it
+        shell: pwsh
+        run: |
+          $setup = "$PWD\installer-out\Karaoke-Setup-$env:VERSION.exe"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\install.log" -Wait -PassThru
+          if ($p.ExitCode) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\Karaoke"
+          foreach ($f in "$app\Karaoke.cmd", "$app\karaoke.ico", "$app\app\uv.lock", "$app\app\karaoke\server.py",
+                         "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Karaoke.lnk", "$app\unins000.exe") {
+            if (-not (Test-Path $f)) { throw "missing after install: $f" }
+          }
+
+          $env:KARAOKE_DATA_DIR = "$env:RUNNER_TEMP\karaoke-data"
+          New-Item -ItemType Directory -Force $env:KARAOKE_DATA_DIR | Out-Null
+          Set-Content "$env:KARAOKE_DATA_DIR\settings.json" '{"tv_discovery": false}'
+          $server = Start-Process cmd -ArgumentList '/c', "$app\Karaoke.cmd > $PWD\installed.log 2>&1" -PassThru
+          $up = $false
+          for ($i = 0; $i -lt 180 -and -not $up; $i++) {
+            try { Invoke-RestMethod "http://localhost:$env:KARAOKE_PORT/api/runtime" | Out-Null; $up = $true }
+            catch { Start-Sleep 2 }
+          }
+          taskkill /T /F /PID $server.Id | Out-Null
+          Get-Content installed.log
+          if (-not $up) { throw "the installed app did not start" }
+
+          Start-Sleep 3  # let the stopped processes release their files
+          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path $app); $i++) { Start-Sleep 2 }
+          if (Test-Path $app) { Get-ChildItem -Recurse $app | Select-Object -First 30 FullName; throw "uninstall left files behind" }
+          if (-not (Test-Path "$env:KARAOKE_DATA_DIR\settings.json")) { throw "uninstall removed the user's data" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: installer-out/Karaoke-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  apk:
+    # The Android TV / Android app, signed with the release key so each release installs
+    # over the previous one.
+    needs: bundle
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.bundle.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build the APK
+        working-directory: tv-app
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KARAOKE_KEYSTORE_BASE64 }}
+          KARAOKE_KEYSTORE_PASSWORD: ${{ secrets.KARAOKE_KEYSTORE_PASSWORD }}
+          KARAOKE_KEY_ALIAS: karaoke
+          PUBLISHING: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            export KARAOKE_KEYSTORE="$RUNNER_TEMP/release.p12"
+          elif [ "$PUBLISHING" = true ]; then
+            echo "::error::The release signing key (secret KARAOKE_KEYSTORE_BASE64) is missing; a release needs a signed APK."
+            exit 1
+          else
+            echo "::warning::No release signing key in this run (a pull request from a fork); the APK is unsigned and only checked to build."
+          fi
+          ./gradlew --no-daemon assembleRelease lintRelease -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
+          rm -f "$RUNNER_TEMP/release.p12"
+          mkdir -p ../apk-out
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+            "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep "certificate DN"
+            cp app/build/outputs/apk/release/app-release.apk "../apk-out/Karaoke-TV-$VERSION.apk"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: hashFiles('apk-out/*.apk') != ''
+        with:
+          name: apk
+          path: apk-out/Karaoke-TV-*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, bundle, starter, windows-installer, apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.bundle.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Publish the release
+        run: |
+          ls -l assets
+          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-$VERSION.zip" "Karaoke-TV-$VERSION.apk"; do
+            [ -f "assets/$f" ] || { echo "::error::$f was not built"; exit 1; }
+          done
+          {
+            echo "${COMMIT_MESSAGE%%$'\n'*}"
+            echo
+            echo "## Download"
+            echo
+            echo "| File | For |"
+            echo "| --- | --- |"
+            echo "| **Karaoke-Setup-$VERSION.exe** | Windows 10 and 11 (64-bit). Run it, then start Karaoke from the Start menu. If SmartScreen warns, choose *More info → Run anyway*. |"
+            echo "| **Karaoke-$VERSION.zip** | macOS and Linux (or Windows without installing). Unzip, then double-click \`Karaoke.command\` (macOS), run \`./karaoke.sh\` (Linux) or double-click \`Karaoke.cmd\` (Windows). |"
+            echo "| **Karaoke-TV-$VERSION.apk** | Android TV, Google TV and Android phones and tablets. The player and remote: it finds the Karaoke app on your computer over Wi-Fi. |"
+            echo
+            echo "The computer app is the server: it processes the songs and serves them to the browser, phones and the TV app. It is a small download; the first start fetches Python and the app's libraries (about 130 MB) and the first song the AI components for that computer (about 400 MB, over 2 GB with an NVIDIA GPU)."
+            echo
+            echo "**Installing the APK:** on the TV, allow *Install unknown apps* for the app you open the file with (for example a file manager or Downloader), or from a computer run \`adb install -r Karaoke-TV-$VERSION.apk\`. Later releases install over it."
+          } > notes.md
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "v$VERSION" assets/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Karaoke $VERSION" --notes-file notes.md --generate-notes
+          fi
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json url,assets -q '.url, (.assets[] | .name)'
