@@ -10,7 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import download
+from . import download, media
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
 from .lyrics import Lyrics, from_lrc, from_plain_text
@@ -192,6 +192,28 @@ class Service:
             "lyrics_history": self.db.lyrics_history(song_id),
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
         }
+
+    def thumbnail(self, song_id: str) -> Path:
+        """Song artwork (cached JPEG). 404 when the song has no video or cover art."""
+        song = self._song(song_id)
+        out = self.song_dir(song_id) / "thumb.jpg"
+        if out.exists():
+            return out
+        src = Path(song["source_path"])
+        if not src.exists():
+            raise ServiceError("Source file is missing", 404)
+        try:
+            if not media.has_picture(src):
+                raise ServiceError("This song has no artwork", 404)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            # A third of the way in is usually the singer, not a title card.
+            media.thumbnail(src, out, (song.get("duration") or 0) / 3,
+                            self.settings["thumbnail_width"])
+        except MediaError as exc:
+            log.error("could not make song artwork",
+                      extra={"song_id": song_id, "error": str(exc)})
+            raise ServiceError("Could not make artwork for this song", 502) from exc
+        return out
 
     # lyrics --------------------------------------------------------------------------
     def save_lyrics(self, song_id: str, payload: dict[str, Any], source: str,

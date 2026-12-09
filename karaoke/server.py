@@ -17,12 +17,14 @@ from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
     RedirectResponse,
+    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from .config import Settings, SettingsValidationError
+from .discovery import Announcement, Announcer
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
@@ -73,16 +75,27 @@ class Remote:
         return len(self.subscribers)
 
 
-def create_app(service: Service | None = None, start_pipeline: bool = True) -> FastAPI:
+def create_app(service: Service | None = None, start_pipeline: bool = True,
+               announce_port: int | None = None) -> FastAPI:
+    """announce_port: when set, advertise the server on the LAN for the TV app."""
     svc = service or Service(Settings())
     pipeline = Pipeline(svc)
     remote = Remote()
+    announcer = Announcer()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if start_pipeline:
             pipeline.start()
-        yield
+        if announce_port is not None:
+            if svc.settings["tv_discovery"]:
+                await announcer.start(announce_port, lan_addresses())
+            else:
+                announcer.status = Announcement(ok=False, error="Turned off in Settings")
+        try:
+            yield
+        finally:
+            await announcer.stop()
 
     app = FastAPI(title="Karaoke", docs_url="/api/docs", lifespan=lifespan)
     app.state.service = svc
@@ -241,8 +254,17 @@ def create_app(service: Service | None = None, start_pipeline: bool = True) -> F
 
     # media ---------------------------------------------------------------------------
     @app.get("/media/{song_id}/{name}")
-    def media(song_id: str, name: str):
+    def media(song_id: str, name: str, request: Request):
         song = svc.get_song(song_id)
+        if name == "thumb.jpg":  # made on first request (ffmpeg), then kept on disk
+            # no-cache = the TV re-checks the ETag (a cheap 304), so a remade picture shows up.
+            thumb = svc.thumbnail(song_id)
+            resp = FileResponse(thumb, headers={"Cache-Control": "no-cache"},
+                                stat_result=thumb.stat())  # stat now, so the ETag is set
+            if request.headers.get("if-none-match") == resp.headers["etag"]:
+                return Response(status_code=304, headers={"ETag": resp.headers["etag"],
+                                                          "Cache-Control": "no-cache"})
+            return resp
         if name == "source":
             path = Path(song["source_path"])
         elif name in ("vocals.mp3", "instrumental.mp3"):
@@ -258,7 +280,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True) -> F
     def connect(req: Request):
         port = req.url.port or 80
         urls = [f"http://{ip}:{port}/" for ip in lan_addresses()]
-        return {"urls": urls, "qr": qr_svg(urls[0]) if urls else None}
+        st = announcer.status
+        return {"urls": urls, "qr": qr_svg(urls[0]) if urls else None,
+                "tv": {"announced": st.ok, "name": st.name, "error": st.error}}
 
     @app.post("/api/remote")
     async def remote_cmd(req: Request):

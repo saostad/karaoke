@@ -114,3 +114,97 @@ def test_transcription_model_is_a_dropdown_of_tested_persian_models(data_dir):
     assert Settings()["asr_model_hf"] == "BuzzASR/persian"  # saved and reloaded
     with pytest.raises(SettingsError):
         st.update({"asr_model_hf": "some/untested-model"})
+
+
+def test_countdown_can_be_turned_off_and_tuned(data_dir):
+    from karaoke.config import Settings, SettingsError
+
+    st = Settings()
+    assert (st["countdown_enabled"], st["countdown_min_gap"], st["countdown_seconds"]) == (
+        True, 6.0, 3)
+    st.update({"countdown_enabled": False, "countdown_min_gap": 10, "countdown_seconds": 5})
+    again = Settings()  # saved and reloaded
+    assert (again["countdown_enabled"], again["countdown_min_gap"],
+            again["countdown_seconds"]) == (False, 10.0, 5)
+    with pytest.raises(SettingsError):
+        st.update({"countdown_seconds": 0})
+    with pytest.raises(SettingsError):
+        st.update({"countdown_min_gap": 1})
+
+
+def test_artwork_comes_from_the_video_and_is_cached(service, tmp_path):
+    import subprocess
+
+    import pytest
+
+    from karaoke.service import ServiceError
+
+    video = tmp_path / "Singer - Clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=320x180:rate=10", "-f", "lavfi",
+                    "-i", "sine=frequency=440", "-t", "2", "-shortest",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    song = service.add_file(video, enqueue=False)
+    thumb = service.thumbnail(song["id"])
+    assert thumb.read_bytes()[:2] == b"\xff\xd8"  # a JPEG
+    mtime = thumb.stat().st_mtime_ns
+    assert service.thumbnail(song["id"]).stat().st_mtime_ns == mtime  # cached, not remade
+
+    with pytest.raises(ServiceError) as exc:
+        service.thumbnail("nope")
+    assert exc.value.status == 404
+
+
+def test_artwork_is_revalidated_so_a_remade_picture_shows(service, tmp_path):
+    import subprocess
+
+    from karaoke.server import create_app
+
+    video = tmp_path / "Singer - Clip.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=320x180:rate=10", "-f", "lavfi",
+                    "-i", "sine=frequency=440", "-t", "1", "-shortest",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    song = service.add_file(video, enqueue=False)
+    fake = service.pipeline
+    client = TestClient(create_app(service, start_pipeline=False))
+    service.attach_pipeline(fake)
+    url = f"/media/{song['id']}/thumb.jpg"
+    r = client.get(url)
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    etag = r.headers["etag"]
+    assert client.get(url, headers={"If-None-Match": etag}).status_code == 304
+
+    thumb = service.song_dir(song["id"]) / "thumb.jpg"
+    thumb.write_bytes(thumb.read_bytes() + b"\0")  # remade picture: different size/time
+    assert client.get(url, headers={"If-None-Match": etag}).status_code == 200
+
+
+def test_artwork_cuts_off_letterbox_bars(tmp_path):
+    import subprocess
+
+    from karaoke import media
+
+    # A 16:9 picture boxed into a 4:3 frame: black bars above and below.
+    video = tmp_path / "boxed.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc=size=320x180:rate=10", "-t", "2",
+                    "-vf", "pad=320:240:0:30:black", "-pix_fmt", "yuv420p", str(video)],
+                   check=True)
+    out = tmp_path / "thumb.jpg"
+    media.thumbnail(video, out, 0.5, 320)
+    size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
+                           "-of", "csv=p=0", str(out)], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    assert size == "320,180"
+
+
+def test_audio_without_cover_art_has_no_artwork(service, tone_mp3):
+    import pytest
+
+    from karaoke.service import ServiceError
+
+    song = service.add_file(tone_mp3, enqueue=False)
+    with pytest.raises(ServiceError) as exc:
+        service.thumbnail(song["id"])
+    assert exc.value.status == 404 and "no artwork" in str(exc.value)

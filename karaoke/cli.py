@@ -53,7 +53,8 @@ def main(argv: list[str] | None = None) -> int:
 
         # Open pages keep a live event stream for the remote; without a limit the server
         # would wait for every tab to close before it could stop.
-        uvicorn.run(create_app(), host=args.host, port=args.port, log_level="info",
+        uvicorn.run(create_app(announce_port=args.port), host=args.host, port=args.port,
+                    log_level="info",
                     timeout_graceful_shutdown=Settings()["shutdown_timeout"])
         return 0
 

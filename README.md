@@ -131,11 +131,49 @@ screen** → **Install**. Over plain Wi-Fi (`http://`), use Copy link and paste.
 If the phone cannot connect, macOS may be blocking incoming connections: System Settings →
 Network → Firewall → allow `python`.
 
+## Google TV / Android TV app
+
+`tv-app/` is a small Android TV app. It finds the laptop on the Wi-Fi by itself (the server
+announces itself over mDNS as `_karaoke._tcp`) and shows a TV screen of the app (`/?tv=1`):
+
+| Remote button | What it does |
+| --- | --- |
+| D-pad + OK on the song list | Pick a song; it starts playing |
+| OK | Play / pause |
+| ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
+| ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+ |
+| Back | Close the control bar, then back to the song list |
+
+The phone remote keeps working alongside the TV remote. If the TV cannot find the laptop
+(for example mDNS is blocked on the network), it asks for the address shown on the laptop
+under Songs → 📱 Use your phone.
+
+Build and install (TV in Developer options with network debugging on):
+
+```sh
+cd tv-app
+JAVA_HOME=$(/usr/libexec/java_home -v 17) ./gradlew assembleDebug
+adb connect <tv-ip>:5555        # accept "Allow USB debugging?" on the TV
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The home-screen banner and icon are drawn in `tv-app/art/brand.html`; after changing it, run
+`tv-app/art/render.sh` (headless Chrome) to remake the PNGs.
+
+Built with Android Gradle Plugin 9.5.3, Gradle 9.9.3, compileSdk/targetSdk 37, minSdk 24
+(checked 2026-12-08). Tested on a Sony BRAVIA (Android TV 9, 2 GB).
+
 ## Settings
 
 Every tunable (models, language, alignment confidence, line length, …) is on the **Settings**
 page, with a description and default for each. They are stored in `~/Karaoke/settings.json`.
 Set `KARAOKE_DATA_DIR` to keep the library somewhere else.
+
+After the intro and after every long instrumental part, the player counts down 3, 2, 1 where
+the lyrics are, with the next line right under it, so the singers are ready (on the laptop
+and the TV). Turn it off or tune it under Settings → Display: **Count down before singing
+starts again**, **Count down after breaks of at least (s)** (default 6 s, so the short
+pauses between lines don't get one) and **Count down from** (default 3).
 
 The AI steps run in a separate worker process (Settings → Device → **Run AI steps in a
 separate process**). The worker starts when a song needs processing, handles every queued

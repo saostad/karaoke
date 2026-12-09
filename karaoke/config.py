@@ -63,6 +63,18 @@ FIELDS: tuple[Field, ...] = (
           "computer except to YouTube.",
           choices=("none", "chrome", "safari", "firefox", "edge", "brave", "chromium"),
           group="YouTube links"),
+    # TV
+    Field("tv_discovery", "Let the TV app find this computer", True, "bool",
+          "Announces the app on your Wi-Fi (mDNS) so the Karaoke app on Android TV / Google "
+          "TV connects without typing an address. Takes effect the next time the server "
+          "starts.", group="TV"),
+    Field("thumbnail_width", "Song artwork width (pixels)", 640, "int",
+          "Width of the picture taken from each song's video (or cover art) for the TV "
+          "and song cards. Existing pictures are kept; delete thumb.jpg in a song's folder "
+          "to remake it.", min=160, max=1920, group="TV"),
+    Field("tv_controls_hide_seconds", "Hide TV controls after (seconds)", 6.0, "float",
+          "The control bar on the TV (singer volume, sync, restart) hides after this long "
+          "without a button press.", min=2.0, max=60.0, group="TV"),
     # Device
     Field("device", "Compute device", "auto", "choice",
           "Device for faster-whisper and the word-timing aligner. auto picks Apple GPU (mps) "
@@ -227,8 +239,19 @@ FIELDS: tuple[Field, ...] = (
           "When splitting a long line, how much an even split counts against a longer pause "
           "(seconds of pause per word of imbalance).", min=0.0, max=1.0, group="Display"),
     Field("lead_in_seconds", "Show next line this early (s)", 1.5, "float",
-          "How long before a line starts it becomes the current line.", min=0.0, max=10.0,
+          "How long before a line starts it becomes the current line, once the line above "
+          "has been sung to its last word (a line is never cut off early).", min=0.0, max=10.0,
           group="Display"),
+    Field("countdown_enabled", "Count down before singing starts again", True, "bool",
+          "After the intro and after each long instrumental part, the player counts down "
+          "(3, 2, 1) where the lyrics are, with the next line right under it, so the singers "
+          "are ready.", group="Display"),
+    Field("countdown_min_gap", "Count down after breaks of at least (s)", 6.0, "float",
+          "Only pauses in the singing at least this long get a countdown. Shorter pauses "
+          "between lines don't.", min=2.0, max=120.0, group="Display"),
+    Field("countdown_seconds", "Count down from", 3, "int",
+          "Number the countdown starts at, one number per second (3 = 3, 2, 1).",
+          min=1, max=10, group="Display"),
 )
 
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}

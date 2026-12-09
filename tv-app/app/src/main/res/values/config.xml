@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tunables for the TV app (it has no settings screen; the laptop app holds the rest). -->
+<resources>
+    <!-- How long to look for the laptop on the Wi-Fi before asking for its address. -->
+    <integer name="discovery_timeout_ms">8000</integer>
+    <!-- How long to wait for the laptop to answer when checking an address. -->
+    <integer name="connect_timeout_ms">3000</integer>
+    <!-- Fade from the connecting screen to the karaoke screen once the page has loaded. -->
+    <integer name="reveal_fade_ms">450</integer>
+    <!-- mDNS service type the laptop announces (karaoke/discovery.py SERVICE_TYPE). -->
+    <string name="service_type">_karaoke._tcp</string>
+</resources>

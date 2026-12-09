@@ -4,6 +4,12 @@ const $app = document.getElementById("app");
 let cleanup = null; // teardown for the current view
 let settingsCache = null;
 
+// TV mode: the Android TV app opens /?tv=1. Big focusable UI driven by the remote's D-pad.
+const TV = new URLSearchParams(location.search).has("tv");
+if (TV) { document.body.classList.add("tv"); document.documentElement.classList.add("tv"); }
+// The TV app asks the page to handle its Back button first: true = handled here.
+window.karaokeBack = () => false;
+
 // ---------- helpers ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -71,6 +77,14 @@ async function route() {
   const hash = location.hash || "#/";
   document.querySelectorAll(".topbar nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === hash));
+  window.karaokeBack = () => false;
+  if (TV && (hash === "#/" || hash === "#")) {
+    try { await viewTvLibrary(); } catch (e) {
+      $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+      report(e, "Could not load songs");
+    }
+    return;
+  }
   for (const [re, view] of routes) {
     const m = hash.match(re);
     if (m) {
@@ -190,7 +204,9 @@ async function viewLibrary() {
         <div class="qr">${c.qr}</div>
         <div><strong>Scan with your Pixel camera</strong> (same Wi-Fi as this laptop).<br>
         Or open: ${c.urls.map((u) => `<code>${esc(u)}</code>`).join(" or ")}<br>
-        <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the laptop screen. To show lyrics on a TV, cast this browser tab from Chrome.</span></div></div>`
+        <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the laptop screen.</span><br>
+        ${c.tv.announced ? `<span class="small">📺 TV app: open <b>Karaoke</b> on the TV; it finds “${esc(c.tv.name)}” by itself.</span>`
+          : `<span class="notice small">📺 The TV app cannot find this computer by itself (${esc(c.tv.error)}). On the TV, enter ${esc(c.urls[0])}</span>`}</div></div>`
         : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
     } catch (e) { report(e, "Could not get phone link"); }
   };
@@ -287,12 +303,33 @@ class StemPlayer {
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
     this.onended = null;
   }
-  async load(urls) {
-    const entries = await Promise.all(Object.entries(urls).map(async ([k, u]) => {
-      const res = await fetch(u);
-      if (!res.ok) throw new Error(`Could not load ${k} track (${res.status})`);
-      return [k, await this.ctx.decodeAudioData(await res.arrayBuffer())];
+  async load(urls, onProgress = null) {
+    // onProgress(fraction) while downloading, then onProgress("decode") while decoding.
+    const total = {}, got = {};
+    const tell = () => {
+      const t = Object.values(total).reduce((a, b) => a + b, 0);
+      if (t) onProgress?.(Object.values(got).reduce((a, b) => a + b, 0) / t);
+    };
+    const keys = Object.keys(urls);
+    const raw = await Promise.all(keys.map(async (k) => {
+      const res = await fetch(urls[k]);
+      if (!res.ok) throw new Error(`Could not load the ${k} track (${res.status})`);
+      total[k] = Number(res.headers.get("content-length")) || 0;
+      if (!res.body || !total[k]) return res.arrayBuffer();
+      const reader = res.body.getReader(), parts = [];
+      for (got[k] = 0; ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value); got[k] += value.length; tell();
+      }
+      const buf = new Uint8Array(got[k]);
+      let at = 0;
+      for (const part of parts) { buf.set(part, at); at += part.length; }
+      return buf.buffer;
     }));
+    onProgress?.("decode");
+    const decoded = await Promise.all(raw.map((buf) => this.ctx.decodeAudioData(buf)));
+    const entries = keys.map((k, i) => [k, decoded[i]]);
     this.buffers = Object.fromEntries(entries);
     this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
   }
@@ -321,10 +358,229 @@ class StemPlayer {
   close() { this.stopSources(); this.ctx.close(); }
 }
 
+// ---------- TV ----------
+// Material-style icons (24px grid) for the TV screens.
+const ICON = {
+  play: "M8 5v14l11-7z",
+  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
+  rew: "M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z",
+  ff: "M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z",
+  list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
+  mic: "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
+  minus: "M19 13H5v-2h14v2z",
+  plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+  sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
+  warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
+  note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+};
+const icon = (name, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[name]}"/></svg>`;
+
+// Generated cover colours for songs without a picture: stable per song.
+function artHue(s) {
+  let h = 0;
+  for (const ch of String(s)) h = (h * 31 + ch.codePointAt(0)) % 360;
+  return h;
+}
+function artStyle(song) {
+  const h = artHue(song.id + song.title);
+  return `--h1:${h};--h2:${(h + 50) % 360}`;
+}
+// <img> for the song's artwork; on 404 the generated cover underneath shows instead.
+const artImg = (song) => `<img class="art-img" src="/media/${song.id}/thumb.jpg" alt="" loading="lazy" onerror="this.remove()">`;
+
+function clockText() {
+  return new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+// Move focus to the nearest focusable element in the D-pad direction (geometry based).
+function spatialMove(dir, selector, root = document) {
+  const items = [...root.querySelectorAll(selector)].filter((el) => el.offsetParent !== null && !el.disabled);
+  const cur = document.activeElement;
+  if (!items.includes(cur)) { items[0]?.focus(); return !!items[0]; }
+  const a = cur.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of items) {
+    if (el === cur) continue;
+    const b = el.getBoundingClientRect();
+    const dx = b.left + b.width / 2 - ax, dy = b.top + b.height / 2 - ay;
+    const along = { left: -dx, right: dx, up: -dy, down: dy }[dir];
+    if (along <= 1) continue;
+    const across = dir === "left" || dir === "right" ? Math.abs(dy) : Math.abs(dx);
+    const score = along + across * 2;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) best.focus();
+  return !!best;
+}
+const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
+
+const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
+  transcribe: "Writing the lyrics", align: "Timing the words" };
+function preparing(song) {
+  const steps = (song.steps || []).filter((s) => s.status !== "skipped");
+  const done = steps.filter((s) => s.status === "done").length;
+  const running = steps.find((s) => s.status === "running");
+  return { pct: steps.length ? Math.round((done / steps.length) * 100) : 0,
+    text: running ? `${STEP_DOING[running.name] || running.name}…` : "Waiting in line…" };
+}
+
+async function viewTvLibrary() {
+  $app.innerHTML = `<div class="tvl">
+    <div class="tvl-back"><div class="tvl-backimg" id="back0"></div><div class="tvl-backimg" id="back1"></div></div>
+    <header class="tvl-top">
+      <div class="tvl-brand"><span class="tvl-logo">${icon("mic")}</span>Karaoke</div>
+      <div class="tvl-clock" id="tvClock">${clockText()}</div>
+    </header>
+    <section class="tvl-hero" id="hero"></section>
+    <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
+  </div>`;
+  const rows = document.getElementById("rows"), hero = document.getElementById("hero");
+  const clock = document.getElementById("tvClock");
+  let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
+  let lastPlayed = null;
+  try { lastPlayed = sessionStorage.getItem("karaoke.tvLast"); } catch { /* per-viewer convenience only */ }
+  const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
+
+  function showHero(song) {
+    if (!song || song.id === heroId) return;
+    heroId = song.id;
+    const ready = song.status === "ready";
+    const prep = ready ? null : preparing(song);
+    const kind = song.has_video ? "Music video" : "Audio";
+    hero.innerHTML = `
+      <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on your laptop"}</div>
+      <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
+      <div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
+      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
+        : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}`;
+    // Cross-fade the backdrop to this song's artwork (or its generated colours).
+    backLayer ^= 1;
+    const next = document.getElementById(`back${backLayer}`), prev = document.getElementById(`back${backLayer ^ 1}`);
+    next.setAttribute("style", artStyle(song));
+    next.innerHTML = artImg(song);
+    next.classList.add("on"); prev.classList.remove("on");
+  }
+
+  function card(song) {
+    const ready = song.status === "ready";
+    const prep = ready ? null : preparing(song);
+    return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
+      <div class="tvc-art" style="${artStyle(song)}">
+        <span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}
+        ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
+          : `<span class="tvc-busy"><span>${esc(prep.text)}</span><span class="bar"><i style="width:${prep.pct}%"></i></span></span>`}
+      </div>
+      <div class="tvc-title" dir="auto">${esc(song.title)}</div>
+      <div class="tvc-sub" dir="auto">${esc(song.artist || "")}</div>
+    </button>`;
+  }
+
+  async function load() {
+    try { ({ songs } = await api("/api/songs")); }
+    catch (e) {
+      rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the laptop</h2><p>${esc(e.message)} Trying again…</p></div>`;
+      console.error("[karaoke] TV library refresh failed", e);
+      lastKey = "";
+      return;
+    }
+    const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
+    const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
+    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
+    if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
+    lastKey = key;
+    const focusedId = document.activeElement?.dataset?.id || lastPlayed;
+    if (!ready.length && !busy.length) {
+      hero.innerHTML = "";
+      rows.innerHTML = `<div class="tvl-empty">${icon("mic", "big")}<h2>No songs yet</h2>
+        <p>On your laptop, paste a YouTube link on the Songs page. New songs appear here by themselves.</p></div>`;
+      return;
+    }
+    rows.innerHTML = [
+      ready.length ? `<section class="tvl-row"><h2>Ready to sing</h2><div class="tvl-track">${ready.map(card).join("")}</div></section>` : "",
+      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-track">${busy.map(card).join("")}</div></section>` : "",
+    ].join("");
+    const target = rows.querySelector(`[data-id="${focusedId}"]`) || rows.querySelector(".tvc");
+    heroId = null;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ inline: "nearest", block: "nearest" });
+    showHero(songs.find((x) => x.id === target?.dataset.id));
+  }
+
+  // Keep a card selected: when the TV app hands the page focus it can land on the row
+  // container instead (Android WebView moves focus to the first focusable element).
+  const refocus = () => {
+    if (document.activeElement?.closest?.(".tvc")) return;
+    (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+  };
+  window.addEventListener("focus", refocus);
+  rows.addEventListener("focusin", (e) => {
+    const c = e.target.closest(".tvc");
+    if (!c) { refocus(); return; }
+    c.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+    showHero(songs.find((x) => x.id === c.dataset.id));
+  });
+  rows.onclick = (e) => {
+    const c = e.target.closest(".tvc");
+    if (!c) return;
+    const song = songs.find((x) => x.id === c.dataset.id);
+    if (song?.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
+    try { sessionStorage.setItem("karaoke.tvLast", song.id); } catch { /* convenience only */ }
+    location.hash = `#/play/${song.id}`;
+  };
+  const onKey = (e) => {
+    if (DPAD[e.key]) { e.preventDefault(); spatialMove(DPAD[e.key], ".tvc", rows); }
+  };
+  document.addEventListener("keydown", onKey);
+  cleanup = () => {
+    alive = false; clearTimeout(timer); clearInterval(clockTimer);
+    document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
+  };
+  const loop = async () => { await load(); if (alive) timer = setTimeout(loop, 4000); };
+  await loop();
+}
+
 function provenance(lyr) {
   if (!lyr) return "";
   const who = { whisper: "Whisper", aligner: "Aligner", human: "You", agent: "Agent", file: "Lyrics file" }[lyr.source] || lyr.source;
   return `${who}${lyr.model ? ` · ${lyr.model}` : ""}${lyr.note ? ` · ${lyr.note}` : ""} · v${lyr.version}`;
+}
+
+// Countdown before singing starts again: lines that follow a pause in the singing of at
+// least minGap seconds (the intro counts) get "3, 2, 1" in the current line's place.
+function breakCues(lines, minGap) {
+  const cues = new Set();
+  let prevEnd = 0;
+  lines.forEach((ln, i) => {
+    if (ln.start != null && ln.start - prevEnd >= minGap) cues.add(i);
+    prevEnd = ln.end ?? ln.start ?? prevEnd;
+  });
+  return cues;
+}
+// {line, n} while counting down (n = from … 1) to a cue line at lyric time t, else null.
+function countdownAt(lines, cues, t, from) {
+  const j = lines.findIndex((ln) => ln.start != null && ln.start > t);
+  if (j < 0 || !cues.has(j)) return null;
+  const left = lines[j].start - t;
+  const prev = lines[j - 1];
+  const prevEnd = prev ? (prev.end ?? prev.start ?? 0) : 0;
+  if (left > from || t < prevEnd) return null;
+  return { line: j, n: Math.ceil(left) };
+}
+
+// When each line becomes the current one: `lead` seconds before it starts, but never while
+// the line above is still being sung (so its last word fills in completely), and never
+// later than its own start. After a countdown break the countdown is the lead-in.
+function lineShowTimes(lines, cues, lead) {
+  return lines.map((ln, i) => {
+    const start = ln.start ?? 0;
+    if (cues.has(i)) return start;
+    const prev = lines[i - 1];
+    const prevEnd = prev ? (prev.end ?? prev.start ?? 0) : 0;
+    return Math.min(start, Math.max(start - lead, prevEnd));
+  });
 }
 
 async function viewPlayer(id) {
@@ -334,8 +590,43 @@ async function viewPlayer(id) {
   const lines = song.lyrics.data.lines;
   let offsetMs = song.offset_ms;
   const savedVocals = Number(localStorageGet("vocals", "0.15"));
+  const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
 
-  $app.innerHTML = `<div class="stage">
+  $app.innerHTML = TV ? `<div class="stage tvp" id="stage">
+    ${song.has_video ? `<video id="vid" src="/media/${id}/source" poster="/media/${id}/thumb.jpg" muted playsinline preload="auto"></video>`
+      : `<div class="tvp-art" style="${artStyle(song)}">${artImg(song)}</div>`}
+    <div class="tvp-scrim"></div>
+    <div class="tvp-info">
+      <div class="tvp-title" dir="auto">${esc(song.title)}</div>
+      <div class="tvp-sub" dir="auto">${esc(song.artist || "")}</div>
+      ${song.notices.map((n) => `<div class="tvp-chip" dir="auto">${icon("warn")}${esc(n)}</div>`).join("")}
+    </div>
+    <div class="lyrics" id="lyrics"></div>
+    <div class="tvp-load" id="loading">
+      <div class="tvp-loadart" style="${artStyle(song)}"><span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}</div>
+      <div class="tvp-loadtitle" dir="auto">${esc(song.title)}</div>
+      <div class="tvp-loadbar"><i id="loadFill"></i></div>
+      <div class="tvp-loadtext" id="loadText">Loading song…</div>
+    </div>
+    <div class="tvp-controls" id="tvBar">
+      <div class="tvp-buttons">
+        <button class="tvb" data-tv="songs" data-label="Songs">${icon("list")}</button>
+        <button class="tvb" data-tv="restart" data-label="Start over">${icon("restart")}</button>
+        <button class="tvb" data-tv="rew" data-label="Back 10 s">${icon("rew")}</button>
+        <button class="tvb main" data-tv="toggle" id="play" data-label="Play">${icon("play")}</button>
+        <button class="tvb" data-tv="ff" data-label="Forward 10 s">${icon("ff")}</button>
+        <span class="tvp-pill">${icon("mic")}<span class="lbl">Singer</span>
+          <button class="tvb sm" data-tv="vdown" data-label="Quieter">${icon("minus")}</button>
+          <b id="vocVal"></b>
+          <button class="tvb sm" data-tv="vup" data-label="Louder">${icon("plus")}</button></span>
+        <span class="tvp-pill">${icon("sync")}<span class="lbl">Sync</span>
+          <button class="tvb sm" data-tv="early" data-label="Lyrics earlier">${icon("minus")}</button>
+          <b id="offVal"></b>
+          <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
+      </div>
+    </div>
+    <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
+  </div>` : `<div class="stage">
     ${song.has_video ? `<video id="vid" src="/media/${id}/source" muted playsinline preload="auto"></video>` : ""}
     <div class="stage-top">
       <a class="btn" href="#/">←</a>
@@ -360,45 +651,77 @@ async function viewPlayer(id) {
     </div>
   </div>`;
 
+  const $ = (sel) => document.getElementById(sel);
   const player = new StemPlayer();
-  const vid = document.getElementById("vid");
-  const lyricsEl = document.getElementById("lyrics");
-  const seekEl = document.getElementById("seek"), playBtn = document.getElementById("play");
-  const clock = document.getElementById("clock");
-  let raf = 0, currentIdx = -2, wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
+  const vid = $("vid"), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
+  const seekEl = $("seek"), progFill = $("progFill");
+  let raf = 0, shownKey = "", wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
+  const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
+  const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
+  const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
+  let barTimer = null, alive = true;
   player.setVocals(savedVocals);
 
+  // UI updates shared by the laptop and TV layouts
+  const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
+  function showPlaying() {
+    if (TV) {
+      playBtn.innerHTML = icon(player.playing ? "pause" : "play");
+      playBtn.dataset.label = player.playing ? "Pause" : "Play";
+      $("stage").classList.toggle("paused", !player.playing);
+    } else playBtn.textContent = player.playing ? "❚❚" : "▶";
+  }
+  function showVocals() {
+    if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
+    else $("vocals").value = vocalsNow();
+  }
+  function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; }
+  showVocals(); showOffset();
+
   cleanup = () => {
-    cancelAnimationFrame(raf); clearInterval(stateTimer); es?.close(); player.close();
+    alive = false;
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); es?.close(); player.close();
     sendState(false, true);
   };
 
   try {
-    await player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` });
+    await player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, (p) => {
+      if (!TV) return;
+      if (p === "decode") { $("loadText").textContent = "Getting the music ready…"; $("loading").classList.add("decoding"); }
+      else { $("loadFill").style.width = `${Math.round(p * 100)}%`; $("loadText").textContent = `Loading song… ${Math.round(p * 100)}%`; }
+    });
   } catch (e) {
-    lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+    if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
+    else lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
     throw e;
   }
+  if (!alive) return;  // left the page while loading
+  if (TV) $("loading").classList.add("done");
   playBtn.disabled = false;
   lyricsEl.innerHTML = "";
 
-  function renderLines(idx) {
+  const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line">&nbsp;</div>`
+    : `<div class="lyric-line ${cls}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
+  function renderLines(idx, count = 0) {
+    if (count) {  // countdown in the current line's place, the line to sing right under it
+      const dots = Array.from({ length: countFrom }, (_, k) => `<i class="${k < count ? "on" : ""}"></i>`).join("");
+      lyricsEl.innerHTML = lineHtml(idx, "past")
+        + `<div class="lyric-line cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span><span class="cd-label">Get ready</span></div>`
+        + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
+      wordEls = [];
+      return;
+    }
     // previous, current, next, next+1
-    const show = [idx - 1, idx, idx + 1, idx + 2];
-    lyricsEl.innerHTML = show.map((i) => {
-      if (i < 0 || i >= lines.length) return `<div class="lyric-line">&nbsp;</div>`;
-      const cls = i === idx ? "current" : i < idx ? "past" : "";
-      return `<div class="lyric-line ${cls}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`;
-    }).join("");
+    lyricsEl.innerHTML = [idx - 1, idx, idx + 1, idx + 2].map((i, k) =>
+      lineHtml(i, i === idx ? "current" : i < idx ? "past" : k === 3 ? "later" : "")).join("");
     const cur = lyricsEl.querySelector(".current");
     wordEls = cur ? [...cur.querySelectorAll(".w")] : [];
   }
 
   function lineIndexAt(t) {
-    const lead = cfg.lead_in_seconds;
     let idx = -1;
     for (let i = 0; i < lines.length; i++) {
-      if ((lines[i].start ?? 0) - lead <= t) idx = i; else break;
+      if (showAt[i] <= t) idx = i; else break;
     }
     return idx;
   }
@@ -407,14 +730,9 @@ async function viewPlayer(id) {
     const t = player.time;
     const lt = t - offsetMs / 1000; // lyric clock
     const idx = lineIndexAt(lt);
-    if (idx !== currentIdx) { currentIdx = idx; renderLines(idx); }
-    if (idx === -1 && lines.length) {
-      const wait = (lines[0].start ?? 0) - lt;
-      if (wait > 0 && wait < 30) {
-        const first = lyricsEl.querySelector(".lyric-line");
-        if (first) first.innerHTML = `<span class="countdown">${"● ".repeat(Math.min(3, Math.ceil(wait)))}</span>`;
-      }
-    }
+    const count = countFrom ? countdownAt(lines, cues, lt, countFrom)?.n || 0 : 0;
+    const key = `${idx}:${count}`;
+    if (key !== shownKey) { shownKey = key; renderLines(idx, count); }
     if (idx >= 0) {
       const ws = lines[idx].words;
       for (let k = 0; k < wordEls.length; k++) {
@@ -423,8 +741,13 @@ async function viewPlayer(id) {
         wordEls[k].style.setProperty("--p", p.toFixed(3));
       }
     }
-    if (document.activeElement !== seekEl) seekEl.value = Math.round((t / player.duration) * 1000);
-    clock.textContent = `${fmt(t)} / ${fmt(player.duration)}`;
+    if (TV) {
+      progFill.style.transform = `scaleX(${Math.min(1, t / player.duration).toFixed(4)})`;
+      clock.textContent = fmt(t);
+    } else {
+      if (document.activeElement !== seekEl) seekEl.value = Math.round((t / player.duration) * 1000);
+      clock.textContent = `${fmt(t)} / ${fmt(player.duration)}`;
+    }
     if (vid && player.playing && Math.abs(vid.currentTime - t) > 0.3) vid.currentTime = t;
     raf = requestAnimationFrame(tick);
   }
@@ -434,35 +757,92 @@ async function viewPlayer(id) {
     try {
       if (player.playing) { player.pause(); vid?.pause(); }
       else { await player.play(); if (vid) { vid.currentTime = player.time; vid.play().catch(() => {}); } }
-      playBtn.textContent = player.playing ? "❚❚" : "▶";
+      showPlaying();
       sendState(true);
     } catch (e) { report(e, "Playback failed"); }
   }
-  player.onended = () => { playBtn.textContent = "▶"; vid?.pause(); sendState(true); };
+  player.onended = () => { showPlaying(); vid?.pause(); sendState(true); if (TV) showBar("[data-tv=restart]"); };
   function seekTo(t) { player.seek(t); if (vid) vid.currentTime = player.time; sendState(true); }
   function setVocals(v) {
-    player.setVocals(v); document.getElementById("vocals").value = Math.round(v * 100);
+    player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));
   }
   function nudgeOffset(by) {
     offsetMs = Math.max(-10000, Math.min(10000, offsetMs + by));
-    document.getElementById("offVal").textContent = `${offsetMs} ms`;
+    showOffset();
     clearTimeout(saveOffTimer);
     saveOffTimer = setTimeout(() => api(`/api/songs/${id}/offset`, { method: "PUT", json: { offset_ms: offsetMs } })
       .catch((e) => report(e, "Could not save sync offset")), 600);
   }
 
-  playBtn.onclick = toggle;
-  seekEl.oninput = () => seekTo((seekEl.value / 1000) * player.duration);
-  document.getElementById("vocals").oninput = (e) => setVocals(e.target.value / 100);
-  document.getElementById("offMinus").onclick = () => nudgeOffset(-100);
-  document.getElementById("offPlus").onclick = () => nudgeOffset(100);
-  document.getElementById("fs").onclick = () => {
-    if (document.fullscreenElement) document.exitFullscreen();
-    else document.documentElement.requestFullscreen?.().catch((e) => report(e, "Full screen not available"));
+  // TV remote: OK toggles, ◀ ▶ seek, ▲ ▼ open the controls, Back closes them / leaves.
+  const bar = TV ? $("tvBar") : null;
+  const stage = $("stage");
+  function showBar(focusSel = "[data-tv=toggle]") {
+    stage.classList.add("show-ui");
+    if (!bar.contains(document.activeElement)) bar.querySelector(focusSel)?.focus();
+    clearTimeout(barTimer);
+    barTimer = setTimeout(hideBar, cfg.tv_controls_hide_seconds * 1000);
+  }
+  function hideBar() {
+    clearTimeout(barTimer);
+    if (!player.playing) return;  // paused: keep the controls on screen
+    stage.classList.remove("show-ui");
+    document.activeElement?.blur();
+  }
+  const barOpen = () => stage?.classList.contains("show-ui");
+  const tvActs = {
+    songs: () => { location.hash = "#/"; },
+    restart: () => seekTo(0),
+    rew: () => seekTo(player.time - 10),
+    ff: () => seekTo(player.time + 10),
+    toggle: () => toggle(),
+    vdown: () => setVocals(Math.max(0, vocalsNow() - 10) / 100),
+    vup: () => setVocals(Math.min(100, vocalsNow() + 10) / 100),
+    early: () => nudgeOffset(-100),
+    late: () => nudgeOffset(100),
   };
+  if (TV) {
+    bar.onclick = async (e) => {
+      const b = e.target.closest("[data-tv]");
+      if (!b) return;
+      await tvActs[b.dataset.tv]();
+      if (b.dataset.tv !== "songs") showBar();
+    };
+    window.karaokeBack = () => {
+      if (barOpen() && player.playing) { hideBar(); return true; }
+      location.hash = "#/"; return true;
+    };
+  } else {
+    playBtn.onclick = toggle;
+    seekEl.oninput = () => seekTo((seekEl.value / 1000) * player.duration);
+    $("vocals").oninput = (e) => setVocals(e.target.value / 100);
+    $("offMinus").onclick = () => nudgeOffset(-100);
+    $("offPlus").onclick = () => nudgeOffset(100);
+    $("fs").onclick = () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen?.().catch((e) => report(e, "Full screen not available"));
+    };
+  }
   const onKey = (e) => {
-    if (e.target.matches("input, textarea")) return;
+    if (e.target.matches?.("input, textarea")) return;  // TV app sends media keys to document
+    if (e.key === "MediaPlayPause" || e.key === "MediaPlay" || e.key === "MediaPause") { e.preventDefault(); toggle(); return; }
+    if (e.key === "MediaFastForward") { seekTo(player.time + 10); return; }
+    if (e.key === "MediaRewind") { seekTo(player.time - 10); return; }
+    if (TV) {
+      if (barOpen()) {  // controls open: D-pad moves between them, OK presses the focused one
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); spatialMove(DPAD[e.key], ".tvb", bar); showBar(); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); hideBar(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); showBar(); }
+        else if (e.key === "Enter" && !bar.contains(document.activeElement)) { e.preventDefault(); showBar(); }
+        return;
+      }
+      if (e.key === "Enter") { e.preventDefault(); toggle(); showBar(); return; }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); showBar(); return; }
+      if (e.key === "ArrowRight") { e.preventDefault(); seekTo(player.time + 10); return; }
+      if (e.key === "ArrowLeft") { e.preventDefault(); seekTo(player.time - 10); return; }
+      return;
+    }
     if (e.code === "Space") { e.preventDefault(); toggle(); }
     if (e.code === "ArrowRight") seekTo(player.time + 5);
     if (e.code === "ArrowLeft") seekTo(player.time - 5);
@@ -470,6 +850,10 @@ async function viewPlayer(id) {
   document.addEventListener("keydown", onKey);
   const prevCleanup = cleanup;
   cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
+  if (TV) {  // on the TV, picking a song means "sing it now"
+    await toggle();
+    showBar();
+  }
 
   // remote control (phone)
   function sendState(force = false, closed = false) {

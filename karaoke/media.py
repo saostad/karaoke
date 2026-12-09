@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -94,4 +95,46 @@ def encode(audio: np.ndarray, sample_rate: int, out: Path, bitrate_kbps: int) ->
         tmp.unlink(missing_ok=True)
         raise MediaError(f"ffmpeg could not write {out.name}: "
                          f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
+    tmp.replace(out)
+
+
+def has_picture(path: Path) -> bool:
+    """True if the file has a video stream or embedded cover art (attached picture)."""
+    require_ffmpeg()
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=index",
+         "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def _black_bars(src: Path, at_seconds: float) -> str | None:
+    """ffmpeg crop filter that removes letterbox bars around at_seconds, or None."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "info", "-nostdin", "-ss", f"{max(0.0, at_seconds):.2f}",
+         "-i", str(src), "-map", "0:v:0", "-t", "3",
+         "-vf", "cropdetect=limit=24:round=2:reset=0", "-f", "null", "-"],
+        capture_output=True, text=True)
+    found = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", proc.stderr)
+    if proc.returncode != 0 or not found:
+        return None
+    w, h, x, y = map(int, found[-1])
+    return f"crop={w}:{h}:{x}:{y}" if w > 16 and h > 16 else None
+
+
+def thumbnail(src: Path, out: Path, at_seconds: float, width: int) -> None:
+    """Write a JPEG still: a representative video frame near at_seconds (black bars cut
+    off), or the cover art."""
+    require_ffmpeg()
+    tmp = out.with_suffix(".tmp.jpg")
+    crop = _black_bars(src, at_seconds)
+    vf = ",".join(f for f in (crop, "thumbnail=60", f"scale={width}:-2") if f)
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, at_seconds):.2f}",
+         "-i", str(src), "-map", "0:v:0", "-vf", vf,
+         "-frames:v", "1", "-q:v", "3", str(tmp)],
+        capture_output=True, text=True)
+    if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(f"ffmpeg could not make a picture from {src.name}: "
+                         f"{proc.stderr.strip()[-200:]}")
     tmp.replace(out)
