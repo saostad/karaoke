@@ -296,6 +296,13 @@ FIELDS: tuple[Field, ...] = (
           "How long before a line starts it becomes the current line, once the line above "
           "has been sung to its last word (a line is never cut off early).", min=0.0, max=10.0,
           group="Display"),
+    Field("lyrics_clear_gap", "Clear sung lyrics in breaks of at least (s)", 5.0, "float",
+          "When nothing is sung for at least this long after a line (or it was the last line), "
+          "the line fades from the screen instead of staying until the next one. 0 keeps it.",
+          min=0.0, max=120.0, group="Display"),
+    Field("lyrics_clear_after", "Keep a sung line before a break for (s)", 2.0, "float",
+          "How long such a line stays after its last word, so it doesn't disappear while the "
+          "singer still holds the last note.", min=0.0, max=30.0, group="Display"),
     Field("player_controls_hide_seconds", "Hide player controls after (seconds)", 3.0, "float",
           "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
           "hide after this long while a song plays. Move the mouse or tap the screen to show "

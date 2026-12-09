@@ -684,6 +684,17 @@ function lineShowTimes(lines, cues, lead) {
   });
 }
 
+// When each sung line leaves the screen: `hold` seconds after its last word if nothing is
+// sung for at least minGap seconds then, or it is the last line. Infinity: it stays until the
+// next line takes its place (also when minGap is 0: never clear).
+function lineClearTimes(lines, minGap, hold) {
+  return lines.map((ln, i) => {
+    if (!minGap || ln.end == null) return Infinity;
+    const next = lines.slice(i + 1).find((x) => x.start != null);
+    return !next || next.start - ln.end >= minGap ? ln.end + hold : Infinity;
+  });
+}
+
 const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don't tell)
 
 async function viewPlayer(id) {
@@ -756,10 +767,11 @@ async function viewPlayer(id) {
   const player = new StemPlayer();
   const vid = $("vid"), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
-  let raf = 0, shownKey = "", wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
+  let raf = 0, shownKey = "", shownGone = false, wordEls = [], es = null, stateTimer = null, saveOffTimer = null;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
+  const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
   let barTimer = null, clickTimer = null, alive = true;
   player.setVocals(savedVocals);
 
@@ -804,18 +816,21 @@ async function viewPlayer(id) {
 
   const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line">&nbsp;</div>`
     : `<div class="lyric-line ${cls}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
-  function renderLines(idx, count = 0) {
+  // gone: the line at idx was sung and has left the screen (it keeps its place, invisible).
+  // A line from before such a break doesn't come back above the line after it.
+  function renderLines(idx, count, gone) {
+    const sung = (i) => lineHtml(i, gone || (i < idx && clearAt[i] < Infinity) ? "past gone" : "past");
     if (count) {  // countdown in the current line's place, the line to sing right under it
       const dots = Array.from({ length: countFrom }, (_, k) => `<i class="${k < count ? "on" : ""}"></i>`).join("");
-      lyricsEl.innerHTML = lineHtml(idx, "past")
+      lyricsEl.innerHTML = sung(idx)
         + `<div class="lyric-line cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span><span class="cd-label">Get ready</span></div>`
         + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
       wordEls = [];
       return;
     }
     // previous, current, next, next+1
-    lyricsEl.innerHTML = [idx - 1, idx, idx + 1, idx + 2].map((i, k) =>
-      lineHtml(i, i === idx ? "current" : i < idx ? "past" : k === 3 ? "later" : "")).join("");
+    lyricsEl.innerHTML = sung(idx - 1) + lineHtml(idx, gone ? "current gone" : "current")
+      + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
     const cur = lyricsEl.querySelector(".current");
     wordEls = cur ? [...cur.querySelectorAll(".w")] : [];
   }
@@ -833,8 +848,12 @@ async function viewPlayer(id) {
     const lt = t - offsetMs / 1000; // lyric clock
     const idx = lineIndexAt(lt);
     const count = countFrom ? countdownAt(lines, cues, lt, countFrom)?.n || 0 : 0;
-    const key = `${idx}:${count}`;
-    if (key !== shownKey) { shownKey = key; renderLines(idx, count); }
+    const key = `${idx}:${count}`, gone = lt >= clearAt[idx];  // before the first line: false
+    if (key !== shownKey || (shownGone && !gone)) renderLines(idx, count, gone);
+    else if (gone && !shownGone) {  // same elements, so they fade out
+      lyricsEl.querySelectorAll(".current, .past").forEach((el) => el.classList.add("gone"));
+    }
+    shownKey = key; shownGone = gone;
     if (idx >= 0) {
       const ws = lines[idx].words;
       for (let k = 0; k < wordEls.length; k++) {

@@ -19,23 +19,26 @@ const grab = (name) => {
   if (at < 0) throw new Error(`${name} not found in app.js`);
   return src.slice(at, src.indexOf("\n}\n", at) + 2);
 };
-const { breakCues, countdownAt, lineShowTimes } = new Function(
+const { breakCues, countdownAt, lineShowTimes, lineClearTimes } = new Function(
   `${grab("breakCues")}\n${grab("countdownAt")}\n${grab("lineShowTimes")}\n` +
-  "return { breakCues, countdownAt, lineShowTimes };")();
-const { lines, minGap, from, times, lead } = JSON.parse(process.argv[2]);
+  `${grab("lineClearTimes")}\n` +
+  "return { breakCues, countdownAt, lineShowTimes, lineClearTimes };")();
+const { lines, minGap, from, times, lead, clearGap, clearAfter } = JSON.parse(process.argv[2]);
 const cues = minGap == null ? new Set() : breakCues(lines, minGap);
 console.log(JSON.stringify({ cues: [...cues],
   at: times.map((t) => countdownAt(lines, cues, t, from)),
-  show: lineShowTimes(lines, cues, lead) }));
+  show: lineShowTimes(lines, cues, lead),
+  clear: lineClearTimes(lines, clearGap, clearAfter) }));  // JSON turns Infinity into null
 """
 
 
-def run(lines, times, min_gap=6.0, count_from=3, lead=1.5, app_js=APP_JS):
+def run(lines, times, min_gap=6.0, count_from=3, lead=1.5, app_js=APP_JS, clear_gap=5.0,
+        clear_after=2.0):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed: cannot run the player's JavaScript")
     arg = json.dumps({"lines": lines, "minGap": min_gap, "from": count_from, "times": times,
-                      "lead": lead})
+                      "lead": lead, "clearGap": clear_gap, "clearAfter": clear_after})
     out = subprocess.run([node, "-e", RUNNER, str(app_js), arg],
                          capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
@@ -86,3 +89,20 @@ def test_a_line_is_not_cut_off_before_its_last_word_is_sung():
 
 def test_after_a_countdown_break_the_line_shows_when_it_starts():
     assert run(LINES, [])["show"][2] == 30.0  # the countdown is the lead-in
+
+
+def test_a_sung_line_leaves_the_screen_when_a_break_follows():
+    # a 1 s pause, a 12 s break, a 2 s pause, then the end of the song
+    assert run(LINES, [])["clear"] == [None, 20.0, None, 39.0]
+    assert run(LINES, [], clear_after=0.5)["clear"] == [None, 18.5, None, 37.5]
+
+
+def test_short_pauses_keep_the_line():
+    assert run(LINES, [], clear_gap=12.5)["clear"] == [None, None, None, 39.0]
+    exactly = [line(0.0, 3.0), line(8.0, 9.0)]
+    assert run(exactly, [])["clear"][0] == 5.0
+
+
+def test_lines_are_never_cleared_when_turned_off_or_without_an_end_time():
+    assert run(LINES, [], clear_gap=0)["clear"] == [None] * 4
+    assert run([line(1.0, None), line(20.0, 22.0)], [])["clear"] == [None, 24.0]

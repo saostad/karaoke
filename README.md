@@ -221,6 +221,9 @@ the button at the bottom right for full screen (Esc leaves it). Space plays/paus
 5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the
 screen (Settings → Display → Hide player controls).
 
+When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
+and only the next lines stay, dimmed (both times are in Settings → Display).
+
 A **⚠** next to a song's name means something about it is worth knowing, such as a part that
 could not be transcribed. Click it to read it (on the TV, press ▲ on the song); it is also on
 the song's ✎ Lyrics page, never on the player.

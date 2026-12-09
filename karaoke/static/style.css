@@ -129,6 +129,7 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
 :fullscreen .lyric-line { font-size: clamp(20px, 3.4vw, 68px); }
 :fullscreen .lyric-line.current { font-size: clamp(28px, 5.6vw, 120px); }
 :fullscreen .lyric-line.past { font-size: clamp(16px, 2.6vw, 50px); }
+.lyric-line.gone { opacity: 0; transition: opacity .6s; }  /* sung, and a break follows */
 .w { --p: 0; display: inline-block; padding: 0 .12em; }
 .current .w { background: linear-gradient(to left, var(--sung) calc(var(--p) * 100%),
   var(--text) calc(var(--p) * 100%)); -webkit-background-clip: text; background-clip: text;
@@ -308,6 +309,7 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
   font-family: "Vazirmatn", var(--fa); }
 .tvp .lyric-line { font-size: 2.2rem; font-weight: 600; line-height: 1.55; color: rgb(246 244 251 / .55);
   text-shadow: 0 .2rem 1.2rem rgb(0 0 0 / .6); transition: none; }
+.tvp .lyric-line.gone { transition: opacity .6s; }
 .tvp .lyric-line.past { font-size: 1.8rem; color: rgb(246 244 251 / .3); }
 .tvp .lyric-line.later { font-size: 1.8rem; color: rgb(246 244 251 / .32); }
 .tvp .lyric-line.current { font-size: 3.9rem; font-weight: 800; line-height: 1.45; color: var(--tv-text);
