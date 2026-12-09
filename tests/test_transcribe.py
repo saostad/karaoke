@@ -106,3 +106,26 @@ def test_transformers_engine_keeps_passage_whole_with_estimated_timing(monkeypat
     assert model_id == "transformers:h" and stats.estimated_timing
     assert len(lyrics.lines) == 2 and len(lyrics.lines[0].words) == 6  # not split yet
     assert lyrics.lines[0].start == pytest.approx(1.75, abs=0.1)
+
+
+HALLUCINATION = ("به گزارش روابط عمومی دانشگاه آزاد اسلامی واحد تهران محمد رضا پور در گفت و گو "
+                 "با خبرنگار مهر گفت در این دوره از دانشگاه آزاد اسلامی حدود دو هزار و ۵۰۰ نفر "
+                 "در رشته های مختلف تحصیل کرده اند")
+
+
+def test_text_too_long_to_have_been_sung_is_dropped_and_reported(monkeypatch):
+    """Real case: BuzzASR returned a 41-word news sentence for a near-silent passage."""
+
+    def fake(audio, opts, banned):
+        if len(audio) / SR < 4:  # the short second passage: model makes up memorized text
+            words = HALLUCINATION.split()
+        else:
+            words = "بیا بنویسیم روی خاک".split()
+        return [[Word(w, i * 0.1, i * 0.1 + 0.1) for i, w in enumerate(words)]]
+
+    monkeypatch.setattr(tr, "_faster", fake)
+    lyrics, _, stats = tr.transcribe(_song(), _opts(max_words_per_second=6.0))
+    assert " ".join(ln.text for ln in lyrics.lines) == "بیا بنویسیم روی خاک"
+    assert len(stats.implausible_chunks) == 1
+    assert stats.implausible_chunks[0][0] == pytest.approx(11.75, abs=0.3)
+    assert not stats.empty_chunks

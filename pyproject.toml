@@ -20,6 +20,7 @@ dependencies = [
     "audioread>=3.1.0",
     "torchaudio>=2.11.1",
     "yt-dlp[default,deno]>=2026.12.6",
+    "demucs-mlx>=1.6.1 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 
 [project.scripts]

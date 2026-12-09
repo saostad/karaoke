@@ -167,6 +167,51 @@ def _align_words(em: Emissions, words: list[Word], t0: int, t1: int
     return times, float(np.mean(scores)) if scores else float("-inf")
 
 
+def _edit_distance(a: list[int], b: list[int]) -> int:
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+def heard_ratio(em: Emissions, line: Line) -> float:
+    """How much of the line's text the CTC model hears in the line's time span (0..1).
+
+    The CTC model transcribes the span on its own (greedy decoding) and the two character
+    sequences are compared. Text a speech model made up from instrumental bleed scores
+    near 0; real sung lyrics score well above that even when some words are misheard.
+    """
+    text = [t for w in line.words for t in word_tokens(w.text, em.vocab)]
+    if not text or line.start is None or line.end is None:
+        return 1.0  # nothing comparable (no letters the CTC model knows, or no times)
+    t0 = max(0, int(line.start / em.frame_sec))
+    t1 = min(em.logprobs.shape[0], int(line.end / em.frame_sec) + 1)
+    heard: list[int] = []
+    prev = None
+    for i in em.logprobs[t0:t1].argmax(axis=1).tolist():
+        if i != prev and i not in (em.blank_id, em.delim_id):
+            heard.append(i)
+        prev = i
+    return 1.0 - _edit_distance(text, heard) / max(len(text), len(heard))
+
+
+def drop_unheard(em: Emissions, lyrics: Lyrics, min_heard: float
+                 ) -> tuple[Lyrics, list[tuple[float, str, float]]]:
+    """Remove lines the CTC model cannot hear. Returns kept lyrics and (start, text, ratio)."""
+    kept: list[Line] = []
+    dropped: list[tuple[float, str, float]] = []
+    for ln in lyrics.lines:
+        ratio = heard_ratio(em, ln)
+        if ratio < min_heard:
+            dropped.append((round(ln.start or 0.0, 1), ln.text, round(ratio, 2)))
+        else:
+            kept.append(ln)
+    return Lyrics(kept), dropped
+
+
 def _fill(times: list[tuple[float, float] | None]) -> list[tuple[float, float]]:
     """Interpolate words with no alignable characters (e.g. digits, Latin)."""
     known = [i for i, t in enumerate(times) if t is not None]

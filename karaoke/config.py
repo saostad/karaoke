@@ -69,13 +69,47 @@ FIELDS: tuple[Field, ...] = (
           "on a Mac, CUDA if present, else CPU. Vocal separation and mlx-whisper pick "
           "their best device themselves.",
           choices=("auto", "mps", "cuda", "cpu"), group="Device"),
+    Field("free_models_after_step", "Free AI models from memory after each step", True, "bool",
+          "Unloads the separation, transcription and word-timing models as soon as their "
+          "step finishes, so the app uses little memory while idle. Turn off to keep them "
+          "loaded: each song then starts a few seconds faster but the app holds several GB.",
+          group="Device"),
+    Field("shutdown_timeout", "Shutdown wait (seconds)", 3.0, "float",
+          "When the server is stopped, how long to wait for open pages to disconnect before "
+          "closing them. Takes effect the next time the server starts.",
+          min=0.5, max=120.0, group="Device"),
+    Field("worker_process", "Run AI steps in a separate process", True, "bool",
+          "The AI libraries load in a worker process that exits when no songs are left, so "
+          "the app drops to about 50 MB while idle and a crash in an AI step cannot take "
+          "the app down. Adds about 4 seconds per batch of songs. Turn off to run the "
+          "steps inside the server process.", group="Device"),
+    Field("worker_exit_timeout", "Worker exit timeout (seconds)", 30.0, "float",
+          "How long to wait for the worker process to finish and exit after the last song "
+          "before stopping it forcibly.", min=1.0, max=600.0, group="Device"),
     # Vocal separation
-    Field("separator_model", "Vocal separation model", "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+    Field("separator_engine", "Vocal separation engine", "auto", "choice",
+          "demucs-mlx = Demucs running natively on the Apple GPU (a 5-minute song in about "
+          "15 seconds on an M1 Pro). audio-separator = python-audio-separator with any of "
+          "its models (BS-RoFormer is the cleanest but takes many minutes per song on a "
+          "Mac). auto = demucs-mlx on Apple Silicon, audio-separator elsewhere.",
+          choices=("auto", "demucs-mlx", "audio-separator"), group="Vocal separation"),
+    Field("separator_mlx_model", "Demucs model (demucs-mlx)", "htdemucs_ft", "choice",
+          "htdemucs_ft = best Demucs vocals (only the vocal stem is computed). "
+          "htdemucs = single model, slightly less clean; about the same speed here.",
+          choices=("htdemucs_ft", "htdemucs"), group="Vocal separation"),
+    Field("separator_mlx_shifts", "Demucs random shifts (demucs-mlx)", 1, "int",
+          "Runs the model this many times on shifted audio and averages. 2 is a little "
+          "cleaner and twice as slow.", min=1, max=10, group="Vocal separation"),
+    Field("separator_model", "Model (audio-separator)", "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
           "str", "Any model filename supported by python-audio-separator "
           "(run `uv run audio-separator --list_filter=vocals` to see options).",
           group="Vocal separation"),
-    Field("separator_segment_size", "Separator segment size", 256, "int",
+    Field("separator_segment_size", "Segment size (audio-separator)", 256, "int",
           "Lower uses less memory but is slower (Roformer models).", min=32, max=4096,
+          group="Vocal separation"),
+    Field("separator_overlap", "Overlapping windows (audio-separator)", 2, "int",
+          "Roformer models process every moment of audio this many times and blend the "
+          "results. 2 is fast; 8 is slightly smoother and 4× slower.", min=2, max=50,
           group="Vocal separation"),
     Field("stem_bitrate", "Stem MP3 bitrate (kbps)", 192, "int",
           "Quality of the instrumental/vocal files the player streams.", min=64, max=320,
@@ -86,9 +120,10 @@ FIELDS: tuple[Field, ...] = (
           "GPU). mlx = stock Whisper via MLX (Apple Silicon only). faster-whisper = stock "
           "Whisper via CTranslate2 (CPU/CUDA). auto = transformers.",
           choices=("auto", "transformers", "mlx", "faster-whisper"), group="Transcription"),
-    Field("asr_model_hf", "Hugging Face model", "BuzzASR/persian", "str",
+    Field("asr_model_hf", "Hugging Face model", "givia/whisper-large-v3-turbo-persian", "str",
           "Whisper-style speech recognition model for the transformers engine. "
-          "BuzzASR/persian won our sung-Persian comparison.", group="Transcription"),
+          "givia/whisper-large-v3-turbo-persian made half the errors of BuzzASR/persian on "
+          "9 sung Persian songs and is faster.", group="Transcription"),
     Field("asr_model_mlx", "mlx-whisper model", "mlx-community/whisper-large-v3-mlx", "str",
           "Hugging Face repo of an MLX Whisper model.", group="Transcription"),
     Field("asr_model_faster", "faster-whisper model", "large-v3", "str",
@@ -129,6 +164,19 @@ FIELDS: tuple[Field, ...] = (
           "Whisper sometimes answers a sung passage with just this word (\"music\"). Such "
           "passages are transcribed again with these words banned. Comma-separated.",
           group="Transcription"),
+    Field("asr_hf_force_language", "Tell the model the language", True, "bool",
+          "transformers engine: decode as the transcription language instead of letting the "
+          "model guess it from each passage (a wrong guess writes Arabic or English text).",
+          group="Transcription"),
+    Field("asr_hf_timestamps", "Timestamp mode", True, "bool",
+          "transformers engine: decode with Whisper timestamp tokens. Models trained for it "
+          "(such as givia/whisper-large-v3-turbo-persian) then stay silent on music instead "
+          "of inventing words.", group="Transcription"),
+    Field("asr_max_words_per_second", "Most words per second that can be sung", 6.0, "float",
+          "A passage whose transcription has more words than this per second of audio is "
+          "dropped as made-up text (speech models sometimes output memorized news or "
+          "subtitle text on near-silent audio). Normal singing is 1–3 words per second.",
+          min=2.0, max=30.0, group="Transcription"),
     Field("asr_chunk_seconds", "Max passage length (s)", 28, "int",
           "Sung regions are cut at breaths into passages no longer than this.",
           min=5, max=30, group="Transcription"),
@@ -149,6 +197,13 @@ FIELDS: tuple[Field, ...] = (
     Field("align_min_score", "Minimum alignment confidence", -4.0, "float",
           "Mean log-probability a line needs to accept the aligned timing; lines below keep "
           "their Whisper/.lrc timing. Lower accepts more.", min=-20.0, max=0.0,
+          group="Alignment"),
+    Field("align_min_heard", "Drop transcribed lines the aligner cannot hear", 0.25, "float",
+          "For machine transcriptions only: the word-timing model transcribes each passage on "
+          "its own, and a line sharing less than this fraction of its letters with what it "
+          "heard is removed as made-up text (speech models sometimes invent news or credits "
+          "text on instrumental parts). Real lyrics measured 0.31 or more on 9 test songs; "
+          "made-up text mostly 0–0.25. 0 turns the check off.", min=0.0, max=0.9,
           group="Alignment"),
     Field("align_chunk_seconds", "Alignment chunk length (s)", 30, "int",
           "Audio is fed to the alignment model in chunks of this length.", min=5, max=120,

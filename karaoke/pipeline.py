@@ -6,8 +6,12 @@ details are stored in the database so the UI (or an agent) can see exactly where
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -17,7 +21,7 @@ import numpy as np
 import soundfile as sf
 
 from . import align as align_mod
-from . import download, media, separate, transcribe
+from . import download, media, memory, separate, transcribe
 from .db import STEP_NAMES
 from .device import torch_device
 from .lyrics import Lyrics, from_lrc, from_plain_text, resplit_at_pauses
@@ -30,6 +34,55 @@ ESTIMATED = "estimated timing"  # lyrics note: word times spread evenly, alignme
 
 class StepError(Exception):
     """Failure with a message that is safe to show to the user."""
+
+
+class WorkerProcess:
+    """A `python -m karaoke.worker` child process; see karaoke/worker.py for the protocol."""
+
+    def __init__(self):
+        # Lifeline: the worker watches the read end and exits when it hits end-of-file,
+        # which happens as soon as this server process dies, however it dies.
+        r, self._lifeline = os.pipe()
+        try:
+            self.proc = subprocess.Popen(
+                [sys.executable, "-m", "karaoke.worker"], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, text=True, encoding="utf-8", pass_fds=(r,),
+                env=os.environ | {"KARAOKE_LIFELINE_FD": str(r)})
+        except OSError:
+            os.close(self._lifeline)
+            raise
+        finally:
+            os.close(r)
+        log.info("worker process started", extra={"pid": self.proc.pid})
+
+    def run(self, song_id: str, from_step: str) -> str | None:
+        """Process one song; returns its final status, or None if the worker died."""
+        try:
+            self.proc.stdin.write(json.dumps({"song_id": song_id, "from_step": from_step}) + "\n")
+            self.proc.stdin.flush()
+            line = self.proc.stdout.readline()
+        except (BrokenPipeError, OSError):
+            return None
+        if not line:
+            return None
+        return json.loads(line).get("status")
+
+    def close(self, timeout: float) -> int | None:
+        """Ask the worker to exit (end of its job list) and return its exit code."""
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass  # already gone; the exit code below says how it ended
+        try:
+            code = self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            log.warning("worker did not exit in time; killing it",
+                        extra={"fallback": True, "pid": self.proc.pid, "timeout": timeout})
+            self.proc.kill()
+            code = self.proc.wait()
+        os.close(self._lifeline)
+        log.info("worker process exited", extra={"pid": self.proc.pid, "exit_code": code})
+        return code
 
 
 class Pipeline:
@@ -73,17 +126,77 @@ class Pipeline:
         """Run synchronously (CLI)."""
         self._process(song_id, from_step)
 
-    def _run(self) -> None:
+    def _take(self, block: bool) -> tuple[str, str] | None:
+        """Next queued (song_id, from_step), or None when not blocking and nothing is queued."""
         while True:
-            song_id, _ = self.q.get()
+            try:
+                song_id, _ = self.q.get(block=block)
+            except queue.Empty:
+                return None
             with self._lock:
                 from_step = self._pending.pop(song_id, None)
-            if from_step is None:
+            if from_step is not None:
+                return song_id, from_step
+
+    def _run(self) -> None:
+        while True:
+            job = self._take(block=True)
+            if self.svc.settings["worker_process"]:
+                self._run_batch_in_worker(job)
                 continue
             try:
-                self._process(song_id, from_step)
-            except Exception:  # last-resort guard so the worker never dies
-                log.error("pipeline crashed", extra={"song_id": song_id}, exc_info=True)
+                self._process(*job)
+            except Exception as exc:  # last-resort guard so the pipeline thread never dies
+                log.error("pipeline crashed", extra={"song_id": job[0]}, exc_info=True)
+                self._fail_song(job[0], f"Processing stopped unexpectedly "
+                                        f"({type(exc).__name__}). See the server log.")
+
+    def _run_batch_in_worker(self, job: tuple[str, str] | None) -> None:
+        """Run this song and any queued after it in one worker process, then let it exit."""
+        worker = None
+        try:
+            while job is not None:
+                song_id, from_step = job
+                if worker is None:
+                    try:
+                        worker = self.spawn_worker()
+                    except OSError as exc:
+                        log.error("could not start worker process",
+                                  extra={"song_id": song_id, "error": str(exc)}, exc_info=True)
+                        self._fail_song(song_id, "Could not start the processing worker. "
+                                                 "See the server log.")
+                        job = self._take(block=False)
+                        continue
+                if worker.run(song_id, from_step) is None:  # worker died mid-song
+                    code = worker.close(self.svc.settings["worker_exit_timeout"])
+                    worker = None
+                    log.error("worker process exited unexpectedly",
+                              extra={"song_id": song_id, "exit_code": code})
+                    hint = " It may have run out of memory." if code == -9 else ""
+                    self._fail_song(song_id, f"The processing worker stopped unexpectedly "
+                                             f"(exit code {code}).{hint} Try again; if it "
+                                             "keeps happening, check the server log.")
+                job = self._take(block=False)
+        finally:
+            if worker is not None:
+                code = worker.close(self.svc.settings["worker_exit_timeout"])
+                if code not in (0, None):
+                    log.error("worker process did not exit cleanly", extra={"exit_code": code})
+
+    def spawn_worker(self) -> WorkerProcess:  # replaced in tests
+        return WorkerProcess()
+
+    def _fail_song(self, song_id: str, message: str) -> None:
+        """Mark the song (and the step that was running) as failed, with a safe message."""
+        if self.db.song(song_id) is None:
+            return  # deleted meanwhile
+        steps = self.db.steps(song_id)
+        step = next((s["name"] for s in steps if s["status"] == "running"), None) or \
+            next((s["name"] for s in steps if s["status"] == "pending"), None)
+        if step:
+            self.db.set_step(song_id, step, "error", error=message)
+        self.db.update_song(song_id, status="error",
+                            error=f"{step}: {message}" if step else message)
 
     # processing ----------------------------------------------------------------------
     def _process(self, song_id: str, from_step: str) -> None:
@@ -102,6 +215,7 @@ class Pipeline:
             try:
                 result = step_fn(ctx) or {}
             except Exception as exc:
+                self._free_models(song_id, name)
                 user_msg = str(exc) if isinstance(
                     exc, (StepError, media.MediaError, download.LinkError)) else \
                     f"{name} failed ({type(exc).__name__}). See the server log for details."
@@ -113,8 +227,21 @@ class Pipeline:
                 return
             status = result.pop("_status", "done")
             result["seconds"] = round(time.time() - t0, 1)
+            self._free_models(song_id, name)
             self.db.set_step(song_id, name, status, detail=result)
         self.db.update_song(song_id, status="ready", error=None)
+
+    def _free_models(self, song_id: str, step: str) -> None:
+        if not self.svc.settings["free_models_after_step"]:
+            return
+        try:
+            memory.release_models()
+        except Exception as exc:
+            log.error("could not free models after step",
+                      extra={"song_id": song_id, "step": step, "error": str(exc)},
+                      exc_info=True)
+            self._add_notice(song_id, f"Could not free memory after the {step} step; the app "
+                             "may use more memory until it is restarted.")
 
     def _add_notice(self, song_id: str, notice: str) -> None:
         song = self.db.song(song_id)
@@ -177,8 +304,11 @@ class Pipeline:
         s = self.svc.settings
         if "audio" not in ctx:
             self._step_extract(ctx)
-        vocals, instrumental = separate.separate(ctx.pop("audio"), s["separator_model"],
-                                                 s["separator_segment_size"])
+        opts = separate.SeparatorOptions(
+            engine=s["separator_engine"], mlx_model=s["separator_mlx_model"],
+            mlx_shifts=s["separator_mlx_shifts"], model=s["separator_model"],
+            segment_size=s["separator_segment_size"], overlap=s["separator_overlap"])
+        vocals, instrumental = separate.separate(ctx.pop("audio"), opts)
         d: Path = ctx["dir"]
         media.encode(vocals, separate.SAMPLE_RATE, d / "vocals.mp3", s["stem_bitrate"])
         media.encode(instrumental, separate.SAMPLE_RATE, d / "instrumental.mp3",
@@ -189,7 +319,7 @@ class Pipeline:
         v16 = librosa.resample(mono, orig_sr=separate.SAMPLE_RATE, target_sr=16000)
         sf.write(d / "vocals16k.wav", v16, 16000, subtype="PCM_16")
         ctx["vocals16k"] = v16.astype(np.float32)
-        return {"model": s["separator_model"]}
+        return {"model": separate.model_label(opts)}
 
     def _step_transcribe(self, ctx) -> dict:
         song = ctx["song"]
@@ -226,6 +356,9 @@ class Pipeline:
             loop_repetition_penalty=s["asr_loop_repetition_penalty"],
             loop_no_repeat_ngram=s["asr_loop_no_repeat_ngram"],
             loop_temperature=s["asr_loop_temperature"],
+            max_words_per_second=s["asr_max_words_per_second"],
+            hf_force_language=s["asr_hf_force_language"],
+            hf_timestamps=s["asr_hf_timestamps"],
             device=torch_device(s["device"]),
         )
         lyrics, model_id, stats = transcribe.transcribe(self._vocals16k(ctx), opts)
@@ -239,13 +372,23 @@ class Pipeline:
                                "passages": stats.empty_chunks})
             self._add_notice(song["id"], f"{len(stats.empty_chunks)} sung passage(s) could not "
                              f"be transcribed (at {where}). Add those lines in the lyrics editor.")
+        if stats.implausible_chunks:
+            where = ", ".join(f"{int(a // 60)}:{int(a % 60):02d}"
+                              for a, _ in stats.implausible_chunks)
+            log.warning("removed made-up text from transcription",
+                        extra={"fallback": True, "song_id": song["id"],
+                               "passages": stats.implausible_chunks})
+            self._add_notice(song["id"], f"Removed text that could not have been sung at "
+                             f"{where} (the speech model made it up from near-silence). If "
+                             "there are lyrics there, add them in the lyrics editor.")
         note = ESTIMATED if stats.estimated_timing else None
         version = self.db.save_lyrics(song["id"], lyrics.to_dict(), "whisper", model_id,
                                       note, None)
         return {"model": model_id, "lines": len(lyrics.lines), "version": version,
                 "passages": stats.chunks, "retried_passages": stats.retried_chunks,
                 "loop_retries": stats.loop_retries,
-                "empty_passages": stats.empty_chunks}
+                "empty_passages": stats.empty_chunks,
+                "made_up_passages": stats.implausible_chunks}
 
     def _step_align(self, ctx) -> dict:
         song_id = ctx["song"]["id"]
@@ -271,9 +414,16 @@ class Pipeline:
             device = torch_device(s["device"])
             em = align_mod.compute_emissions(self._vocals16k(ctx), s["align_model"], device,
                                              s["align_chunk_seconds"])
+            dropped: list = []
+            if current["source"] == "whisper" and s["align_min_heard"] > 0:
+                # Only machine transcriptions: never remove lines a person or a file provided.
+                lyrics, dropped = align_mod.drop_unheard(em, lyrics, s["align_min_heard"])
+                if not lyrics.lines:
+                    raise StepError("None of the transcribed lines could be heard in the "
+                                    "vocals. Add the lyrics in the lyrics editor.")
             aligned, stats = align_mod.align(em, lyrics, s["align_min_score"])
         except Exception as exc:
-            if not lyrics.timed:
+            if isinstance(exc, StepError) or not lyrics.timed:
                 raise
             # Fallback: keep the existing (Whisper/.lrc) timing, and say so.
             log.warning("alignment failed; keeping previous timing",
@@ -285,6 +435,15 @@ class Pipeline:
                 self._save_split_estimate(song_id, current, lyrics)
             return {"_status": "skipped", "fallback": True,
                     "reason": f"Alignment failed ({type(exc).__name__}); kept {rough} timing"}
+        if dropped:
+            where = ", ".join(f"{int(t // 60)}:{int(t % 60):02d}" for t, _, _ in dropped)
+            log.warning("removed transcribed lines the aligner could not hear",
+                        extra={"fallback": True, "song_id": song_id,
+                               "lines": [(t, r) for t, _, r in dropped]})
+            self._add_notice(song_id, f"Removed {len(dropped)} transcribed line(s) at {where} "
+                             "that could not be heard in the vocals (likely made up by the "
+                             "speech model during music). If lyrics are missing there, add "
+                             "them in the lyrics editor.")
         if stats.kept_lines:
             log.warning("some lines kept rough timing",
                         extra={"fallback": True, "song_id": song_id,
@@ -298,4 +457,5 @@ class Pipeline:
             f"aligned from v{current['version']} ({current['source']})", None)
         return {"model": em.model_id, "version": version, "aligned_lines": stats.aligned_lines,
                 "kept_lines": stats.kept_lines,
+                "dropped_unheard": [{"at": t, "heard": r} for t, _, r in dropped],
                 "mean_score": None if stats.mean_score is None else round(stats.mean_score, 2)}

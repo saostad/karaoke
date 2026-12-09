@@ -420,6 +420,23 @@ wheels = [
 ]
 
 [[package]]
+name = "demucs-mlx"
+version = "1.6.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mlx" },
+    { name = "mlx-audio-io" },
+    { name = "mlx-spectro" },
+    { name = "numpy" },
+    { name = "packaging" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/29/96/38e2948dc41bd4a869864310c825e000e06e0527fd951e7a1fb1936f651b/demucs_mlx-1.6.1.tar.gz", hash = "sha256:985efd1a43f298cf80368616545d4e31b34354d53323e780e2393fed157c6c89", size = 131705, upload-time = "2026-10-05T19:11:43.153Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b7/06/599999b6d9d11c7990adfc6f63c61553a6ecfa05d50849447a041aab16a4/demucs_mlx-1.6.1-py3-none-any.whl", hash = "sha256:a24635d9a1a1e712180738420fa84d69f8cd35a8125f6f7de2f639558cf737c1", size = 102975, upload-time = "2026-10-05T19:11:41.818Z" },
+]
+
+[[package]]
 name = "deno"
 version = "2.9.8"
 source = { registry = "https://pypi.org/simple" }
@@ -702,6 +719,7 @@ source = { editable = "." }
 dependencies = [
     { name = "audio-separator", extra = ["cpu"] },
     { name = "audioread" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
     { name = "fastapi" },
     { name = "faster-whisper" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
@@ -731,6 +749,7 @@ dev = [
 requires-dist = [
     { name = "audio-separator", extras = ["cpu"], specifier = ">=0.49" },
     { name = "audioread", specifier = ">=3.1.0" },
+    { name = "demucs-mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=1.6.1" },
     { name = "fastapi", specifier = ">=0.165" },
     { name = "faster-whisper", specifier = ">=1.2.1" },
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'", specifier = ">=0.4.3" },
@@ -975,6 +994,19 @@ wheels = [
 ]
 
 [[package]]
+name = "mlx-audio-io"
+version = "1.3.24"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mlx" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/36/12/c338f0e83d3827650a746a211d2e7e0012789164419e0010affcf02cc128/mlx_audio_io-1.3.24.tar.gz", hash = "sha256:e7404707d090be8ea218b0b7de6ec90ea382e05be86f56e742c3cfd005a38ee1", size = 362829, upload-time = "2026-10-05T16:59:16.237Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/14/ba/6b1f7790f403b97e6b3f52d1875b8e8fa0ac9abe2ae08cc67fd21d755b11/mlx_audio_io-1.3.24-cp312-cp312-macosx_14_0_arm64.whl", hash = "sha256:8009f6d70b94edc9679017a182025897eeb70eb81dd8e46bb89826cd9eba94c1", size = 344796, upload-time = "2026-10-05T16:59:11.568Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/fc/00b5c2de7f90d9c21356b41d5adec3b4f86dfe34725f3b090d446d0b578c/mlx_audio_io-1.3.24-cp313-cp313-macosx_14_0_arm64.whl", hash = "sha256:754bedf1b033c0e1973df68634bec996675c189528fc35e1c4bbf9acf2ff6e95", size = 344856, upload-time = "2026-10-05T16:59:13.086Z" },
+]
+
+[[package]]
 name = "mlx-metal"
 version = "0.32.5"
 source = { registry = "https://pypi.org/simple" }
@@ -983,6 +1015,19 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/28/1a/7c90ef75e831b9cc8ce01b8461d04b05ce9579318c77723131e1097ddfc6/mlx_metal-0.32.5-py3-none-macosx_15_0_arm64.whl", hash = "sha256:4d1803083d1d04092ebb0fdbc1e204bbc6c4c1ddce3732a2409b33ff3b04e26c", size = 45784509, upload-time = "2026-11-25T05:32:41.636Z" },
     { url = "https://files.pythonhosted.org/packages/e7/a3/d8420d6f61fb704fd14be453eb1993baa01310155783c128739db3d7acd7/mlx_metal-0.32.5-py3-none-macosx_26_0_arm64.whl", hash = "sha256:b63657c86bcdce634536717b2415464da7b944ef09134cb96e90b3dc8ad043eb", size = 80318564, upload-time = "2026-11-25T05:32:47.129Z" },
     { url = "https://files.pythonhosted.org/packages/dc/a6/e139699af937908de4d570f2ab26c04be6aa16091da814c346186514c694/mlx_metal-0.32.5-py3-none-macosx_27_0_arm64.whl", hash = "sha256:4dc95a2960b5431ceb8f6a1bd7621449c09b71c43a4b864c92dbbf7ec8e01570", size = 80312622, upload-time = "2026-11-25T05:32:53.048Z" },
+]
+
+[[package]]
+name = "mlx-spectro"
+version = "0.9.10"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mlx" },
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0e/5c/443084810fd7e381e305f9f5d032e56733c6b835c70c2a6851280be16575/mlx_spectro-0.9.10.tar.gz", hash = "sha256:19bdacfab732d6eefcf06fc87849a6a0425b32133cdf52a1d7f5a2ddf713a8e7", size = 286739, upload-time = "2026-10-02T14:48:55.058Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/06/ae/a0b79deb09b39d8726989b5293dabf7d43c3d65468dbec7f5636ed4b6612/mlx_spectro-0.9.10-py3-none-any.whl", hash = "sha256:4c15f0a652a6dbd8012c619245bcccd4995ecfca1e8f8fbcc2b03f2ba68f507c", size = 85196, upload-time = "2026-10-02T14:48:53.741Z" },
 ]
 
 [[package]]

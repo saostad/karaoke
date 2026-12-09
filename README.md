@@ -15,11 +15,28 @@ downloading the songs you link and the AI models (once).
 | --- | --- | --- |
 | 0. Download | For links: downloads the video or audio, plus the uploader's lyrics subtitles if there are any | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2026.12.06 with its bundled Deno JavaScript runtime (YouTube requires one) |
 | 1. Read | Opens the audio or video file | ffmpeg |
-| 2. Split vocals | Separates the singer from the music | [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator), BS-RoFormer model |
-| 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [BuzzASR/persian](https://huggingface.co/BuzzASR/persian) (Persian Whisper-large-v3 fine-tune) via transformers. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
+| 2. Split vocals | Separates the singer from the music | [demucs-mlx](https://github.com/ssmall256/demucs-mlx) 1.6.1 (Demucs htdemucs_ft on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
+| 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
 | 4. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
-### Why these models (checked 2026-12-08)
+### Transcription accuracy (measured 2026-12-08)
+
+9 Persian songs with correct lyrics from [LRCLIB](https://lrclib.net), vocals split by the app.
+Character error rate (lower is better):
+
+| Setup | Errors | Time for 9 songs |
+| --- | --- | --- |
+| BuzzASR/persian (old default) | 24.6% | 210 s |
+| BuzzASR/persian + drop lines the aligner cannot hear | 15.4% | 210 s |
+| BuzzASR/persian, beam 5 | 21.9% | 1855 s |
+| MohammadGholizadeh/whisper-large-v3-turbo-persian | 14.4% | 338 s |
+| **givia/whisper-large-v3-turbo-persian (new default)** | **12.8%** | **~150 s** |
+| givia, beam 5 | 16.1% | 508 s |
+| givia, 15 s / 20 s passages | 13.9% / 13.6% | |
+
+Beam search, shorter passages and other singing-detection levels did not help.
+
+### Earlier comparison
 
 On the isolated vocals of a 5-minute Mahasti song, cut into the same sung passages:
 
@@ -120,8 +137,29 @@ Every tunable (models, language, alignment confidence, line length, …) is on t
 page, with a description and default for each. They are stored in `~/Karaoke/settings.json`.
 Set `KARAOKE_DATA_DIR` to keep the library somewhere else.
 
-If a song takes too long on your machine, choose a faster vocal model in Settings, for example
-`Kim_Vocal_2.onnx` (faster, slightly less clean) instead of the default BS-RoFormer.
+The AI steps run in a separate worker process (Settings → Device → **Run AI steps in a
+separate process**). The worker starts when a song needs processing, handles every queued
+song, and exits when the queue is empty, so the app itself stays at about 50 MB and never
+loads PyTorch, MLX or the models. Inside the worker, each model is unloaded as soon as its
+step finishes (**Free AI models from memory after each step**). While a song is processing,
+the worker peaks at about 7 GB during vocal separation (measured on an M1 Pro). If the worker
+crashes, the song shows an error and the app keeps running; if the app is stopped, the worker
+stops with it.
+
+On a Mac, vocals are split with Demucs running natively on the Apple GPU (MLX). Measured
+2026-12-08 on an M1 Pro, 5-minute song, models already downloaded:
+
+| Separator | Time | Vocal quality (SDR, MUSDB18) |
+| --- | --- | --- |
+| demucs-mlx htdemucs_ft (default on Mac) | ~15 s | 10.8 dB |
+| demucs-mlx htdemucs (all 4 stems) | ~15 s | 9.9 dB |
+| audio-separator htdemucs_ft (PyTorch) | 82 s | 10.8 dB |
+| audio-separator BS-RoFormer, overlap 2 | ~9 min | 12.9 dB |
+| audio-separator BS-RoFormer, overlap 8 (old default) | ~30 min | 12.9 dB |
+
+A whole song (download, split, transcribe, time words) takes about 75 seconds. BS-RoFormer is
+cleaner but far too slow on a Mac's GPU; it is still available in Settings → Vocal separation
+(engine audio-separator), and is the default on other machines.
 
 ## For agents and scripts
 

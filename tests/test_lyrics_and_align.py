@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from karaoke.align import Emissions, align, viterbi, word_tokens
+from karaoke.align import Emissions, align, drop_unheard, heard_ratio, viterbi, word_tokens
 from karaoke.lyrics import (
     Line,
     Lyrics,
@@ -113,3 +113,28 @@ def test_resplit_breaks_at_longest_pause():
     assert [len(ln.words) for ln in lines] == [4, 3]
     short = [Line(words[:3])]
     assert resplit_at_pauses(short, max_words=5) == short
+
+
+def _heard_setup():
+    """2 s of vocals where the CTC model hears 'ابپ' at 0–1 s and only music after."""
+    vocab = {"<pad>": 0, "|": 1, "ا": 2, "ب": 3, "پ": 4, "ت": 5}
+    path = [0, 2, 2, 0, 3, 3, 0, 4, 4, 0] * 5 + [0] * 50
+    return Emissions(_emissions(path, 6), 0.02, vocab, blank_id=0, delim_id=1, model_id="t")
+
+
+def _line(text, start, end):
+    return Line([Word(w, start, end) for w in text.split()])
+
+
+def test_heard_ratio_is_high_for_sung_text_and_low_for_made_up_text():
+    em = _heard_setup()
+    assert heard_ratio(em, _line("اب پ", 0.0, 0.2)) == pytest.approx(1.0)
+    assert heard_ratio(em, _line("تتتت تتت", 1.0, 2.0)) == 0.0  # nothing sung there
+
+
+def test_drop_unheard_removes_only_lines_below_the_threshold():
+    em = _heard_setup()
+    lyrics = Lyrics([_line("اب پ", 0.0, 0.2), _line("تتتت تتت", 1.0, 2.0)])
+    kept, dropped = drop_unheard(em, lyrics, min_heard=0.25)
+    assert [ln.text for ln in kept.lines] == ["اب پ"]
+    assert dropped == [(1.0, "تتتت تتت", 0.0)]

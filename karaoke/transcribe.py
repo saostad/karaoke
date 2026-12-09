@@ -63,6 +63,9 @@ class AsrOptions:
     loop_repetition_penalty: float = 1.2
     loop_no_repeat_ngram: int = 3
     loop_temperature: float = 0.4
+    max_words_per_second: float = 6.0  # more than this cannot have been sung: made-up text
+    hf_force_language: bool = True  # tell the model the language instead of letting it guess
+    hf_timestamps: bool = True  # timestamp mode: Whisper-style models stay silent on music
     device: str = "cpu"  # torch device from Settings; faster-whisper uses cuda or cpu
 
 
@@ -72,6 +75,8 @@ class AsrStats:
     retried_chunks: int = 0
     loop_retries: int = 0
     empty_chunks: list[tuple[float, float]] = field(default_factory=list)
+    # Passages whose text was far too long to have been sung in them (made-up text).
+    implausible_chunks: list[tuple[float, float]] = field(default_factory=list)
     estimated_timing: bool = False  # word times are spread evenly until alignment runs
 
 
@@ -148,6 +153,15 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
             if not any(segs):
                 stats.empty_chunks.append((round(a, 1), round(b, 1)))
                 continue
+            words = sum(len(seg) for seg in segs)
+            if words / max(b - a, 0.1) > opts.max_words_per_second:
+                # Whisper-style models "remember" training text (news, subtitles credits)
+                # when given near-silence; no one sings 40 words in a second.
+                stats.implausible_chunks.append((round(a, 1), round(b, 1)))
+                log.warning("dropped made-up transcription", extra={
+                    "fallback": True, "start": round(a, 1), "end": round(b, 1),
+                    "words": words, "max_words_per_second": opts.max_words_per_second})
+                continue
             for seg in segs:
                 shifted = [Word(w.text, round(w.start + a, 3), round(w.end + a, 3))
                            for w in seg]
@@ -158,7 +172,8 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
     log.info("transcription finished", extra={"chunks": stats.chunks,
                                                "retried": stats.retried_chunks,
                                                "loop_retries": stats.loop_retries,
-                                               "empty": len(stats.empty_chunks)})
+                                               "empty": len(stats.empty_chunks),
+                                               "implausible": len(stats.implausible_chunks)})
     return Lyrics([ln for ln in lines if ln.words]), model_id, stats
 
 
@@ -181,12 +196,17 @@ def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
     proc, model = _cache[key]
     feats = proc(audio, sampling_rate=SR, return_tensors="pt").input_features
     kwargs: dict = {
+        "task": "transcribe",
         "num_beams": opts.beam_size,
         "repetition_penalty": opts.loop_repetition_penalty if anti_repeat
         else opts.repetition_penalty,
         "no_repeat_ngram_size": opts.loop_no_repeat_ngram if anti_repeat
         else opts.no_repeat_ngram,
     }
+    if opts.hf_force_language:
+        kwargs["language"] = opts.language
+    if opts.hf_timestamps:
+        kwargs["return_timestamps"] = True
     if banned:
         base = list(getattr(model.generation_config, "suppress_tokens", None) or [])
         kwargs["suppress_tokens"] = base + _first_tokens(
