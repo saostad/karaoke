@@ -121,6 +121,43 @@ function songRow(s) {
   </div>`;
 }
 
+const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
+
+// The AI components (downloaded on demand by the laptop app; see karaoke/runtime.py).
+// Returns a card for the Songs page / Settings, or "" when there is nothing to tell.
+function aiCard(rt, { always = false } = {}) {
+  if (!rt) return "";
+  const notice = rt.notice ? `<div class="notice">${esc(rt.notice)}</div>` : "";
+  if (rt.state === "installing") {
+    const pct = rt.total_bytes ? Math.round((rt.done_bytes / rt.total_bytes) * 100) : 0;
+    return `<div class="card ai-card">${notice}<strong>${esc(rt.message)}</strong>
+      <div class="ai-bar"><i style="width:${pct}%"></i></div>
+      <div class="muted small">${rt.total_bytes ? `${fmtBytes(rt.done_bytes)} of ${fmtBytes(rt.total_bytes)}` : "Starting…"}${rt.current ? ` · ${esc(rt.current)}` : ""}
+        · songs you add wait for this and then start by themselves.</div></div>`;
+  }
+  if (rt.state === "error") {
+    return `<div class="notice err ai-card">${esc(rt.message)}
+      <button class="primary" data-ai="install">Retry</button></div>${notice}`;
+  }
+  if (rt.state === "missing" && always) {
+    return `<div class="card ai-card">${notice}<strong>AI components: not downloaded yet.</strong>
+      <div class="muted small">${esc(rt.message)}</div>
+      <button class="primary" data-ai="install">Download now</button></div>`;
+  }
+  if (always) return `<div class="card ai-card">${notice}<strong>AI components: ${rt.state === "builtin" ? "built in" : "ready"}.</strong>
+    <div class="muted small">${esc(rt.message)}</div></div>`;
+  return notice;
+}
+// Click handler for the card's Download / Retry button.
+async function aiAction(ev, after) {
+  if (!ev.target.closest("[data-ai=install]")) return;
+  try {
+    await api("/api/runtime/install", { json: {} });
+    toast("Downloading the AI components…");
+    after?.();
+  } catch (e) { report(e, "Could not start the download"); }
+}
+
 async function viewLibrary() {
   $app.innerHTML = `
     <div class="row"><h1>Songs</h1><span class="spacer"></span>
@@ -137,14 +174,18 @@ async function viewLibrary() {
       <span class="small">Works from your phone too. Persian songs are transcribed automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
     </label>
     <div id="uploadStatus" class="muted small"></div>
+    <div id="aiBox"></div>
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
   const songsEl = document.getElementById("songs");
+  const aiBox = document.getElementById("aiBox");
+  aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); refresh(); });
   let timer = null, alive = true;
 
   async function refresh() {
     try {
-      const { songs } = await api("/api/songs");
+      const { songs, runtime } = await api("/api/songs");
+      aiBox.innerHTML = aiCard(runtime);
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
       // fetch step details for busy/error songs so progress is visible
       const detailed = await Promise.all(songs.map((s) =>
@@ -161,7 +202,7 @@ async function viewLibrary() {
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
       songsEl.innerHTML = detailed.length ? detailed.map(songRow).join("") :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
-      if (alive) timer = setTimeout(refresh, busy.length ? 2000 : 10000);
+      if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(refresh, 5000);
@@ -180,7 +221,8 @@ async function viewLibrary() {
         toast("Processing started");
       } else if (btn.dataset.act === "delete") {
         if (!confirm("Remove this song from the library? (Your original file in the inbox is kept.)")) return;
-        await api(`/api/songs/${id}`, { method: "DELETE" });
+        const res = await api(`/api/songs/${id}`, { method: "DELETE" });
+        if (res.warning) toast(res.warning, "err");
       }
       clearTimeout(timer); refresh();
     } catch (e) { report(e, "Action failed"); }
@@ -419,10 +461,15 @@ const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown:
 
 const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
   transcribe: "Writing the lyrics", align: "Timing the words" };
+let tvRuntime = null;  // AI components status from the last /api/songs (see aiCard)
 function preparing(song) {
   const steps = (song.steps || []).filter((s) => s.status !== "skipped");
   const done = steps.filter((s) => s.status === "done").length;
   const running = steps.find((s) => s.status === "running");
+  if (!running && song.status === "queued" && tvRuntime?.state === "installing") {
+    const pct = tvRuntime.total_bytes ? Math.round((tvRuntime.done_bytes / tvRuntime.total_bytes) * 100) : 0;
+    return { pct, text: `Getting the AI ready on your laptop… ${pct}%` };
+  }
   return { pct: steps.length ? Math.round((done / steps.length) * 100) : 0,
     text: running ? `${STEP_DOING[running.name] || running.name}…` : "Waiting in line…" };
 }
@@ -479,7 +526,7 @@ async function viewTvLibrary() {
   }
 
   async function load() {
-    try { ({ songs } = await api("/api/songs")); }
+    try { ({ songs, runtime: tvRuntime } = await api("/api/songs")); }
     catch (e) {
       rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the laptop</h2><p>${esc(e.message)} Trying again…</p></div>`;
       console.error("[karaoke] TV library refresh failed", e);
@@ -929,11 +976,28 @@ async function viewSettings() {
   };
   $app.innerHTML = `<h1>Settings</h1>
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
-    <form id="form">${groups.map((g) => `<h2>${esc(g)}</h2>` + schema.filter((f) => f.group === g).map((f) => `
+    <form id="form">${groups.map((g) => `<h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
       <div class="field"><label for="f_${f.key}">${esc(f.label)}</label>${input(f)}
       <div class="help">${esc(f.help)} <span class="muted">Default: ${esc(String(f.default))}</span></div>
       <div class="ferr" id="e_${f.key}"></div></div>`).join("")).join("")}
     <div class="row" style="margin:16px 0"><button class="primary" type="submit">Save settings</button></div></form>`;
+  const aiBox = document.getElementById("aiBox");
+  let aiTimer = null, alive = true;
+  async function aiRefresh() {
+    try {
+      const rt = await api("/api/runtime");
+      if (aiBox) aiBox.innerHTML = aiCard(rt, { always: true });
+      if (alive) aiTimer = setTimeout(aiRefresh, rt.state === "installing" ? 1500 : 15000);
+    } catch (e) {
+      report(e, "Could not check the AI components");
+      if (alive) aiTimer = setTimeout(aiRefresh, 10000);
+    }
+  }
+  if (aiBox) {
+    aiBox.onclick = (ev) => { ev.preventDefault(); aiAction(ev, () => { clearTimeout(aiTimer); aiRefresh(); }); };
+    aiRefresh();
+  }
+  cleanup = () => { alive = false; clearTimeout(aiTimer); };
   document.getElementById("form").onsubmit = async (ev) => {
     ev.preventDefault();
     document.querySelectorAll(".ferr").forEach((e) => (e.textContent = ""));

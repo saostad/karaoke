@@ -4,6 +4,9 @@ version = "0.1.0"
 description = "Local Persian karaoke: separate vocals, transcribe and time lyrics, sing along in the browser."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
+# The app itself: web server, song library, YouTube links, TV discovery. Small; this is all
+# that installs on first start. The AI steps run in a separate worker process whose libraries
+# (the "ai" extra) the app downloads the first time a song needs processing (runtime.py).
 dependencies = [
     "fastapi>=0.165",
     "uvicorn>=0.56",
@@ -11,18 +14,26 @@ dependencies = [
     "numpy>=2",
     "soundfile>=0.14",
     "qrcode>=8.2",
+    "yt-dlp[default,deno]>=2026.12.6",
+    "zeroconf>=0.150",
+    "imageio-ffmpeg>=0.8.2",  # ffmpeg for computers that don't have it installed
+]
+
+[project.optional-dependencies]
+# Vocal separation, transcription and word timing (downloaded on demand by the app).
+ai = [
     "torch>=2.13",
     "torchvision>=0.28",  # pulled in by audio-separator; listed so Linux gets the matching CPU build
+    "torchaudio>=2.11.1",
     "audio-separator[cpu]>=0.49",
     "transformers>=5.27",
     "faster-whisper>=1.2.1",
-    "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "audioread>=3.1.0",
-    "torchaudio>=2.11.1",
-    "yt-dlp[default,deno]>=2026.12.6",
+    "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "demucs-mlx>=1.6.1 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "zeroconf>=0.150",
 ]
+# Windows PC with an NVIDIA GPU: the CUDA build of PyTorch instead of the CPU one.
+cuda = ["torch>=2.13", "torchvision>=0.28", "torchaudio>=2.11.1"]
 
 [project.scripts]
 karaoke = "karaoke.cli:main"
@@ -37,15 +48,31 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["karaoke"]
 
-# Linux test boxes get the small CPU-only torch build; macOS uses PyPI torch (has MPS).
+# Linux gets the small CPU-only torch build; macOS uses PyPI torch (has MPS); Windows uses
+# PyPI torch (CPU) or, with the "cuda" extra, the CUDA 13.2 build (the older of the two CUDA
+# builds PyTorch 2.15 publishes for Windows, so it works with more drivers; checked 2026-12-08).
 [tool.uv.sources]
-torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
-torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
-torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torch = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+]
+torchvision = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+]
+torchaudio = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+    { index = "pytorch-cu132", marker = "sys_platform == 'win32'", extra = "cuda" },
+]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
 url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [tool.ruff]

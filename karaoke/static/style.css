@@ -339,3 +339,10 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 body.tv #toasts { left: 50%; right: auto; bottom: 8rem; transform: translateX(-50%); }
 body.tv .toast { font-size: 1.2rem; padding: .8rem 1.6rem; border-radius: 2rem; background: rgb(30 26 44 / .95);
   border: .08rem solid rgb(255 255 255 / .12); }
+
+/* AI components download (Songs page, Settings) */
+.ai-card { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+.ai-card button { align-self: flex-start; }
+.ai-bar { height: 6px; border-radius: 6px; background: var(--panel-2); overflow: hidden; }
+.ai-bar i { display: block; height: 100%; background: var(--accent); border-radius: inherit;
+  transition: width .5s; }

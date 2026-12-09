@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import socket
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
@@ -141,7 +142,30 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     # songs ---------------------------------------------------------------------------
     @app.get("/api/songs")
     def list_songs():
-        return {"songs": svc.list_songs()}
+        # runtime: the AI components' state, so the Songs page and the TV can show the
+        # one-time download (and its errors) next to the songs waiting for it.
+        return {"songs": svc.list_songs(), "runtime": pipeline.runtime.status}
+
+    # AI components (downloaded on demand; see runtime.py) ---------------------------
+    @app.get("/api/runtime")
+    def runtime_status():
+        return pipeline.runtime.status
+
+    @app.post("/api/runtime/install")
+    def runtime_install():
+        """Download / update the AI components now (Settings → Download, or Retry)."""
+        from .runtime import RuntimeSetupError
+
+        rt = pipeline.runtime
+
+        def install() -> None:
+            try:
+                rt.ensure()
+            except RuntimeSetupError as exc:  # the status shows it; ensure() logged details
+                log.error("AI components download failed", extra={"error": str(exc)})
+
+        threading.Thread(target=install, name="ai-install", daemon=True).start()
+        return rt.status
 
     @app.post("/api/songs/scan")
     async def scan(req: Request):
@@ -193,8 +217,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     @app.delete("/api/songs/{song_id}")
     def delete_song(song_id: str):
-        svc.delete_song(song_id)
-        return {"deleted": song_id}
+        warning = svc.delete_song(song_id)
+        return {"deleted": song_id, "warning": warning}
 
     @app.post("/api/songs/{song_id}/process")
     async def process(song_id: str, req: Request):

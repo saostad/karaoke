@@ -90,8 +90,14 @@ def _bundled_deno() -> str | None:
 
 
 def _base_opts(settings, logger: _Logger) -> dict[str, Any]:
+    from .media import MediaError, ffmpeg_dir
+
     opts: dict[str, Any] = {"quiet": True, "noprogress": True, "logger": logger,
                             "noplaylist": True}
+    try:  # yt-dlp merges video + audio with ffmpeg; use the same one as the rest of the app
+        opts["ffmpeg_location"] = ffmpeg_dir()
+    except MediaError as exc:
+        raise LinkError(str(exc)) from exc
     deno = _bundled_deno()
     if deno:
         opts["js_runtimes"] = {"deno": {"path": deno}}

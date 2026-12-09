@@ -75,6 +75,18 @@ FIELDS: tuple[Field, ...] = (
     Field("tv_controls_hide_seconds", "Hide TV controls after (seconds)", 6.0, "float",
           "The control bar on the TV (singer volume, sync, restart) hides after this long "
           "without a button press.", min=2.0, max=60.0, group="TV"),
+    # AI components
+    Field("ai_auto_install", "Download the AI components automatically", True, "bool",
+          "The app is small; the AI libraries download the first time a song needs "
+          "processing, with progress on the Songs page (about 400 MB on a Mac, over 2 GB for "
+          "the NVIDIA GPU build). Turn off to download them only when you press Download "
+          "here.",
+          group="AI components"),
+    Field("ai_hardware", "AI components for", "auto", "choice",
+          "Which build of the AI libraries to download. auto = Apple GPU on a Mac with "
+          "Apple Silicon, NVIDIA GPU (CUDA) on a Windows PC that has one with a current "
+          "driver, otherwise CPU. cpu = always the small CPU build. cuda = the NVIDIA build "
+          "(about 2 GB more).", choices=("auto", "cpu", "cuda"), group="AI components"),
     # Device
     Field("device", "Compute device", "auto", "choice",
           "Device for faster-whisper and the word-timing aligner. auto picks Apple GPU (mps) "
@@ -94,7 +106,8 @@ FIELDS: tuple[Field, ...] = (
           "The AI libraries load in a worker process that exits when no songs are left, so "
           "the app drops to about 50 MB while idle and a crash in an AI step cannot take "
           "the app down. Adds about 4 seconds per batch of songs. Turn off to run the "
-          "steps inside the server process.", group="Device"),
+          "steps inside the server process (only possible when the app's own environment "
+          "has the AI libraries, e.g. after `uv sync --extra ai`).", group="Device"),
     Field("worker_exit_timeout", "Worker exit timeout (seconds)", 30.0, "float",
           "How long to wait for the worker process to finish and exit after the last song "
           "before stopping it forcibly.", min=1.0, max=600.0, group="Device"),
@@ -112,8 +125,10 @@ FIELDS: tuple[Field, ...] = (
     Field("separator_mlx_shifts", "Demucs random shifts (demucs-mlx)", 1, "int",
           "Runs the model this many times on shifted audio and averages. 2 is a little "
           "cleaner and twice as slow.", min=1, max=10, group="Vocal separation"),
-    Field("separator_model", "Model (audio-separator)", "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
-          "str", "Any model filename supported by python-audio-separator "
+    Field("separator_model", "Model (audio-separator)", "auto",
+          "str", "auto = BS-RoFormer (the cleanest vocals) on an NVIDIA GPU, htdemucs on a "
+          "computer without one (about 3 to 4 minutes per song on a recent CPU; BS-RoFormer "
+          "would take about 9). Or any model filename supported by python-audio-separator "
           "(run `uv run audio-separator --list_filter=vocals` to see options).",
           group="Vocal separation"),
     Field("separator_segment_size", "Segment size (audio-separator)", 256, "int",

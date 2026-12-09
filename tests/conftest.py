@@ -4,6 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from karaoke import media
+
 
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch) -> Path:
@@ -18,8 +20,8 @@ def tone_mp3(tmp_path) -> Path:
     path = tmp_path / "Artist - Song Title.mp3"
     t = np.linspace(0, 2, 2 * 44100, endpoint=False, dtype=np.float32)
     audio = (0.2 * np.sin(2 * np.pi * 440 * t)).astype(np.float32)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", "44100", "-ac", "1",
-                    "-i", "-", str(path)], input=audio.tobytes(), check=True)
+    subprocess.run([media.ffmpeg_exe(), "-v", "error", "-y", "-f", "f32le", "-ar", "44100",
+                    "-ac", "1", "-i", "-", str(path)], input=audio.tobytes(), check=True)
     return path
 
 

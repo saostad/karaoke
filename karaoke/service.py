@@ -257,17 +257,45 @@ class Service:
         self.db.update_song(song_id, offset_ms=offset_ms)
         return self._song(song_id)
 
-    def delete_song(self, song_id: str) -> None:
+    def delete_song(self, song_id: str) -> str | None:
+        """Remove a song and the files the app made for it. Returns a warning for the user
+        if some file could not be deleted (the song itself is gone), else None."""
         song = self._song(song_id)
         if song["status"] == "processing":
             raise ServiceError("Song is being processed; try again when it finishes", 409)
+        folder = self.song_dir(song_id)
+        trash = folder.with_name(f".deleting-{song_id}")
+        if folder.exists():
+            # Rename first: on Windows this fails while a file is open (the TV or another tab
+            # playing the song), and then nothing has been changed yet.
+            try:
+                folder.rename(trash)
+            except OSError as exc:
+                log.error("song files in use; not deleted",
+                          extra={"song_id": song_id, "error": str(exc)})
+                raise ServiceError("This song's files are in use (it may be playing on the TV "
+                                   "or in another tab). Close the player and try again.",
+                                   409) from exc
         self.db.delete_song(song_id)
-        shutil.rmtree(self.song_dir(song_id), ignore_errors=True)
+        left: list[str] = []
+        if trash.exists():
+            shutil.rmtree(trash, onexc=lambda _fn, path, _exc: left.append(path))
         src = Path(song["source_path"])
         if src.parent in (self.uploads_dir, self.downloads_dir):  # only delete files we own
-            src.unlink(missing_ok=True)
+            own = [src]
             if song.get("lyrics_path") and Path(song["lyrics_path"]).parent == src.parent:
-                Path(song["lyrics_path"]).unlink(missing_ok=True)
+                own.append(Path(song["lyrics_path"]))
+            for path in own:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    left.append(str(path))
+        if not left:
+            return None
+        log.error("some song files could not be deleted",
+                  extra={"song_id": song_id, "files": left})
+        return (f"The song was removed, but {len(left)} of its files could not be deleted "
+                f"(still in use?). You can delete them later from {Path(left[0]).parent}.")
 
 
 def _title_from(path: Path, tag_title: str | None, tag_artist: str | None

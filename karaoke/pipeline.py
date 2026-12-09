@@ -39,21 +39,35 @@ class StepError(Exception):
 class WorkerProcess:
     """A `python -m karaoke.worker` child process; see karaoke/worker.py for the protocol."""
 
-    def __init__(self):
-        # Lifeline: the worker watches the read end and exits when it hits end-of-file,
-        # which happens as soon as this server process dies, however it dies.
+    def __init__(self, python: str = sys.executable):
+        # Lifeline: the worker watches the read end of a pipe and exits when it hits
+        # end-of-file, which happens as soon as this server process dies, however it dies.
         r, self._lifeline = os.pipe()
+        # UTF-8 mode: Persian text in the worker's stdio and logs on every OS (Windows
+        # would otherwise use its ANSI code page).
+        env = os.environ | {"PYTHONUTF8": "1"}
+        extra: dict = {}
+        if os.name == "nt":  # Windows can't pass file descriptors; it inherits one handle
+            import msvcrt
+
+            handle = msvcrt.get_osfhandle(r)
+            os.set_handle_inheritable(handle, True)
+            extra["startupinfo"] = subprocess.STARTUPINFO(
+                lpAttributeList={"handle_list": [handle]})
+            env["KARAOKE_LIFELINE_HANDLE"] = str(handle)
+        else:
+            extra["pass_fds"] = (r,)
+            env["KARAOKE_LIFELINE_FD"] = str(r)
         try:
             self.proc = subprocess.Popen(
-                [sys.executable, "-m", "karaoke.worker"], stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, text=True, encoding="utf-8", pass_fds=(r,),
-                env=os.environ | {"KARAOKE_LIFELINE_FD": str(r)})
+                [python, "-m", "karaoke.worker"], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env, **extra)
         except OSError:
             os.close(self._lifeline)
             raise
         finally:
             os.close(r)
-        log.info("worker process started", extra={"pid": self.proc.pid})
+        log.info("worker process started", extra={"pid": self.proc.pid, "python": python})
 
     def run(self, song_id: str, from_step: str) -> str | None:
         """Process one song; returns its final status, or None if the worker died."""
@@ -93,7 +107,21 @@ class Pipeline:
         self._pending: dict[str, str] = {}
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._runtime = None
         service.attach_pipeline(self)
+
+    @property
+    def runtime(self):
+        """The AI components (installed on demand); created on first use, server side only."""
+        if self._runtime is None:
+            from .runtime import Runtime
+
+            self._runtime = Runtime(self.svc.settings)
+        return self._runtime
+
+    @runtime.setter
+    def runtime(self, value) -> None:  # tests put a fake here
+        self._runtime = value
 
     # queueing ------------------------------------------------------------------------
     def start(self) -> None:
@@ -140,16 +168,25 @@ class Pipeline:
 
     def _run(self) -> None:
         while True:
-            job = self._take(block=True)
-            if self.svc.settings["worker_process"]:
-                self._run_batch_in_worker(job)
-                continue
-            try:
-                self._process(*job)
-            except Exception as exc:  # last-resort guard so the pipeline thread never dies
-                log.error("pipeline crashed", extra={"song_id": job[0]}, exc_info=True)
-                self._fail_song(job[0], f"Processing stopped unexpectedly "
-                                        f"({type(exc).__name__}). See the server log.")
+            self._run_job(self._take(block=True))
+
+    def _run_job(self, job: tuple[str, str]) -> None:
+        if self.svc.settings["worker_process"]:
+            self._run_batch_in_worker(job)
+            return
+        if not self.runtime.builtin():
+            log.error("in-process mode needs the AI libraries in the app's environment",
+                      extra={"song_id": job[0]})
+            self._fail_song(job[0], "The AI components are installed separately, so they "
+                                    "can only run in a separate process. Turn on Settings "
+                                    "→ Device → Run AI steps in a separate process.")
+            return
+        try:
+            self._process(*job)
+        except Exception as exc:  # last-resort guard so the pipeline thread never dies
+            log.error("pipeline crashed", extra={"song_id": job[0]}, exc_info=True)
+            self._fail_song(job[0], f"Processing stopped unexpectedly "
+                                    f"({type(exc).__name__}). See the server log.")
 
     def _run_batch_in_worker(self, job: tuple[str, str] | None) -> None:
         """Run this song and any queued after it in one worker process, then let it exit."""
@@ -158,8 +195,17 @@ class Pipeline:
             while job is not None:
                 song_id, from_step = job
                 if worker is None:
+                    from .runtime import RuntimeSetupError
+
+                    try:  # installs the AI components the first time (minutes)
+                        python = self.runtime.ensure()
+                    except RuntimeSetupError as exc:
+                        log.error("AI components unavailable", extra={"song_id": song_id})
+                        self._fail_song(song_id, str(exc))
+                        job = self._take(block=False)
+                        continue
                     try:
-                        worker = self.spawn_worker()
+                        worker = self.spawn_worker(python)
                     except OSError as exc:
                         log.error("could not start worker process",
                                   extra={"song_id": song_id, "error": str(exc)}, exc_info=True)
@@ -183,8 +229,8 @@ class Pipeline:
                 if code not in (0, None):
                     log.error("worker process did not exit cleanly", extra={"exit_code": code})
 
-    def spawn_worker(self) -> WorkerProcess:  # replaced in tests
-        return WorkerProcess()
+    def spawn_worker(self, python: str) -> WorkerProcess:  # replaced in tests
+        return WorkerProcess(python)
 
     def _fail_song(self, song_id: str, message: str) -> None:
         """Mark the song (and the step that was running) as failed, with a safe message."""

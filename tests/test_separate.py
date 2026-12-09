@@ -70,3 +70,17 @@ def test_demucs_mlx_engine_uses_settings_and_transposes(monkeypatch):
     np.testing.assert_allclose(inst, mix * 0.5, atol=1e-6)
     sp.separate(mix, sp.SeparatorOptions(engine="auto", mlx_model="htdemucs"))
     assert _FakeMlxSeparator.made[-1] == {"model": "htdemucs", "shifts": 1, "stem": None}
+
+
+def test_auto_model_is_bs_roformer_on_a_gpu_and_htdemucs_on_cpu(monkeypatch):
+    import torch
+
+    from karaoke import separate
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    assert separate.resolve_uvr_model("auto") == separate.GPU_MODEL
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    assert separate.resolve_uvr_model("auto") == "htdemucs.yaml"
+    assert separate.resolve_uvr_model("Kim_Vocal_2.onnx") == "Kim_Vocal_2.onnx"  # as chosen
+    opts = separate.SeparatorOptions(engine="audio-separator")
+    assert separate.model_label(opts) == "audio-separator:htdemucs.yaml"  # provenance

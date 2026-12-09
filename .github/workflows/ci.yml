@@ -1,0 +1,80 @@
+name: CI
+
+# Tests, and the downloadable app (dist/Karaoke-<version>.zip) started on a clean machine,
+# on Windows, macOS and Linux.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync --frozen --extra ai
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync pytest -q
+
+  starter:
+    # What a user does: unzip, double-click the starter. It fetches uv, Python and the app,
+    # then the AI components are downloaded on demand (here via the Download button's API).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      KARAOKE_PORT: "8799"
+      BROWSER: "none-in-ci"  # --open finds no browser and only logs a warning
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the downloadable zip
+        shell: bash
+        run: |
+          python3 scripts/make_bundle.py dist || python scripts/make_bundle.py dist
+          zip=$(ls dist/Karaoke-*.zip)
+          mkdir unpacked
+          # unzip keeps karaoke.sh runnable; Windows doesn't need that, Python's zipfile will do
+          (cd unpacked && unzip -q "../$zip") || python -m zipfile -e "$zip" unpacked
+      - name: Start the app with the starter (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:KARAOKE_DATA_DIR = "$env:RUNNER_TEMP\karaoke-data"
+          New-Item -ItemType Directory -Force $env:KARAOKE_DATA_DIR | Out-Null
+          Set-Content "$env:KARAOKE_DATA_DIR\settings.json" '{"tv_discovery": false}'
+          Start-Process cmd -ArgumentList '/c', 'unpacked\Karaoke\Karaoke.cmd > starter.log 2>&1'
+      - name: Start the app with the starter (macOS, Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export KARAOKE_DATA_DIR="$RUNNER_TEMP/karaoke-data"
+          mkdir -p "$KARAOKE_DATA_DIR"
+          echo '{"tv_discovery": false}' > "$KARAOKE_DATA_DIR/settings.json"
+          nohup ./unpacked/Karaoke/karaoke.sh > starter.log 2>&1 &
+      - name: The app answers, then installs its AI components
+        shell: bash
+        run: |
+          base="http://localhost:$KARAOKE_PORT"
+          for i in $(seq 1 180); do curl -sf -o /dev/null "$base/api/songs" && break; sleep 2; done
+          curl -sf "$base/api/runtime" || { echo "app did not start"; cat starter.log; exit 1; }
+          echo; curl -sf -X POST "$base/api/runtime/install" > /dev/null
+          for i in $(seq 1 450); do
+            state=$(curl -sf "$base/api/runtime" | python3 -c "import json,sys; print(json.load(sys.stdin)['state'])" 2>/dev/null \
+              || curl -sf "$base/api/runtime" | python -c "import json,sys; print(json.load(sys.stdin)['state'])")
+            [ "$state" = ready ] || [ "$state" = error ] && break
+            sleep 2
+          done
+          curl -sf "$base/api/runtime"; echo
+          [ "$state" = ready ] || { echo "AI components did not install"; cat starter.log; exit 1; }
+      - name: Starter log
+        if: always()
+        shell: bash
+        run: cat starter.log || true

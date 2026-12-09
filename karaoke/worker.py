@@ -45,14 +45,28 @@ def serve(jobs: IO[str], results: IO[str]) -> None:
         results.flush()
 
 
+def _lifeline_fd() -> int | None:
+    """The read end of the server's lifeline pipe (an inherited handle on Windows)."""
+    if (fd := os.environ.get("KARAOKE_LIFELINE_FD")) is not None:
+        return int(fd)
+    if (handle := os.environ.get("KARAOKE_LIFELINE_HANDLE")) is not None and os.name == "nt":
+        import msvcrt
+
+        return msvcrt.open_osfhandle(int(handle), os.O_RDONLY)
+    return None
+
+
 def _watch_lifeline() -> None:
     """Exit at once if the server process goes away, so no orphan keeps processing."""
-    fd = os.environ.get("KARAOKE_LIFELINE_FD")
+    fd = _lifeline_fd()
     if fd is None:
         return
 
     def watch() -> None:
-        os.read(int(fd), 1)  # blocks; returns b"" when the server's end closes
+        try:
+            os.read(fd, 1)  # blocks; returns b"" when the server's end closes
+        except OSError as exc:  # Windows reports the closed pipe as an error instead
+            log.info("lifeline closed", extra={"error": str(exc)})
         log.error("server process went away; stopping worker", extra={"pid": os.getpid()})
         os._exit(1)
 

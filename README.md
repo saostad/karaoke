@@ -56,28 +56,55 @@ re-time**. The app re-times your corrected text against the singer automatically
 already have the lyrics, put a `.txt` (one line per lyric line) or `.lrc` file next to the
 song with the same name, and the transcription step is skipped.
 
-## Install on your MacBook (M1, 16 GB)
+## Install (Windows, macOS, Linux)
 
-1. Install [Homebrew](https://brew.sh) if you don't have it, then open **Terminal** and run:
+The app is a small download (about 0.2 MB). Everything else downloads on your computer when
+it is first needed, picked for that computer, and lives in your `Karaoke` folder
+(`%USERPROFILE%\Karaoke` on Windows, `~/Karaoke` elsewhere). No admin rights are needed.
 
-   ```sh
-   brew install ffmpeg uv git
-   git clone <this repo> karaoke
-   cd karaoke
-   uv sync
-   ```
+1. Unzip `Karaoke-<version>.zip` (made with `uv run python scripts/make_bundle.py`, or ask
+   whoever shared the app) anywhere, for example your Desktop.
+2. Double-click the starter:
+   - **Windows:** `Karaoke.cmd`. If Windows warns about a file from the internet, choose
+     *More info → Run anyway*. When Windows asks whether Python may use the network, allow
+     **Private networks** so your phone and the TV app can connect.
+   - **macOS:** `Karaoke.command`. The first time, macOS may refuse to open a downloaded
+     script: right-click it, choose **Open**, then **Open** again.
+   - **Linux:** run `./karaoke.sh` in a terminal.
+3. The app opens in your browser at <http://localhost:8765>. Keep the starter's window open
+   while you use the app; close it (or press Ctrl+C) to stop.
 
-2. Start the app:
+What downloads, and when (measured 2026-12-08 on an M1 Pro, empty caches):
 
-   ```sh
-   uv run karaoke serve
-   ```
+| When | What | Size |
+| --- | --- | --- |
+| First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none) | about 130 MB; the app opens about 15 s after the double-click |
+| First song | The AI components, built for this computer: Apple GPU (MLX) on a Mac with Apple Silicon, NVIDIA GPU (CUDA 13.2 PyTorch) on a Windows PC that has one with a current driver, otherwise CPU | 389 MB on a Mac (30 s); over 2 GB for the NVIDIA build. Progress shows on the Songs page and the TV |
+| First use of each model | The AI models (vocal separation, transcription, word timing) | about 5 GB in total |
 
-3. Open <http://localhost:8765> in Chrome or Safari.
+On a computer without a GPU, vocals are split with htdemucs (about 3 to 4 minutes for a
+5-minute song on a recent 8-thread CPU) instead of BS-RoFormer (about 9 minutes; still
+used on an NVIDIA GPU, where it takes well under a minute). Settings → AI components can
+force the CPU or NVIDIA build or turn off the automatic download (then press Download there).
 
-The first song takes longer because the AI models download once (about 5 GB in total). On an
-M1, expect a few minutes per song. Processing runs in the background, one song at a time,
-and keeps going if you close the browser tab.
+Songs are processed in the background, one at a time, and keep going if you close the
+browser tab. To remove the app, delete its folder and your `Karaoke` folder (that also
+deletes your songs).
+
+### For developers
+
+```sh
+uv sync --extra ai        # the app plus the AI libraries in one environment
+uv run karaoke serve      # http://localhost:8765; the worker uses this environment
+uv run pytest             # tests
+uv run python scripts/make_bundle.py   # dist/Karaoke-<version>.zip
+```
+
+The app's dependencies are only the server side (`pyproject.toml` dependencies); the AI
+libraries are the `ai` extra (`cuda` adds the NVIDIA build on Windows). When the app's own
+environment has no AI libraries, it installs them with `uv sync --frozen --extra ai` into
+`Karaoke/runtime/ai-<apple|cuda|cpu>` and runs the worker from there (`karaoke/runtime.py`).
+ffmpeg comes from the system if installed, otherwise from the imageio-ffmpeg package.
 
 ### Adding songs
 
@@ -212,14 +239,12 @@ the model ID; the player and editor show it.
 
 ## Development
 
-```sh
-uv sync
-uv run pytest
-uv run ruff check .
-```
+See [For developers](#for-developers) for setup. Checks: `uv run pytest` and
+`uv run ruff check .`.
 
 Data lives in `~/Karaoke` (`karaoke.db`, `songs/<id>/` stems, `uploads/` with downloaded links
 in `uploads/links/`, `models/`).
 
 yt-dlp has to keep up with YouTube changes. If links stop working, update it with
-`uv lock --upgrade-package yt-dlp && uv sync`.
+`uv lock --upgrade-package yt-dlp && uv sync --extra ai` (the starter and the AI components
+pick up the new lock file on their next start).

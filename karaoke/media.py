@@ -1,31 +1,73 @@
-"""ffmpeg helpers: probing, decoding to NumPy, encoding stems."""
+"""ffmpeg helpers: probing, decoding to NumPy, encoding stems.
+
+Only the ffmpeg program is needed (no ffprobe): the one installed on this computer, or the
+copy that ships with the app (imageio-ffmpeg wheel) when there is none.
+"""
 
 from __future__ import annotations
 
-import json
+import logging
+import os
 import re
 import shutil
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
+log = logging.getLogger(__name__)
+
 AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma"}
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
+# ffmpeg's messages are UTF-8 on every system; Windows would otherwise decode them as cp1252.
+TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
+
+_ffmpeg: str | None = None
+_ffmpeg_lock = threading.Lock()
 
 
 class MediaError(RuntimeError):
     pass
 
 
-def require_ffmpeg() -> None:
-    missing = [b for b in ("ffmpeg", "ffprobe") if shutil.which(b) is None]
-    if missing:
-        raise MediaError(
-            f"{' and '.join(missing)} not found. On a Mac install it with: brew install ffmpeg"
-        )
+def ffmpeg_exe() -> str:
+    """Path of the ffmpeg program to run (found once per process)."""
+    global _ffmpeg
+    with _ffmpeg_lock:
+        if _ffmpeg is None:
+            _ffmpeg = shutil.which("ffmpeg") or _bundled_ffmpeg()
+            log.info("using ffmpeg", extra={"path": _ffmpeg})
+        return _ffmpeg
+
+
+def _bundled_ffmpeg() -> str:
+    """The app's own ffmpeg, copied to a file named ffmpeg[.exe] (yt-dlp needs that name)."""
+    try:
+        import imageio_ffmpeg
+
+        src = Path(imageio_ffmpeg.get_ffmpeg_exe())
+    except Exception as exc:  # missing package or no binary for this platform
+        raise MediaError("ffmpeg was not found on this computer and the app's own copy is "
+                         "missing. Install ffmpeg (Windows: winget install Gyan.FFmpeg, "
+                         "Mac: brew install ffmpeg) and restart the app.") from exc
+    from .config import data_dir
+
+    dest = data_dir() / "runtime" / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    if not dest.exists() or dest.stat().st_size != src.stat().st_size:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+        shutil.copyfile(src, tmp)
+        tmp.chmod(0o755)
+        tmp.replace(dest)
+    return str(dest)
+
+
+def ffmpeg_dir() -> str:
+    """Folder of the ffmpeg program, for yt-dlp's ffmpeg_location."""
+    return str(Path(ffmpeg_exe()).parent)
 
 
 @dataclass
@@ -36,38 +78,75 @@ class Probe:
     artist: str | None
 
 
-def probe(path: Path) -> Probe:
-    require_ffmpeg()
+_DURATION = re.compile(r"^\s*Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", re.M)
+_STREAM = re.compile(r"^\s*Stream #\d+:\d+\S*: (Audio|Video|Subtitle|Data|Attachment):(.*)$",
+                     re.M)
+
+
+def _ffmetadata(text: str) -> dict[str, str]:
+    """Global tags from ffmpeg's ffmetadata output (keys lower-cased, escapes undone)."""
+    tags: dict[str, str] = {}
+    logical, buf = [], ""
+    for line in text.splitlines():
+        if (len(line) - len(line.rstrip("\\"))) % 2:  # odd trailing \ = escaped newline
+            buf += line[:-1] + "\n"
+            continue
+        logical.append(buf + line)
+        buf = ""
+    for line in logical:
+        if not line or line.startswith((";", "#", "[")):
+            if line.startswith("["):  # a [STREAM] / [CHAPTER] section: global tags are done
+                break
+            continue
+        key, value, escaped = [], [], False
+        target = key
+        for ch in line:
+            if escaped:
+                target.append(ch)
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "=" and target is key:
+                target = value
+            else:
+                target.append(ch)
+        if target is value:
+            tags["".join(key).strip().lower()] = "".join(value)
+    return tags
+
+
+def _inspect(path: Path) -> tuple[int, str, str]:
+    """Run ffmpeg on a file without writing anything: (exit code, stream info, tags)."""
     proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
-         str(path)],
-        capture_output=True, text=True,
-    )
-    if proc.returncode != 0:
+        [ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(path), "-f", "ffmetadata", "-"],
+        capture_output=True, **TEXT)
+    info = proc.stderr.split("Stream mapping:")[0].split("Output #0")[0]  # the input part only
+    return proc.returncode, info, proc.stdout
+
+
+def probe(path: Path) -> Probe:
+    code, info, meta = _inspect(path)
+    if code != 0 or "Input #0" not in info:
         raise MediaError(f"Not a readable audio/video file: {path.name}")
-    info = json.loads(proc.stdout or "{}")
-    streams = info.get("streams", [])
-    if not any(s.get("codec_type") == "audio" for s in streams):
+    streams = _STREAM.findall(info)
+    if not any(kind == "Audio" for kind, _ in streams):
         raise MediaError(f"No audio track in {path.name}")
-    has_video = any(
-        s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
-        for s in streams
-    )
-    fmt = info.get("format", {})
-    tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+    has_video = any(kind == "Video" and "(attached pic)" not in rest for kind, rest in streams)
+    m = _DURATION.search(info)
+    duration = int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else 0.0
+    tags = _ffmetadata(meta)
     return Probe(
-        duration=float(fmt.get("duration") or 0.0),
+        duration=duration,
         has_video=has_video,
-        title=tags.get("title"),
-        artist=tags.get("artist") or tags.get("album_artist"),
+        title=tags.get("title") or None,
+        artist=tags.get("artist") or tags.get("album_artist") or None,
     )
 
 
 def decode(path: Path, sample_rate: int, channels: int) -> np.ndarray:
     """Decode any media file to float32 samples shaped (frames, channels)."""
-    require_ffmpeg()
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-vn", "-f", "f32le",
+        [ffmpeg_exe(), "-v", "error", "-nostdin", "-i", str(path), "-vn", "-f", "f32le",
          "-acodec", "pcm_f32le", "-ac", str(channels), "-ar", str(sample_rate), "-"],
         capture_output=True,
     )
@@ -82,11 +161,10 @@ def decode(path: Path, sample_rate: int, channels: int) -> np.ndarray:
 
 def encode(audio: np.ndarray, sample_rate: int, out: Path, bitrate_kbps: int) -> None:
     """Encode float32 (frames, channels) audio to a file chosen by its extension."""
-    require_ffmpeg()
     audio = np.ascontiguousarray(audio, dtype=np.float32)
     channels = 1 if audio.ndim == 1 else audio.shape[1]
     tmp = out.with_name(out.stem + ".part" + out.suffix)
-    args = ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", str(sample_rate),
+    args = [ffmpeg_exe(), "-v", "error", "-nostdin", "-y", "-f", "f32le", "-ar", str(sample_rate),
             "-ac", str(channels), "-i", "-"]
     if out.suffix == ".mp3":
         args += ["-c:a", "libmp3lame", "-b:a", f"{bitrate_kbps}k"]
@@ -100,20 +178,17 @@ def encode(audio: np.ndarray, sample_rate: int, out: Path, bitrate_kbps: int) ->
 
 def has_picture(path: Path) -> bool:
     """True if the file has a video stream or embedded cover art (attached picture)."""
-    require_ffmpeg()
-    proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=index",
-         "-of", "csv=p=0", str(path)], capture_output=True, text=True)
-    return proc.returncode == 0 and bool(proc.stdout.strip())
+    code, info, _ = _inspect(path)
+    return code == 0 and any(kind == "Video" for kind, _ in _STREAM.findall(info))
 
 
 def _black_bars(src: Path, at_seconds: float) -> str | None:
     """ffmpeg crop filter that removes letterbox bars around at_seconds, or None."""
     proc = subprocess.run(
-        ["ffmpeg", "-v", "info", "-nostdin", "-ss", f"{max(0.0, at_seconds):.2f}",
+        [ffmpeg_exe(), "-v", "info", "-nostdin", "-ss", f"{max(0.0, at_seconds):.2f}",
          "-i", str(src), "-map", "0:v:0", "-t", "3",
          "-vf", "cropdetect=limit=24:round=2:reset=0", "-f", "null", "-"],
-        capture_output=True, text=True)
+        capture_output=True, **TEXT)
     found = re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", proc.stderr)
     if proc.returncode != 0 or not found:
         return None
@@ -124,15 +199,14 @@ def _black_bars(src: Path, at_seconds: float) -> str | None:
 def thumbnail(src: Path, out: Path, at_seconds: float, width: int) -> None:
     """Write a JPEG still: a representative video frame near at_seconds (black bars cut
     off), or the cover art."""
-    require_ffmpeg()
     tmp = out.with_suffix(".tmp.jpg")
     crop = _black_bars(src, at_seconds)
     vf = ",".join(f for f in (crop, "thumbnail=60", f"scale={width}:-2") if f)
     proc = subprocess.run(
-        ["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, at_seconds):.2f}",
+        [ffmpeg_exe(), "-v", "error", "-nostdin", "-y", "-ss", f"{max(0.0, at_seconds):.2f}",
          "-i", str(src), "-map", "0:v:0", "-vf", vf,
          "-frames:v", "1", "-q:v", "3", str(tmp)],
-        capture_output=True, text=True)
+        capture_output=True, **TEXT)
     if proc.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         raise MediaError(f"ffmpeg could not make a picture from {src.name}: "

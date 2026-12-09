@@ -25,11 +25,30 @@ class FakeWorker:
         return self.exit_code
 
 
+class FakeRuntime:
+    """Stands in for runtime.Runtime: the AI components are 'installed' at /ai/python."""
+
+    def __init__(self, error=None):
+        self.error, self.calls = error, 0
+
+    def builtin(self):
+        return False
+
+    def ensure(self):
+        from karaoke.runtime import RuntimeSetupError
+
+        self.calls += 1
+        if self.error:
+            raise RuntimeSetupError(self.error)
+        return "/ai/python"
+
+
 def _pipe(service, log, **kw):
     from karaoke.pipeline import Pipeline
 
     pipe = Pipeline(service)
-    pipe.spawn_worker = lambda: log.append(("spawn",)) or FakeWorker(log, **kw)
+    pipe.runtime = FakeRuntime()
+    pipe.spawn_worker = lambda python: log.append(("spawn", python)) or FakeWorker(log, **kw)
     return pipe
 
 
@@ -50,7 +69,8 @@ def test_queued_songs_share_one_worker_that_exits_when_queue_is_empty(service, t
     pipe.enqueue(a, "extract")
     pipe.enqueue(b, "separate")
     pipe._run_batch_in_worker(pipe._take(block=False))
-    assert log == [("spawn",), ("run", a, "extract"), ("run", b, "separate"), ("close", 0)]
+    assert log == [("spawn", "/ai/python"), ("run", a, "extract"), ("run", b, "separate"),
+                   ("close", 0)]
     assert pipe._take(block=False) is None
 
 
@@ -63,8 +83,8 @@ def test_worker_crash_fails_that_song_and_a_new_worker_runs_the_next(service, to
     pipe.enqueue(b, "extract")
     service.db.set_step(a, "separate", "running")  # the worker died during this step
     pipe._run_batch_in_worker(pipe._take(block=False))
-    assert log == [("spawn",), ("run", a, "extract"), ("close", -9),
-                   ("spawn",), ("run", b, "extract"), ("close", 0)]
+    assert log == [("spawn", "/ai/python"), ("run", a, "extract"), ("close", -9),
+                   ("spawn", "/ai/python"), ("run", b, "extract"), ("close", 0)]
     song = service.get_song(a)
     assert song["status"] == "error"
     assert "exit code -9" in song["error"] and "out of memory" in song["error"]
@@ -78,8 +98,9 @@ def test_worker_that_cannot_start_fails_the_song_visibly(service, tone_mp3, tmp_
     from karaoke.pipeline import Pipeline
 
     pipe = Pipeline(service)
+    pipe.runtime = FakeRuntime()
 
-    def no_worker():
+    def no_worker(python):
         raise OSError("fork failed")
 
     pipe.spawn_worker = no_worker
@@ -87,6 +108,35 @@ def test_worker_that_cannot_start_fails_the_song_visibly(service, tone_mp3, tmp_
     pipe._run_batch_in_worker(pipe._take(block=False))
     song = service.get_song(a)
     assert song["status"] == "error" and "Could not start" in song["error"]
+
+
+def test_ai_components_that_cannot_install_fail_the_songs_visibly(service, tone_mp3,
+                                                                  tmp_path):
+    a, b = _songs(service, tone_mp3, tmp_path, 2)
+    log = []
+    pipe = _pipe(service, log)
+    pipe.runtime = FakeRuntime(error="Couldn't download the AI components. Check the internet")
+    pipe.enqueue(a, "extract")
+    pipe.enqueue(b, "extract")
+    pipe._run_batch_in_worker(pipe._take(block=False))
+    assert log == []  # no worker without the AI components
+    assert pipe.runtime.calls == 2  # each song tried again (the network may be back)
+    for sid in (a, b):
+        song = service.get_song(sid)
+        assert song["status"] == "error" and "Check the internet" in song["error"]
+
+
+def test_in_process_mode_without_ai_libraries_fails_the_song_visibly(service, tone_mp3):
+    from karaoke.pipeline import Pipeline
+
+    song = service.add_file(tone_mp3, enqueue=False)
+    service.settings.update({"worker_process": False})
+    pipe = Pipeline(service)
+    pipe.runtime = FakeRuntime()  # AI libraries live in their own environment
+    pipe.enqueue(song["id"], "extract")
+    pipe._run_job(pipe._take(block=False))
+    stored = service.get_song(song["id"])
+    assert stored["status"] == "error" and "separate process" in stored["error"]
 
 
 def test_worker_serve_processes_each_job_and_reports_status(service, tone_mp3, monkeypatch):

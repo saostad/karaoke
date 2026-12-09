@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from karaoke import media
 from karaoke.config import Settings, SettingsValidationError
 from karaoke.service import ServiceError
 
@@ -140,7 +141,7 @@ def test_artwork_comes_from_the_video_and_is_cached(service, tmp_path):
     from karaoke.service import ServiceError
 
     video = tmp_path / "Singer - Clip.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+    subprocess.run([media.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc=size=320x180:rate=10", "-f", "lavfi",
                     "-i", "sine=frequency=440", "-t", "2", "-shortest",
                     "-pix_fmt", "yuv420p", str(video)], check=True)
@@ -161,7 +162,7 @@ def test_artwork_is_revalidated_so_a_remade_picture_shows(service, tmp_path):
     from karaoke.server import create_app
 
     video = tmp_path / "Singer - Clip.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+    subprocess.run([media.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc=size=320x180:rate=10", "-f", "lavfi",
                     "-i", "sine=frequency=440", "-t", "1", "-shortest",
                     "-pix_fmt", "yuv420p", str(video)], check=True)
@@ -183,20 +184,18 @@ def test_artwork_is_revalidated_so_a_remade_picture_shows(service, tmp_path):
 def test_artwork_cuts_off_letterbox_bars(tmp_path):
     import subprocess
 
-    from karaoke import media
-
     # A 16:9 picture boxed into a 4:3 frame: black bars above and below.
     video = tmp_path / "boxed.mp4"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+    subprocess.run([media.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi",
                     "-i", "testsrc=size=320x180:rate=10", "-t", "2",
                     "-vf", "pad=320:240:0:30:black", "-pix_fmt", "yuv420p", str(video)],
                    check=True)
     out = tmp_path / "thumb.jpg"
     media.thumbnail(video, out, 0.5, 320)
-    size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
-                           "-of", "csv=p=0", str(out)], capture_output=True, text=True,
-                          check=True).stdout.strip()
-    assert size == "320,180"
+    import re
+
+    _, info, _ = media._inspect(out)
+    assert re.search(r"Video: mjpeg.*?, (\d+x\d+)", info)[1] == "320x180"
 
 
 def test_audio_without_cover_art_has_no_artwork(service, tone_mp3):
@@ -208,3 +207,46 @@ def test_audio_without_cover_art_has_no_artwork(service, tone_mp3):
     with pytest.raises(ServiceError) as exc:
         service.thumbnail(song["id"])
     assert exc.value.status == 404 and "no artwork" in str(exc.value)
+
+
+def test_deleting_a_song_whose_files_are_in_use_changes_nothing(service, tone_mp3, monkeypatch):
+    song = service.add_file(tone_mp3, enqueue=False)
+    folder = service.song_dir(song["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "vocals.mp3").write_bytes(b"x")
+    real_rename = Path.rename
+
+    def in_use(self, target):  # what Windows does while the TV streams vocals.mp3
+        if self == folder:
+            raise PermissionError(32, "The process cannot access the file")
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", in_use)
+    with pytest.raises(ServiceError) as exc:
+        service.delete_song(song["id"])
+    assert exc.value.status == 409 and "in use" in str(exc.value)
+    assert service.get_song(song["id"])["id"] == song["id"]  # still in the library
+    assert (folder / "vocals.mp3").exists()
+
+
+def test_deleting_reports_files_left_behind(service, tone_mp3, monkeypatch):
+    import shutil
+
+    song = service.add_file(tone_mp3, enqueue=False)
+    folder = service.song_dir(song["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "thumb.jpg").write_bytes(b"x")
+    monkeypatch.setattr(shutil, "rmtree", lambda path, onexc: onexc(None, str(path), None))
+    warning = service.delete_song(song["id"])
+    assert "could not be deleted" in warning
+    with pytest.raises(ServiceError):
+        service.get_song(song["id"])  # the song itself is gone
+
+
+def test_deleting_cleans_up(service, tone_mp3):
+    song = service.add_file(tone_mp3, enqueue=False)
+    folder = service.song_dir(song["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "thumb.jpg").write_bytes(b"x")
+    assert service.delete_song(song["id"]) is None
+    assert not folder.exists() and not folder.with_name(f".deleting-{song['id']}").exists()
