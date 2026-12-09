@@ -1699,7 +1699,7 @@ function wordCheckCard(song) {
     const song_ = [ref.artist, ref.title].filter(Boolean).join(" – ");
     const from = ref.provider === "agent" && ref.model ? `an agent (${ref.model})` : d.from;
     return `<div class="card wordcheck">
-      <div>✓ Words checked with lyrics from <b>${esc(from)}</b>${ref.provider === "lrclib" && song_ ? ` (<span dir="auto">${esc(song_)}</span>)` : ""}
+      <div>✓ Words checked with lyrics from ${ref.provider === "web" && /^https:/.test(ref.url) ? `<a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc(from)}</a>` : `<b>${esc(from)}</b>`}${ref.provider === "lrclib" && song_ ? ` (<span dir="auto">${esc(song_)}</span>)` : ""}
         · ${Math.round(d.match * 100)}% match · ${d.changes.length} ${d.changes.length === 1 ? "place" : "places"} fixed</div>
       ${d.changes.length ? `<details><summary>Show what changed</summary><table class="changes">
         <tr><th>At</th><th class="fa">The AI heard</th><th class="fa">The lyrics say</th></tr>
@@ -1784,6 +1784,10 @@ async function viewSettings() {
     const v = values[f.key];
     if (f.kind === "bool") return `<input type="checkbox" id="f_${f.key}" ${v ? "checked" : ""}>`;
     if (f.kind === "choice") return `<select id="f_${f.key}">${f.choices.map((c) => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`;
+    if (f.kind === "choices") {
+      const on = v.split(", ");
+      return `<div class="choices" id="f_${f.key}" role="group" aria-label="${esc(f.label)}">${f.choices.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${on.includes(c) ? "checked" : ""}> ${esc(c)}</label>`).join("")}</div>`;
+    }
     if (f.kind === "text") return `<textarea id="f_${f.key}" rows="2" dir="auto">${esc(v)}</textarea>`;
     const num = f.kind === "int" || f.kind === "float";
     return `<input id="f_${f.key}" ${num ? `type="number" step="${f.kind === "int" ? 1 : "any"}"` : 'type="text" dir="auto"'}
@@ -1819,7 +1823,7 @@ async function viewSettings() {
     const out = {};
     for (const f of schema) {
       const el = document.getElementById(`f_${f.key}`);
-      out[f.key] = f.kind === "bool" ? el.checked : f.kind === "int" || f.kind === "float" ? Number(el.value) : el.value;
+      out[f.key] = f.kind === "bool" ? el.checked : f.kind === "choices" ? [...el.querySelectorAll("input:checked")].map((c) => c.value).join(", ") : f.kind === "int" || f.kind === "float" ? Number(el.value) : el.value;
     }
     try {
       await api("/api/settings", { method: "PUT", json: out });

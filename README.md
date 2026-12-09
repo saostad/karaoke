@@ -9,7 +9,9 @@ misheard words with the song's real lyrics, times every word, and shows them on 
 Everything runs on your own computer, and your songs never leave it. The network is used to
 download the songs you link and the AI models (once), and to look up each song's lyrics: its
 title and artist are sent as search words to [LRCLIB](https://lrclib.net) and, if needed,
-YouTube (Settings → Word check turns this off).
+YouTube and a few lyrics websites. If the title finds nothing, up to three short pieces of the
+words the AI heard are sent to two of those websites. Settings → Word check turns any of this
+off.
 
 ## How it works
 
@@ -19,7 +21,7 @@ YouTube (Settings → Word check turns this off).
 | 1. Read | Opens the audio or video file | ffmpeg |
 | 2. Split vocals | Separates the singer from the music | [mlx-audio-separator](https://github.com/ssmall256/mlx-audio-separator) 0.1.20 (BS-RoFormer on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
 | 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
-| 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database |
+| 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database; lyrics websites |
 | 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
 ### Transcription accuracy (measured 2026-12-08)
@@ -75,6 +77,28 @@ A search result is never trusted by its title: lyrics are used only if they matc
 
 LRCLIB lists Persian songs in Latin letters with varying spellings, so when a song's own title
 finds nothing, the titles of other uploads on YouTube are tried.
+
+When LRCLIB doesn't have the song, lyrics websites are searched (`karaoke/websites.py`), with the
+Persian title and singer that most YouTube uploads agree on, then the Latin ones, then a few
+pieces of what was heard. The first pages found are opened and compared with what was heard, and
+only the part that was sung is kept:
+
+| Website | How a song is found |
+| --- | --- |
+| [iranian.fi](https://iranian.fi), [genius.com](https://genius.com) | Its search: title, singer and words in the lyrics |
+| [appahangx.com](https://www.appahangx.com) | Its search: title and singer |
+| [lyricstranslate.com](https://lyricstranslate.com), [navahang.com](https://www.navahang.com) | The song's likely address, from the singer and title in Latin letters |
+
+The app says who it is, follows each site's `robots.txt`, waits a second between requests, and
+stops asking a site that refuses. Search engines are not used: Google-like ones either don't
+allow programs or ask them to prove they are a person. Measured 2026-12-09 without LRCLIB's help:
+
+| | |
+| --- | --- |
+| Songs found (the 9 test songs, all of which LRCLIB has) | 6, matching 0.86–0.96; no wrong song used |
+| Songs found that LRCLIB doesn't have (2 tried) | 2, matching 0.88 and 0.91 |
+| Letters wrong, as heard → fixed, compared with LRCLIB's lyrics (those 6 songs) | 10.2% → 4.6% (3.0% when fixed with LRCLIB's own) |
+| Time to find a song / to give up | 5–20 s / about 50 s |
 
 The song's **✎ Lyrics** page shows where the lyrics came from and every place that was fixed. If
 none were found, paste them there and press **Fix words from this text**. To undo, press **Use**

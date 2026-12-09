@@ -27,9 +27,11 @@ from .db import STEP_NAMES, VersionConflict
 from .device import torch_device
 from .lyrics import Lyrics, from_lrc, from_plain_text, split_for_display
 from .service import SUPPLIED, Service
+from .websites import Web, site_of
 
 log = logging.getLogger(__name__)
 STEPS = STEP_NAMES
+# Lyrics from a website ("web") are named after the site.
 REFERENCE_LABEL = {"lrclib": "LRCLIB", "video": "the video's description",
                    "human": "you", "agent": "an agent"}
 ESTIMATED = "estimated timing"  # lyrics note: word times spread evenly, alignment pending
@@ -504,7 +506,12 @@ class Pipeline:
             youtube_length=s["words_check_youtube_length"], timeout=s["words_check_timeout"],
             match=correct.MatchOptions(min_line_score=s["words_check_min_line"],
                                        max_added_words=s["words_check_added_words"],
-                                       max_extra_letters=s["words_check_extra_letters"]))
+                                       max_extra_letters=s["words_check_extra_letters"]),
+            sites=tuple(filter(None, s["words_check_sites"].split(", "))),
+            max_pages=s["words_check_pages"],
+            pages_per_search=s["words_check_pages_per_search"],
+            heard_lines=s["words_check_heard_lines"], heard_words=s["words_check_heard_words"],
+            pause=s["words_check_pause"])
         refs = {r["provider"]: r for r in self.db.references(song_id)}
         supplied = next((refs[p] for p in SUPPLIED if p in refs), None)
         if supplied is not None:
@@ -513,14 +520,15 @@ class Pipeline:
             found, search = lookup.find(
                 heard, lookup.Song(song["title"], song["artist"], song["duration"],
                                    refs.get("video", {}).get("text", "")), opts,
-                lambda words, n: self.svc.downloader.search(words, n, s), self.lyrics_site(opts))
-        detail = {"searches": search.queries, "compared": search.compared,
+                lambda words, n: self.svc.downloader.search(words, n, s), self.lyrics_site(opts),
+                self.websites(opts))
+        detail = {"searches": search.queries, "sites": search.sites, "compared": search.compared,
                   "problems": search.problems, "checked_version": base["version"]}
         if found is None:
             return detail | self._words_not_checked(ctx, search, supplied is not None)
         ref, score = found.reference, found.match.score
         fixed = correct.fix(heard, found.match, opts.match)
-        where = REFERENCE_LABEL[ref.provider]
+        where = site_of(ref.url) if ref.provider == "web" else REFERENCE_LABEL[ref.provider]
         note = f"{len(fixed.changes)} places fixed with lyrics from {where}"
         if (base["note"] or "").startswith(ESTIMATED):
             note = f"{ESTIMATED}; {note}"
@@ -549,6 +557,9 @@ class Pipeline:
 
     def lyrics_site(self, opts: lookup.LookupOptions) -> lookup.Lrclib:  # replaced in tests
         return lookup.Lrclib(opts.timeout)
+
+    def websites(self, opts: lookup.LookupOptions) -> Web:  # replaced in tests
+        return Web(opts.timeout, opts.pause)
 
     @staticmethod
     def _compare_supplied(heard: Lyrics, row: dict, opts: lookup.LookupOptions

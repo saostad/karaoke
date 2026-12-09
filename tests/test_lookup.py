@@ -11,6 +11,7 @@ from email.message import Message
 import pytest
 from fastapi.testclient import TestClient
 from test_correct import HAFEZ, SAADI, heard
+from test_websites import FakeWeb
 
 from karaoke import lookup
 from karaoke.correct import MatchOptions
@@ -19,7 +20,9 @@ from karaoke.lyrics import Lyrics
 from karaoke.service import ServiceError
 
 OPTS = lookup.LookupOptions(min_match=0.4, good_match=0.75, max_searches=12, youtube_results=8,
-                            youtube_length=0.15, timeout=15.0, match=MatchOptions())
+                            youtube_length=0.15, timeout=15.0, match=MatchOptions(),
+                            sites=(), max_pages=20, pages_per_search=3, heard_lines=3,
+                            heard_words=4, pause=1.0)
 MISHEARD = heard("بنی آدم اعزای یکدیگرند که در آفرینش ز یک گوهرن", "چو عضوی به درد آورد روزگار")
 
 
@@ -145,12 +148,13 @@ class FakeYoutube:
         return []
 
 
-def check(service, song, site, from_step="transcribe", youtube=None):
+def check(service, song, site, from_step="transcribe", youtube=None, web=None):
     from karaoke.pipeline import Pipeline
 
     service.downloader = youtube or FakeYoutube()
     pipe = Pipeline(service)
     pipe.lyrics_site = lambda opts: site.client()
+    pipe.websites = lambda opts: (web or FakeWeb()).client()
     ctx = {"song": service.db.song(song["id"]), "dir": service.song_dir(song["id"]),
            "from_step": from_step}
     return pipe._step_correct(ctx), ctx, pipe
@@ -187,6 +191,24 @@ def test_without_lyrics_the_words_stay_and_the_user_is_told(service, song, caplo
     assert notice.startswith("Words not checked") and why in notice
     assert any(getattr(r, "fallback", False) for r in caplog.records)
     assert service.get_song(song["id"])["reference"] is None
+
+
+def test_lyrics_from_a_website_fix_the_words_and_name_the_page(service, song):
+    web = FakeWeb({"https://iranian.fi/song/saadi-bani-adam": SAADI})
+    detail, _, _ = check(service, song, FakeLrclib(broken=TimeoutError("slow")), web=web)
+    assert words(service, song)[0] == "بنی آدم اعضای یکدیگرند که در آفرینش ز یک گوهرند"
+    assert detail["from"] == "iranian.fi" and detail["problems"] == ["LRCLIB could not be reached"]
+    got = service.get_song(song["id"])
+    assert got["lyrics"]["model"] == "iranian.fi" and got["notices"] == []
+    assert got["reference"]["provider"] == "web"
+    assert got["reference"]["url"] == "https://iranian.fi/song/saadi-bani-adam"
+
+
+def test_websites_turned_off_in_settings_are_not_asked(service, song):
+    service.settings.update({"words_check_sites": ""})
+    web = FakeWeb({"https://iranian.fi/song/saadi-bani-adam": SAADI})
+    detail, _, _ = check(service, song, FakeLrclib(), web=web)
+    assert detail["_status"] == "skipped" and web.opened == []
 
 
 def test_lyrics_from_a_person_are_checked_only_when_asked(service, song):

@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS lyrics (
 -- The song's real lyrics, which the heard words are checked against (correct.py, lookup.py).
 CREATE TABLE IF NOT EXISTS reference_lyrics (
     song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
-    provider TEXT NOT NULL,                  -- lrclib | video (its description) | human | agent
+    provider TEXT NOT NULL,                  -- lrclib | web | video (description) | human | agent
     text TEXT NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     artist TEXT NOT NULL DEFAULT '',

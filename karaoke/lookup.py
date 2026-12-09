@@ -4,15 +4,18 @@ Sources, in this order until one clearly matches what the speech model heard:
 
 1. The description of the song's own YouTube video; some artists put the lyrics there.
 2. LRCLIB (https://lrclib.net), a free, open lyrics database with an official API.
+3. Lyrics websites (websites.py), searched for the title and singer, and then for a few of the
+   lines that were heard.
 
 LRCLIB lists Persian songs under Latin titles with no fixed spelling ("Do Panjereh", "Dou
 Panjereh"), and finds only exact words. So every piece of the song's title is tried, and then
 the titles YouTube's search finds for it: it understands Persian titles and other spellings,
-and other uploads of the song are titled differently.
+and other uploads of the song are titled differently. The websites need the Persian title; the
+words most uploads of the song agree on are used.
 
 A title is never trusted: each text found is compared with what was heard (correct.match), and
-only a clear match is used. Sent out: the song's title and artist, as search words. The audio
-and the transcription stay on this computer.
+only a clear match is used. Sent out: the song's title and artist as search words, and a few
+short pieces of the transcription if the setting allows it. The audio stays on this computer.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,11 +36,21 @@ from typing import Any
 from .correct import Match, MatchOptions, letters_of, match
 from .download import LinkError, LinkInfo
 from .lyrics import Lyrics, from_plain_text
+from .websites import (
+    SITES,
+    USER_AGENT,
+    NotThere,
+    Site,
+    SiteFailed,
+    Web,
+    cut_out,
+    same_script,
+    slug,
+)
 
 log = logging.getLogger(__name__)
 
 LRCLIB = "https://lrclib.net"
-USER_AGENT = "Karaoke/0.1 (home karaoke app)"  # LRCLIB asks apps to say who they are
 PAUSE_S = 0.3  # between requests, as LRCLIB's documentation asks (200-500 ms)
 MIN_LETTERS = 60  # shorter texts ("Instrumental", a hashtag list) are not a song's lyrics
 
@@ -50,7 +64,7 @@ class Reference:
     """Lyrics to check the heard words against, and where they came from."""
 
     text: str
-    provider: str  # lrclib | video | human | agent
+    provider: str  # lrclib | web | video | human | agent
     title: str = ""
     artist: str = ""
     url: str = ""
@@ -71,6 +85,7 @@ class Search:
     """What was tried, for the song's details and the log."""
 
     queries: list[str] = field(default_factory=list)
+    sites: list[str] = field(default_factory=list)  # lyrics websites that were searched
     compared: int = 0
     best_score: float = 0.0
     problems: list[str] = field(default_factory=list)  # safe to show to the user
@@ -110,6 +125,42 @@ def queries(title: str, artist: str | None) -> tuple[list[str], list[str]]:
     names = [p for p in latin if p.lower() != who.lower()]
     both = [f"{who} {p}" for p in names] if who else []
     return [*both, *names], persian
+
+
+def agreed_words(titles: list[str], persian: bool) -> str:
+    """The words of one alphabet that uploads of a song agree on: its title and singer. Every
+    upload adds its own ("live", "cover by ..."), which the others don't have."""
+    pieces = [title_parts(t)[persian] for t in titles]
+    words = [list(dict.fromkeys(" ".join(p).translate(_LETTER_FORMS).split())) for p in pieces]
+    words = [w for w in words if w]
+    if not words:
+        return ""
+    votes = Counter(w.lower() for ws in words for w in ws)
+    need = min(2, len(words))
+    kept = [[w for w in ws if votes[w.lower()] >= need] for ws in words]
+    return " ".join(max(kept, key=len)) or " ".join(words[0])
+
+
+_LETTER_FORMS = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک"})  # Arabic keyboards
+
+
+def heard_lines(heard: Lyrics, count: int, size: int) -> list[str]:
+    """Pieces of what was heard to search for, from different parts of the song. Long words are
+    rarer, so they say more about which song it is."""
+    words = [w.text for ln in heard.lines for w in ln.words if letters_of(w.text)]
+    if count < 1 or len(words) < size:
+        return []
+    out = []
+    step = len(words) / count
+    for k in range(count):
+        first, last = int(k * step), int((k + 1) * step)
+        starts = range(first, max(first, min(last, len(words)) - size) + 1)
+        fits = [s for s in starts if s + size <= len(words)]
+        if fits:
+            at = max(fits, key=lambda s: len({letters_of(w) for w in words[s:s + size]}) * 10 +
+                     sum(len(letters_of(w)) for w in words[s:s + size]))
+            out.append(" ".join(words[at:at + size]))
+    return list(dict.fromkeys(out))
 
 
 # LRCLIB ---------------------------------------------------------------------------------
@@ -168,6 +219,12 @@ class LookupOptions:
     youtube_length: float  # only videos this much longer or shorter than the song (0.15 = 15%)
     timeout: float
     match: MatchOptions
+    sites: tuple[str, ...]  # names in websites.SITES
+    max_pages: int  # on the websites, per song
+    pages_per_search: int
+    heard_lines: int  # pieces of the transcription to search for
+    heard_words: int  # words in each
+    pause: float  # seconds between requests to the same website
 
 
 @dataclass
@@ -180,83 +237,190 @@ class Song:
 
 def find(heard: Lyrics, song: Song, opts: LookupOptions,
          search_youtube: Callable[[str, int], list[LinkInfo]],
-         lrclib: Lrclib | None = None) -> tuple[Found | None, Search]:
+         lrclib: Lrclib | None = None, web: Web | None = None) -> tuple[Found | None, Search]:
     """The best matching lyrics (None: nothing matched) and what was tried."""
-    lrclib = lrclib or Lrclib(opts.timeout)
-    done = Search()
-    best: Found | None = None
-    seen: set[str] = set()
+    hunt = _Hunt(heard, song, opts, search_youtube)
+    if song.description:
+        hunt.compare(Reference(song.description, "video", song.title, song.artist or ""))
+    if not hunt.good():
+        hunt.ask_lrclib(lrclib or Lrclib(opts.timeout))
+    if not hunt.good() and opts.sites and opts.max_pages:
+        hunt.ask_websites(web or Web(opts.timeout, opts.pause))
+    return hunt.best, hunt.done
 
-    def compare(ref: Reference) -> None:
-        nonlocal best
+
+class _Hunt:
+    """One song's search: what was tried and the best lyrics so far."""
+
+    def __init__(self, heard: Lyrics, song: Song, opts: LookupOptions, search_youtube):
+        self.heard, self.song, self.opts = heard, song, opts
+        self.done = Search()
+        self.best: Found | None = None
+        self._search_youtube = search_youtube
+        self._videos: list[LinkInfo] | None = None
+        self._seen: set[str] = set()
+
+    def good(self) -> bool:
+        return self.best is not None and self.best.match.score >= self.opts.good_match
+
+    def compare(self, ref: Reference, cut: bool = False) -> None:
+        """Keep `ref` if it matches best so far. `cut`: it is a whole page, not only lyrics."""
         lyrics = ref.lyrics()
         letters = "".join(letters_of(w.text) for ln in lyrics.lines for w in ln.words)
-        if len(letters) < MIN_LETTERS or letters in seen:
+        if len(letters) < MIN_LETTERS or letters in self._seen:
             return
-        seen.add(letters)
-        m = match(heard, lyrics, opts.match)
-        done.compared += 1
-        done.best_score = max(done.best_score, m.score)
-        if m.score >= opts.min_match and (best is None or m.score > best.match.score):
-            best = Found(ref, m)
+        self._seen.add(letters)
+        m = match(self.heard, lyrics, self.opts.match)
+        self.done.compared += 1
+        if cut and m.score >= self.opts.min_match:
+            ref.text = cut_out(ref.text, m)
+            m = match(self.heard, ref.lyrics(), self.opts.match)
+        self.done.best_score = max(self.done.best_score, m.score)
+        if m.score >= self.opts.min_match and (
+                self.best is None or m.score > self.best.match.score):
+            self.best = Found(ref, m)
 
-    def good() -> bool:
-        return best is not None and best.match.score >= opts.good_match
+    # LRCLIB
 
-    if song.description:
-        compare(Reference(song.description, "video", song.title, song.artist or ""))
-    if good():
-        return best, done
-    for query in _all_queries(song, opts, search_youtube, done):
-        if len(done.queries) >= opts.max_searches:
-            break
-        done.queries.append(query)
-        try:
-            records = lrclib.search(query)
-        except LookupFailed as exc:
-            log.error("lyrics search failed", exc_info=True, extra={"query": query})
-            done.problems.append(str(exc))
-            break  # the next search would most likely fail the same way
-        for rec in records:
-            compare(Reference(rec.get("plainLyrics") or "", "lrclib", rec.get("trackName") or "",
-                              rec.get("artistName") or "", f"{LRCLIB}/api/get/{rec.get('id')}"))
-        if good():
-            break
-    return best, done
+    def ask_lrclib(self, lrclib: Lrclib) -> None:
+        for query in self._lrclib_queries():
+            if len(self.done.queries) >= self.opts.max_searches:
+                break
+            self.done.queries.append(query)
+            try:
+                records = lrclib.search(query)
+            except LookupFailed as exc:
+                log.error("lyrics search failed", exc_info=True, extra={"query": query})
+                self.done.problems.append(str(exc))
+                break  # the next search would most likely fail the same way
+            for rec in records:
+                self.compare(Reference(
+                    rec.get("plainLyrics") or "", "lrclib", rec.get("trackName") or "",
+                    rec.get("artistName") or "", f"{LRCLIB}/api/get/{rec.get('id')}"))
+            if self.good():
+                break
 
+    def _lrclib_queries(self) -> Iterator[str]:
+        tried: set[str] = set()
 
-def _all_queries(song: Song, opts: LookupOptions, search_youtube, done: Search
-                 ) -> Iterator[str]:
-    tried: set[str] = set()
+        def new(words: list[str]) -> Iterator[str]:
+            for q in words:
+                if q.lower() not in tried:
+                    tried.add(q.lower())
+                    yield q
 
-    def new(words: list[str]) -> Iterator[str]:
-        for q in words:
-            if q.lower() not in tried:
-                tried.add(q.lower())
-                yield q
+        latin, persian = queries(self.song.title, self.song.artist)
+        yield from new(latin)
+        for v in self.videos():
+            if not self._same_length(v):
+                continue
+            more_latin, more_persian = queries(v.title, None)
+            yield from new([q for q in more_latin if q.lower() != (v.artist or "").lower()])
+            persian += more_persian
+        yield from new(persian)  # last: few songs are listed under a Persian title
 
-    latin, persian = queries(song.title, song.artist)
-    yield from new(latin)
-    for v in _videos(song, opts, search_youtube, done):
-        more_latin, more_persian = queries(v.title, None)
-        yield from new([q for q in more_latin if q.lower() != (v.artist or "").lower()])
-        persian += more_persian
-    yield from new(persian)  # last: few songs are listed under a Persian title
+    # YouTube
 
+    def videos(self) -> list[LinkInfo]:
+        """What YouTube finds for the song's title (asked once)."""
+        if self._videos is None:
+            self._videos = []
+            if self.opts.youtube_results:
+                try:
+                    self._videos = self._search_youtube(
+                        " ".join(filter(None, (self.song.artist, self.song.title))),
+                        self.opts.youtube_results)
+                except LinkError as exc:
+                    log.error("YouTube search for other spellings of the title failed",
+                              exc_info=True, extra={"error": str(exc)})
+                    self.done.problems.append(
+                        "YouTube could not be searched for other spellings of the title")
+        return self._videos
 
-def _videos(song: Song, opts: LookupOptions, search_youtube, done: Search) -> list[LinkInfo]:
-    """Other uploads of the song: what YouTube finds for its title, of about its length."""
-    if not opts.youtube_results:
-        return []
-    try:
-        videos = search_youtube(" ".join(filter(None, (song.artist, song.title))),
-                                opts.youtube_results)
-    except LinkError as exc:
-        log.error("YouTube search for other spellings of the title failed", exc_info=True,
-                  extra={"error": str(exc)})
-        done.problems.append("YouTube could not be searched for other spellings of the title")
-        return []
-    if not song.duration:
-        return videos
-    return [v for v in videos if not v.duration or
-            abs(v.duration - song.duration) <= opts.youtube_length * song.duration]
+    def _same_length(self, v: LinkInfo) -> bool:
+        length = self.song.duration
+        return not length or not v.duration or \
+            abs(v.duration - length) <= self.opts.youtube_length * length
+
+    # Websites
+
+    def names(self) -> tuple[str, str]:
+        """Title and singer as search words: (Persian, Latin); "" when not known."""
+        title, who = self.song.title, self.song.artist or ""
+        latin, persian = title_parts(title)
+        known = {p.lower() for p in (*latin, *persian)} - {who.lower()}
+        # Uploads of this song, live and covers too; not the singer's other songs.
+        same = [v.title for v in self.videos()
+                if known & {p.lower() for part in title_parts(v.title) for p in part}
+                - {p.lower() for part in title_parts(who) for p in part}]
+        own = " ".join(dict.fromkeys(" ".join([*title_parts(who)[0], *latin]).split()))
+        return (" ".join(persian) if len(persian) > 1 else agreed_words([title, *same], True),
+                own if latin else agreed_words(same, False))
+
+    def ask_websites(self, web: Web) -> None:
+        sites = [SITES[name] for name in self.opts.sites]
+        persian, latin = self.names()
+        pages = 0
+        opened: set[str] = set()
+
+        def failed(site: Site, exc: SiteFailed) -> None:
+            log.error("lyrics website failed; going on without it", exc_info=True,
+                      extra={"fallback": True, "site": site.name})
+            self.done.problems.append(str(exc))
+            sites.remove(site)
+
+        def read(site: Site, urls: list[str]) -> None:
+            nonlocal pages
+            for url in urls:
+                if url in opened or pages >= self.opts.max_pages or self.good():
+                    continue
+                opened.add(url)
+                pages += 1
+                try:
+                    text = web.page(site, url)
+                except NotThere:
+                    continue
+                self.compare(Reference(same_script(text, self.heard), "web", "", "", url),
+                             cut=True)
+
+        def ask(words: str, which: Callable[[Site], Any]) -> None:
+            for site in [s for s in sites if which(s)]:
+                if self.good() or pages >= self.opts.max_pages:
+                    return
+                self._note(site, words)
+                try:
+                    read(site, web.search(site, words, latin)[:self.opts.pages_per_search])
+                except NotThere:
+                    log.error("lyrics website can't be searched; going on without it",
+                              extra={"fallback": True, "site": site.name})
+                    self.done.problems.append(f"{site.name} can't be searched by apps any more")
+                    sites.remove(site)
+                except SiteFailed as exc:
+                    failed(site, exc)
+
+        for words in filter(None, dict.fromkeys((persian, latin))):
+            ask(words, lambda s: s.search)
+        for site in [s for s in sites if s.guess]:
+            if self.good():
+                return
+            try:
+                urls = self._guesses(site)
+                if urls:
+                    self._note(site)
+                read(site, urls)
+            except SiteFailed as exc:
+                failed(site, exc)
+        for words in heard_lines(self.heard, self.opts.heard_lines, self.opts.heard_words):
+            ask(words, lambda s: s.finds_lines)
+
+    def _note(self, site: Site, words: str = "") -> None:
+        if site.name not in self.done.sites:
+            self.done.sites.append(site.name)
+        if words and words not in self.done.queries:
+            self.done.queries.append(words)
+
+    def _guesses(self, site: Site) -> list[str]:
+        who = slug(" ".join(title_parts(self.song.artist or "")[0]))
+        titles = [slug(p) for p in title_parts(self.song.title)[0]]
+        return [g.format(artist=who, title=t) for t in titles if who and t and t != who
+                for g in site.guess]

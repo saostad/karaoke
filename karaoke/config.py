@@ -22,13 +22,16 @@ class Field:
     key: str
     label: str
     default: Any
-    kind: str  # "str" | "int" | "float" | "bool" | "choice" | "text"
+    kind: str  # "str" | "int" | "float" | "bool" | "choice" | "choices" (several) | "text"
     help: str = ""
     choices: tuple[str, ...] = ()
     min: float | None = None
     max: float | None = None
     group: str = "General"
 
+
+LYRICS_SITES = ("iranian.fi", "genius.com", "appahangx.com", "lyricstranslate.com",
+                "navahang.com")  # how each is read: websites.SITES
 
 FIELDS: tuple[Field, ...] = (
     # Library
@@ -244,10 +247,31 @@ FIELDS: tuple[Field, ...] = (
     # Word check
     Field("words_check", "Fix misheard words with the song's real lyrics", True, "bool",
           "After transcribing, looks for the song's lyrics in the description of its YouTube "
-          "video and on LRCLIB (lrclib.net, a free lyrics database), and writes the words the "
-          "AI misheard the way the lyrics do. What was sung and when still comes from the "
-          "recording. Only the song's title and artist are sent, to LRCLIB and YouTube's "
-          "search.", group="Word check"),
+          "video, on LRCLIB (lrclib.net, a free lyrics database) and on lyrics websites, and "
+          "writes the words the AI misheard the way the lyrics do. What was sung and when "
+          "still comes from the recording. Sent as search words: the song's title and artist, "
+          "and a few of the words heard (see below). The audio stays on this computer.",
+          group="Word check"),
+    Field("words_check_sites", "Lyrics websites to search", ", ".join(LYRICS_SITES), "choices",
+          "Searched when the video's description and LRCLIB don't have the lyrics. The app "
+          "opens a few of the pages they find and keeps only the part that matches what was "
+          "sung.", choices=LYRICS_SITES, group="Word check"),
+    Field("words_check_pages", "Most website pages to open per song", 20, "int",
+          "Most songs need 1 to 4. 0 turns the websites off.", min=0, max=100,
+          group="Word check"),
+    Field("words_check_pages_per_search", "Pages to open per website search", 3, "int",
+          "The first results of each search, those most like the title first.", min=1, max=20,
+          group="Word check"),
+    Field("words_check_heard_lines", "Pieces of the heard words to search for", 3, "int",
+          "When the title finds nothing, short pieces of what the AI heard are searched for on "
+          "the websites that can search inside lyrics. 0 never sends any heard words.",
+          min=0, max=10, group="Word check"),
+    Field("words_check_heard_words", "Words in each of these pieces", 4, "int",
+          "Fewer words find more songs; more words find the right one more surely, if none of "
+          "them was misheard.", min=2, max=10, group="Word check"),
+    Field("words_check_pause", "Pause between requests to a website (seconds)", 1.0, "float",
+          "So the app is no more trouble to a website than a person reading it.", min=0.5,
+          max=30.0, group="Word check"),
     Field("words_check_min_match", "Lyrics must match at least", 0.4, "float",
           "How much of what the AI heard the lyrics found must explain before they are used "
           "(0.4 = 40%). On 9 test songs the right lyrics scored 0.83 to 0.96 and other songs' "
@@ -267,8 +291,8 @@ FIELDS: tuple[Field, ...] = (
           "line doesn't have, is removed. Longer ones stay. 0 keeps them all.", min=0, max=10,
           group="Word check"),
     Field("words_check_searches", "Most searches per song", 12, "int",
-          "LRCLIB lists Persian songs in Latin letters with varying spellings, so several are "
-          "tried, about 3 per second. Most songs need 1 to 5.", min=1, max=50,
+          "On LRCLIB. It lists Persian songs in Latin letters with varying spellings, so "
+          "several are tried, about 3 per second. Most songs need 1 to 5.", min=1, max=50,
           group="Word check"),
     Field("words_check_youtube_results", "YouTube results to learn spellings from", 8, "int",
           "When the song's own title finds nothing, YouTube is searched for it and the titles "
@@ -277,7 +301,7 @@ FIELDS: tuple[Field, ...] = (
           "How much longer or shorter another upload may be to count as the same song "
           "(0.15 = 15%).", min=0.0, max=1.0, group="Word check"),
     Field("words_check_timeout", "Wait for an answer (seconds)", 15.0, "float",
-          "How long to wait for LRCLIB before going on without checking the words.",
+          "How long to wait for LRCLIB or a lyrics website before going on without it.",
           min=2.0, max=120.0, group="Word check"),
     # Alignment
     Field("align_enabled", "Refine word timing with forced alignment", True, "bool",
@@ -386,6 +410,12 @@ def _coerce(field: Field, value: Any) -> Any:
             out = str(value).strip()
             if field.kind == "choice" and out not in field.choices:
                 raise SettingsError(f"{field.label}: must be one of {', '.join(field.choices)}")
+            if field.kind == "choices":
+                names = [n for n in (n.strip() for n in out.split(",")) if n]
+                if unknown := [n for n in names if n not in field.choices]:
+                    raise SettingsError(f"{field.label}: {unknown[0]!r} is not one of "
+                                        f"{', '.join(field.choices)}")
+                return ", ".join(dict.fromkeys(names))
             if field.kind == "str" and not out:
                 raise SettingsError(f"{field.label}: cannot be empty")
             return out

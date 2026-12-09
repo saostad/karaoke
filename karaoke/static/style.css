@@ -210,6 +210,8 @@ table.history td, table.history th { text-align: left; padding: 6px; border-bott
 .field { display: grid; grid-template-columns: 240px 1fr; gap: 6px 16px; padding: 10px 0;
   border-bottom: 1px solid var(--line); }
 .field label { font-weight: 600; }
+.field .choices { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.field .choices label { font-weight: 400; }
 .field .help { grid-column: 2; color: var(--muted); font-size: 12px; }
 .field .ferr { grid-column: 2; color: var(--err); font-size: 13px; }
 @media (max-width: 700px) { .field { grid-template-columns: 1fr; } .field .help, .field .ferr { grid-column: 1; } }
