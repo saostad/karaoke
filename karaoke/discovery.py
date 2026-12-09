@@ -15,6 +15,10 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 SERVICE_TYPE = "_karaoke._tcp.local."  # protocol value shared with the TV app
+DNS_LABEL_MAX = 63  # bytes in one DNS name label (RFC 1035, RFC 6763 instance names)
+NAME_PREFIX = "Karaoke on "
+SERVER_SUFFIX = "-karaoke"
+RENAME_ROOM = 4  # zeroconf appends "-2", "-3"... when another server has the same name
 
 
 @dataclass
@@ -27,7 +31,11 @@ class Announcement:
 
 def _host_label() -> str:
     raw = socket.gethostname().split(".")[0]
-    return re.sub(r"[^A-Za-z0-9-]", "-", raw).strip("-") or "karaoke"
+    label = re.sub(r"[^A-Za-z0-9-]", "-", raw).strip("-")
+    # Shortened so "Karaoke on <host>" and "<host>-karaoke" fit in one DNS label: a long host
+    # name (some PCs, cloud machines) would otherwise make announcing fail.
+    room = DNS_LABEL_MAX - max(len(NAME_PREFIX) + RENAME_ROOM, len(SERVER_SUFFIX))
+    return label[:room].rstrip("-") or "karaoke"
 
 
 class Announcer:
@@ -48,10 +56,10 @@ class Announcer:
             from zeroconf.asyncio import AsyncZeroconf
 
             host = _host_label()
-            name = f"Karaoke on {host}"
+            name = f"{NAME_PREFIX}{host}"
             self._info = ServiceInfo(
                 SERVICE_TYPE, f"{name}.{SERVICE_TYPE}", port=port,
-                properties={"path": "/", "api": "1"}, server=f"{host}-karaoke.local.",
+                properties={"path": "/", "api": "1"}, server=f"{host}{SERVER_SUFFIX}.local.",
                 parsed_addresses=addresses)
             self._zc = AsyncZeroconf()
             await self._zc.async_register_service(self._info, allow_name_change=True)

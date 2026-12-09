@@ -45,6 +45,17 @@ def test_announcer_registers_and_unregisters(monkeypatch):
     assert FakeAsyncZeroconf.registered == [] and FakeAsyncZeroconf.closed == 1
 
 
+def test_long_host_name_is_shortened_to_fit_a_dns_label(monkeypatch):
+    # a GitHub macOS runner's host name: "Karaoke on <it>" is over the 63-byte limit
+    monkeypatch.setattr(discovery.socket, "gethostname", lambda: (
+        "dsm12-be225-2f02599a-176b-4a64-995b-0b1e222030d0-52C1A414826B.local"))
+    _fake_zeroconf(monkeypatch)
+    st = asyncio.run(discovery.Announcer().start(8765, ["192.168.0.10"]))
+    assert st.ok and st.name.startswith("Karaoke on dsm12-be225-")
+    (info,) = FakeAsyncZeroconf.registered
+    assert len(st.name) + len("-99") <= 63 and len(info.server.split(".")[0]) <= 63
+
+
 def test_announcer_without_network_reports_why(monkeypatch):
     _fake_zeroconf(monkeypatch)
     st = asyncio.run(discovery.Announcer().start(8765, []))

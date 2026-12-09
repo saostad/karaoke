@@ -12,7 +12,8 @@ APP_JS = Path(__file__).resolve().parent.parent / "karaoke" / "static" / "app.js
 # Pulls the two pure functions out of app.js and runs them on the given lines/times.
 RUNNER = r"""
 const fs = require("fs");
-const src = fs.readFileSync(process.argv[1], "utf8");
+// A Windows checkout may have CRLF line endings.
+const src = fs.readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
 const grab = (name) => {
   const at = src.indexOf(`function ${name}(`);
   if (at < 0) throw new Error(`${name} not found in app.js`);
@@ -29,13 +30,13 @@ console.log(JSON.stringify({ cues: [...cues],
 """
 
 
-def run(lines, times, min_gap=6.0, count_from=3, lead=1.5):
+def run(lines, times, min_gap=6.0, count_from=3, lead=1.5, app_js=APP_JS):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed: cannot run the player's JavaScript")
     arg = json.dumps({"lines": lines, "minGap": min_gap, "from": count_from, "times": times,
                       "lead": lead})
-    out = subprocess.run([node, "-e", RUNNER, str(APP_JS), arg],
+    out = subprocess.run([node, "-e", RUNNER, str(app_js), arg],
                          capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
@@ -51,6 +52,12 @@ def test_only_long_breaks_and_the_intro_get_a_countdown():
     # intro 10 s, then a 1 s pause, a 12 s break, a 2 s pause
     assert run(LINES, [])["cues"] == [0, 2]
     assert run(LINES, [], min_gap=15.0)["cues"] == []
+
+
+def test_reads_app_js_with_windows_line_endings(tmp_path):
+    crlf = tmp_path / "app.js"
+    crlf.write_bytes(APP_JS.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert run(LINES, [], app_js=crlf)["cues"] == [0, 2]
 
 
 def test_counts_three_two_one_up_to_the_line():
