@@ -89,7 +89,7 @@ in the **tray** (Linux), and the menu there has:
 | Connect a phone or TV… | The QR code and address for a phone, and whether the TV app can find this server |
 | Stop server / Start server, Restart server | Stopping ends the server and the AI worker, so they use no memory or CPU; only the small icon stays (about 40 MB, no CPU) |
 | Settings… | All settings, in the browser |
-| Open Karaoke folder, Show log | Your songs and settings; the log for when something goes wrong |
+| Open Karaoke folder, Show logs | Your songs and settings; the logs folder for when something goes wrong (`server.log` is the server's, `karaoke.log` the menu's, `launcher.log` the first-start setup) |
 | Start Karaoke when I log in | Starts it quietly at login |
 | Uninstall Karaoke… | See above |
 | Quit Karaoke | Stops the server and removes the icon |

@@ -28,7 +28,7 @@ WAIT_AI = 900  # seconds: the AI components (over 100 MB of PyTorch on CPU)
 def fail(message: str, data: Path | None = None) -> None:
     print(f"FAIL: {message}", flush=True)
     if data is not None:
-        for name in ("launcher.log", "karaoke.log"):
+        for name in ("launcher.log", "karaoke.log", "server.log"):
             log = data / "logs" / name
             print(f"----- {log}\n{log.read_text('utf-8', 'replace') if log.exists() else '(none)'}")
     sys.exit(1)
@@ -96,7 +96,7 @@ def running(data: Path, port: int, code: Path, expect_icon: bool) -> None:
     urllib.request.urlopen(req, timeout=30).close()
     if not wait(lambda: (get(port, "/api/runtime") or {}).get("state") in ("ready", "error"),
                 WAIT_AI):
-        fail("the AI components did not finish installing", data)
+        fail(f"the AI components did not finish installing: {get(port, '/api/runtime')}", data)
     state = get(port, "/api/runtime")
     print("AI components:", state)
     if state["state"] != "ready":
@@ -120,6 +120,7 @@ def quit_(data: Path, port: int) -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # logs on a cp1252 console
     phase, data_dir, port_s = sys.argv[1:4]
     data_path, port_n = Path(data_dir), int(port_s)
     if phase == "running":

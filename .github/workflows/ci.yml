@@ -46,7 +46,6 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       KARAOKE_PORT: "8798"
-      BROWSER: "none-in-ci"  # no browser here: opening it only shows a notice
     steps:
       - uses: actions/checkout@v7
       - name: Build Karaoke.exe and the installer
@@ -65,7 +64,7 @@ jobs:
         run: |
           $data = "$env:RUNNER_TEMP\karaoke-data"
           New-Item -ItemType Directory -Force $data | Out-Null
-          Set-Content "$data\settings.json" '{"tv_discovery": false}'
+          Set-Content "$data\settings.json" '{"tv_discovery": false, "open_browser": false}'
           $env:KARAOKE_DATA_DIR = $data
           $p = Start-Process "installer-out\Karaoke-Setup-$env:VERSION.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$PWD\install.log" -Wait -PassThru
           if ($p.ExitCode) { Get-Content install.log; throw "setup exited with $($p.ExitCode)" }
@@ -110,12 +109,12 @@ jobs:
         run: |
           data="$RUNNER_TEMP/karaoke-data"
           mkdir -p "$data" ~/Applications
-          echo '{"tv_discovery": false}' > "$data/settings.json"
+          echo '{"tv_discovery": false, "open_browser": false}' > "$data/settings.json"
           mnt=$(hdiutil attach -nobrowse -readonly "dist/Karaoke-$VERSION-macOS.dmg" | tail -1 | awk -F'\t' '{print $NF}')
           cp -R "$mnt/Karaoke.app" ~/Applications/   # what dragging it to Applications does
           hdiutil detach -quiet "$mnt"
           app=~/Applications/Karaoke.app
-          open --env KARAOKE_DATA_DIR="$data" --env KARAOKE_PORT="$KARAOKE_PORT" --env BROWSER=none-in-ci "$app"
+          open --env KARAOKE_DATA_DIR="$data" --env KARAOKE_PORT="$KARAOKE_PORT" "$app"
           python3 scripts/ci_check_app.py running "$data" "$KARAOKE_PORT" "$app/Contents/Resources/app" --expect-icon
           KARAOKE_DATA_DIR="$data" "$app/Contents/MacOS/Karaoke" --quit
           python3 scripts/ci_check_app.py quit "$data" "$KARAOKE_PORT"
@@ -138,7 +137,6 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       KARAOKE_PORT: "8796"
-      BROWSER: "none-in-ci"
     steps:
       - uses: actions/checkout@v7
       - run: python3 scripts/make_bundle.py linux --version "$VERSION" --out dist
@@ -146,7 +144,7 @@ jobs:
         run: |
           export KARAOKE_DATA_DIR="$RUNNER_TEMP/karaoke-data"
           mkdir -p "$KARAOKE_DATA_DIR" unpacked
-          echo '{"tv_discovery": false}' > "$KARAOKE_DATA_DIR/settings.json"
+          echo '{"tv_discovery": false, "open_browser": false}' > "$KARAOKE_DATA_DIR/settings.json"
           tar xzf "dist/Karaoke-$VERSION-Linux.tar.gz" -C unpacked
           ./unpacked/Karaoke/install.sh   # installs and starts it
           dest=~/.local/share/karaoke

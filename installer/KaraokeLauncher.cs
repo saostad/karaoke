@@ -62,6 +62,10 @@ static class Launcher
         string env = Path.Combine(runtime, "app-env");
         string scripts = Path.Combine(env, "Scripts");
         Set("UV_PROJECT_ENVIRONMENT", env);
+        // uv's own Python, not one installed on the computer: updating or removing that
+        // one would break the app (the user can still choose with UV_NO_MANAGED_PYTHON)
+        if (Environment.GetEnvironmentVariable("UV_NO_MANAGED_PYTHON") == null)
+            Set("UV_MANAGED_PYTHON", "1");
         Set("PYTHONPATH", app);
         Set("PYTHONPYCACHEPREFIX", Path.Combine(runtime, "pycache"));
         Set("PYTHONUTF8", "1");
@@ -104,7 +108,8 @@ static class Launcher
     {
         lock (logLock)
         {
-            File.AppendAllText(logPath, line + Environment.NewLine, Encoding.UTF8);
+            // no byte order mark: the log is plain UTF-8 text like the app's other logs
+            File.AppendAllText(logPath, line + Environment.NewLine, new UTF8Encoding(false));
         }
     }
 

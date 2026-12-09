@@ -95,6 +95,9 @@ fi
 # The app's Python environment lives in the data folder, so the app's own folder can stay
 # read-only (macOS runs a downloaded app from a read-only copy until it is moved).
 export UV_PROJECT_ENVIRONMENT="$runtime/app-env"
+# uv's own Python, not one installed on the computer: updating or removing that one (with
+# Homebrew, say) would break the app. The user can still choose with UV_NO_MANAGED_PYTHON.
+[ -n "${UV_NO_MANAGED_PYTHON:-}" ] || export UV_MANAGED_PYTHON=1
 export PYTHONPATH="$app"
 export PYTHONPYCACHEPREFIX="$runtime/pycache"
 export KARAOKE_LAUNCHER="$self"

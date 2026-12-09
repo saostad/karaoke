@@ -38,6 +38,35 @@ def setup_logging(level: str = "INFO", log_file: Path | None = None) -> None:
     logging.basicConfig(level=level, handlers=handlers, force=True)
 
 
+STD_INPUT_HANDLE = -10  # Windows API constant
+
+
+def _take_stdin():
+    """serve --control-stdin: the Karaoke menu's control pipe, kept for this process alone.
+
+    Standard input becomes the null device, and that is what child processes (uv installing
+    the AI components, ffmpeg) inherit. They must not inherit the pipe: on Windows a child
+    that merely checks its standard input, as uv and Python do when they start, waits for as
+    long as this process is reading the pipe, which is all the time it runs.
+    """
+    private = os.dup(sys.stdin.fileno())  # not inheritable
+    null = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null, 0)
+    finally:
+        os.close(null)
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        set_std = ctypes.WinDLL("kernel32", use_last_error=True).SetStdHandle
+        set_std.argtypes, set_std.restype = (wintypes.DWORD, wintypes.HANDLE), wintypes.BOOL
+        if not set_std(STD_INPUT_HANDLE & 0xFFFFFFFF, msvcrt.get_osfhandle(0)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    return open(private, encoding="utf-8", errors="replace")  # noqa: SIM115
+
+
 def _stop_on_stdin(server, stream) -> None:
     """serve --control-stdin: stop when the Karaoke menu says "stop" or goes away (its end of
     the pipe closes however it ends), so a server is never left running on its own."""
@@ -182,7 +211,7 @@ def serve(host: str, port: int, open_browser: bool = False, control_stdin: bool 
         create_app(announce_port=port), host=host, port=port, log_level="info",
         access_log=not control_stdin, timeout_graceful_shutdown=settings["shutdown_timeout"]))
     if control_stdin:
-        threading.Thread(target=_stop_on_stdin, args=(server, sys.stdin), name="control",
+        threading.Thread(target=_stop_on_stdin, args=(server, _take_stdin()), name="control",
                          daemon=True).start()
     server.run()
     return 0

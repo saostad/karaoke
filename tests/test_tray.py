@@ -8,6 +8,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from pathlib import Path
 
 import pytest
 
@@ -195,6 +196,26 @@ def test_stop_on_stdin_reacts_to_stop_and_to_the_menu_going_away():
         assert server.should_exit
 
 
+TAKES_STDIN = textwrap.dedent("""
+    import subprocess, sys
+    from karaoke.cli import _take_stdin
+    control = _take_stdin()
+    child = subprocess.run([sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+                           stdout=subprocess.PIPE, text=True, timeout=20)
+    print(child.stdout.strip(), repr(control.readline()))
+""")
+
+
+def test_programs_the_server_runs_do_not_get_the_menus_pipe():
+    # A child that inherited it would read the menu's "stop"; on Windows it hung instead,
+    # for as long as the server read the pipe (installing the AI components never ended).
+    res = subprocess.run([sys.executable, "-c", TAKES_STDIN], input="stop\n",
+                         capture_output=True, text=True, timeout=30,
+                         cwd=Path(cli.__file__).parents[1])
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.split() == ["''", "'stop\\n'"]  # the child: nothing; the server: stop
+
+
 # ---------- one menu per data folder --------------------------------------------------
 
 def test_only_one_menu_per_data_folder(tmp_path):
@@ -299,6 +320,26 @@ def test_menu_follows_the_server(monkeypatch):
     assert "Stop server" in texts and "Restart server" in texts
     control.status = tray.Status("failed", "port 8765 is in use")
     assert menu_texts(app)[0] == "Not running: port 8765 is in use (disabled)"
+
+
+def test_the_server_and_the_menu_log_to_their_own_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("KARAOKE_DATA_DIR", str(tmp_path))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "server.log").write_text("last run")
+    menu_log, problem = tray.start_log("karaoke")
+    server_log, server_problem = tray.start_log("server")
+    assert (menu_log, server_log) == (logs / "karaoke.log", logs / "server.log")
+    assert problem is server_problem is None and not server_log.exists()
+    assert (logs / "server.previous.log").read_text() == "last run"
+
+    shown = []
+    monkeypatch.setattr(tray, "open_path", shown.append)
+    app = tray.TrayApp(8765, server_log=server_log, settings=settings(),
+                       autostart=FakeAutostart(), control=FakeControl())
+    (show,) = [it for it in app.items() if it and it.text == "Show logs"]
+    show.action()
+    assert shown == [logs]
 
 
 def test_opening_a_page_starts_the_server_first(monkeypatch):

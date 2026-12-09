@@ -226,13 +226,12 @@ class Runtime:
             return str(python)
 
     def _uv(self) -> list[str]:
-        """Command that runs uv (the starter puts it on PATH; `uv run` sets $UV)."""
+        """Command that runs uv (the Karaoke launcher sets $UV, and so does `uv run`)."""
         uv = os.environ.get("UV") or shutil.which("uv")
         if not uv:
             log.error("uv not found; cannot install the AI components")
             raise RuntimeSetupError("Can't download the AI components: the uv tool was not "
-                                    "found. Start the app with the Karaoke starter "
-                                    "(Karaoke.cmd / Karaoke.command / karaoke.sh).")
+                                    "found. Start Karaoke from its app icon or shortcut.")
         return [uv]
 
     def command(self, variant: str) -> list[str]:
@@ -251,9 +250,9 @@ class Runtime:
         log.info("installing AI components", extra={"variant": variant})
         progress, tail, last = Progress({}, set()), [], 0.0
         try:
-            proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                    errors="replace")
+            proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, encoding="utf-8", errors="replace")
         except OSError as exc:
             log.error("could not run uv", extra={"error": str(exc)})
             raise RuntimeSetupError("Can't download the AI components: the uv tool could "

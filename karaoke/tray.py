@@ -149,7 +149,7 @@ class ServerControl:
                 log.error("could not start the server process", exc_info=True,
                           extra={"command": self._command})
                 self._set(Status("failed", "the server couldn't start"),
-                          "Karaoke couldn't start its server. See the log (Show log).")
+                          "Karaoke couldn't start its server. See the logs (Show logs).")
                 return
         log.info("server process started", extra={"pid": proc.pid, "port": self.port})
         threading.Thread(target=self._watch, args=(proc,), name="server-watch",
@@ -191,7 +191,7 @@ class ServerControl:
                 proc.wait()
                 self._set(Status("failed", "it didn't start in time"),
                           f"The Karaoke server didn't start within {timeout:g} s. See the "
-                          "log (Show log), then try Start again.")
+                          "logs (Show logs), then try Start again.")
                 return
             time.sleep(STARTING_POLL)
         code = proc.wait()  # blocks until the server ends, without using CPU
@@ -202,8 +202,8 @@ class ServerControl:
                 return  # stop() reports this
         log.error("server process ended unexpectedly", extra={"exit_code": code})
         self._set(Status("failed", f"it stopped unexpectedly (exit code {code})"),
-                  f"The Karaoke server stopped unexpectedly (exit code {code}). See the log "
-                  "(Show log), then start it again from the menu.")
+                  f"The Karaoke server stopped unexpectedly (exit code {code}). See the logs "
+                  "(Show logs), then start it again from the menu.")
 
     def _address(self) -> str:
         try:
@@ -439,16 +439,16 @@ def open_path(path: Path) -> None:
         subprocess.run([opener, str(path)], check=True, capture_output=True)
 
 
-def start_log() -> tuple[Path, str | None]:
-    """This run's log, logs/karaoke.log (the last run's becomes karaoke.previous.log); the
-    server writes to it too. Returns the path and a problem to log once logging is set up."""
+def start_log(name: str) -> tuple[Path, str | None]:
+    """This run's logs/<name>.log (the last run's becomes <name>.previous.log). Returns the
+    path and a problem to log once logging is set up."""
     folder = data_dir() / "logs"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "karaoke.log"
+    path = folder / f"{name}.log"
     problem = None
     if path.exists():
         try:
-            path.replace(folder / "karaoke.previous.log")
+            path.replace(folder / f"{name}.previous.log")
         except OSError as exc:  # still open somewhere (Windows); keep adding to it
             problem = str(exc)
     return path, problem
@@ -467,14 +467,14 @@ class Item:
 
 
 class TrayApp:
-    def __init__(self, port: int, background: bool = False, log_path: Path | None = None,
+    def __init__(self, port: int, background: bool = False, server_log: Path | None = None,
                  settings: Callable[[], Any] = Settings, autostart: Autostart | None = None,
                  control: ServerControl | None = None):
         self.port = port
         self.url = f"http://localhost:{port}/"
-        self.log_path = log_path
+        self.logs = server_log.parent if server_log else None  # the menu's log is there too
         self.autostart = autostart or Autostart()
-        self.control = control or ServerControl(port, self._changed, log_path=log_path,
+        self.control = control or ServerControl(port, self._changed, log_path=server_log,
                                                 settings=settings)
         # the page to open once the server runs (None: don't open the browser)
         self._open_when_up: str | None = (
@@ -500,7 +500,7 @@ class TrayApp:
             None,
             Item("Settings…", lambda: self.open_page("#/settings")),
             Item("Open Karaoke folder", lambda: self.show(data_dir())),
-            Item("Show log", lambda: self.show(self.log_path), visible=bool(self.log_path)),
+            Item("Show logs", lambda: self.show(self.logs), visible=bool(self.logs)),
             Item("Start Karaoke when I log in", self.toggle_autostart,
                  checked=self._autostart_on),
             Item("Uninstall Karaoke…", self.uninstall, visible=self.uninstaller() is not None),
@@ -517,7 +517,7 @@ class TrayApp:
             except Exception:
                 log.error("menu action failed", exc_info=True,
                           extra={"action": getattr(job, "__name__", str(job))})
-                self.notify("Something went wrong. See the log (Show log).")
+                self.notify("Something went wrong. See the logs (Show logs).")
         self._jobs.submit(run)
 
     def toggle_server(self) -> None:
@@ -588,7 +588,7 @@ class TrayApp:
                 subprocess.Popen([str(target)])  # noqa: S603
             except OSError:
                 log.error("could not start the uninstaller", exc_info=True)
-                self.notify("Couldn't start the uninstaller. See the log (Show log).")
+                self.notify("Couldn't start the uninstaller. See the logs (Show logs).")
             return
         if not confirm("Uninstall Karaoke", "Karaoke will be moved to the Trash. Your songs "
                        f"and settings stay in {data_dir()}; delete that folder too to remove "
@@ -790,14 +790,17 @@ def main(port: int, background: bool = False) -> int:
         return 0
     listener = None
     try:
-        log_path, log_problem = start_log()
+        # two files: on Windows two processes writing one file overwrite each other's lines
+        log_path, log_problem = start_log("karaoke")
+        server_log, server_log_problem = start_log("server")
         setup_logging(log_file=log_path)
-        if log_problem:
-            log.warning("could not keep the previous log; adding to it",
-                        extra={"fallback": True, "error": log_problem})
+        for path, problem in ((log_path, log_problem), (server_log, server_log_problem)):
+            if problem:
+                log.warning("could not keep the previous log; adding to it",
+                            extra={"fallback": True, "log": path.name, "error": problem})
         log.info("Karaoke menu starting", extra={"port": port, "background": background,
                                                  "data_dir": str(data_dir())})
-        app = TrayApp(port, background=background, log_path=log_path)
+        app = TrayApp(port, background=background, server_log=server_log)
         listener = CommandListener(app.command)
         lock.write_info(listener.port, listener.token)
         try:
