@@ -71,11 +71,12 @@ const routes = [
   [/^#\/connect$/, viewConnect],  // the Karaoke menu's "Connect a phone or TV…"
   [/^#\/remote$/, viewRemote],
   [/^#\/add\?(.*)$/, viewAddLink],
+  [/^#\/guest$/, viewGuest],  // /add: the TV's "Add a new song" QR code
 ];
 
 async function route() {
   if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
-  document.body.classList.remove("stage-mode");
+  document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
   document.querySelectorAll(".topbar nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === hash));
@@ -228,11 +229,8 @@ async function viewLibrary() {
       const { songs, runtime } = await api("/api/songs");
       aiBox.innerHTML = aiCard(runtime);
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
-      // fetch step details for busy/error songs so progress is visible
-      const detailed = await Promise.all(songs.map((s) =>
-        ["queued", "processing", "error"].includes(s.status) ? api(`/api/songs/${s.id}`) : s));
       const waiting = sessionGet("openWhenReady");
-      const mine = waiting && detailed.find((s) => s.id === waiting);
+      const mine = waiting && songs.find((s) => s.id === waiting);
       if (mine && mine.status === "ready") {
         sessionSet("openWhenReady", null);
         if ((await getSettings()).values.open_player_when_ready) {
@@ -241,7 +239,7 @@ async function viewLibrary() {
           return;
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
-      songsEl.innerHTML = detailed.length ? detailed.map((s) => songRow(s, warningsOpen.has(s.id))).join("") :
+      songsEl.innerHTML = songs.length ? songs.map((s) => songRow(s, warningsOpen.has(s.id))).join("") :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
@@ -293,13 +291,21 @@ async function viewLibrary() {
     try {
       const c = await api("/api/connect");
       box.innerHTML = c.urls.length ? `<div class="card row" style="margin-bottom:12px">
-        <div class="qr">${c.qr}</div>
-        <div><strong>Scan with your Pixel camera</strong> (same Wi-Fi as this computer).<br>
-        Or open: ${c.urls.map((u) => `<code>${esc(u)}</code>`).join(" or ")}<br>
+        <div class="qr">${c.qrs[0]}</div>
+        <div class="qr-text"><strong>Scan with your phone's camera</strong> (same network as this computer).<br>
+        Or open: <code id="qrUrl">${esc(c.urls[0])}</code><br>
+        ${c.urls.length > 1 ? `<span class="small">This computer is on ${c.urls.length} networks. If the page doesn't open on the phone, try another address:
+          ${c.urls.map((u, i) => `<button class="qr-pick" data-i="${i}" aria-pressed="${!i}">${esc(new URL(u).hostname)}</button>`).join(" ")}</span><br>` : ""}
         <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the player on this computer or the TV.</span><br>
         ${c.tv.announced ? `<span class="small">📺 TV app: open <b>Karaoke</b> on the TV; it finds this server (“${esc(c.tv.name)}”) by itself.</span>`
           : `<span class="notice small">📺 The TV app can't find this server by itself (${esc(c.tv.error)}). On the TV, choose <b>Enter the address</b> and type ${esc(c.urls[0])}</span>`}</div></div>`
         : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
+      const picks = box.querySelectorAll(".qr-pick");
+      picks.forEach((b) => (b.onclick = () => {
+        box.querySelector(".qr").innerHTML = c.qrs[b.dataset.i];
+        document.getElementById("qrUrl").textContent = c.urls[b.dataset.i];
+        picks.forEach((p) => p.setAttribute("aria-pressed", p === b));
+      }));
     } catch (e) { report(e, "Could not get phone link"); }
   };
 
@@ -361,7 +367,9 @@ async function addLink(url) {
   try {
     const res = await api("/api/songs/url", { json: { url } });
     const fresh = res.songs.filter((s) => !s.already_added);
-    const known = res.songs.length - fresh.length;
+    const retried = res.songs.filter((s) => s.retried);
+    const known = res.songs.length - fresh.length - retried.length;
+    for (const s of retried) toast(`“${s.title}” failed before. Trying it again…`);
     if (fresh.length) {
       toast(res.playlist ? `Added ${fresh.length} song(s) from “${res.playlist}”` :
         `Added “${fresh[0].title}”. Downloading and making the karaoke…`, "ok");
@@ -385,6 +393,107 @@ async function viewAddLink(query) {
   if (!url) toast("The shared item did not contain a link. Share the video from the YouTube app, or paste its link.", "err");
   else await addLink(url);
   location.replace("#/");
+}
+
+// What a guest reads after adding a link: [{kind, text}], errors included.
+function addedMessages(res) {
+  const out = [];
+  const fresh = res.songs.filter((s) => !s.already_added);
+  if (res.playlist && fresh.length) out.push({ kind: "ok", text: `Added ${fresh.length} song${fresh.length === 1 ? "" : "s"} from “${res.playlist}”.` });
+  else for (const s of fresh) out.push({ kind: "ok", text: `Added “${s.title}”.` });
+  for (const s of res.songs.filter((x) => x.already_added)) {
+    out.push(s.retried ? { kind: "ok", text: `“${s.title}” failed before. Trying it again.` }
+      : s.status === "ready" ? { kind: "ok", text: `“${s.title}” is already here, ready to sing.` }
+      : { kind: "", text: `“${s.title}” was already added.` });
+  }
+  for (const f of res.failed) out.push({ kind: "err", text: f.error });
+  for (const w of res.warnings || []) out.push({ kind: "", text: `YouTube: ${w}` });
+  return out;
+}
+
+// The songs a guest sees: the queue in the order it is processed, then what became of the
+// ones added from this phone.
+function guestList(songs, mine) {
+  const queue = songs.filter((s) => ["processing", "queued"].includes(s.status)).sort((a, b) =>
+    (a.status === "queued") - (b.status === "queued") || a.updated_at - b.updated_at);
+  return { queue, done: songs.filter((s) => mine.includes(s.id) && !queue.includes(s)) };
+}
+
+// For people at the party: paste a link, watch the queue. No settings, deleting or editing.
+async function viewGuest() {
+  document.body.classList.add("guest");
+  $app.innerHTML = `<h1>Add a song</h1>
+    <p class="muted">In YouTube, open the song and tap <b>Share → Copy link</b>. Then paste it here.</p>
+    <form class="guest-form" id="guestForm">
+      <input type="text" id="guestLink" placeholder="Paste a YouTube link" aria-label="YouTube link" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button class="primary" id="guestBtn">Add song</button>
+    </form>
+    <div id="guestMsg" aria-live="polite"></div>
+    <div id="guestAi"></div>
+    <div id="guestSongs"><div class="muted">Loading…</div></div>`;
+  const $ = (id) => document.getElementById(id);
+  const list = $("guestSongs"), msg = $("guestMsg");
+  const mine = new Set(JSON.parse(sessionGet("guestSongs") || "[]"));
+  const say = (messages) => {
+    msg.innerHTML = messages.map((m) => `<div class="notice ${m.kind}" dir="auto">${esc(m.text)}</div>`).join("");
+  };
+  let alive = true, timer = null;
+
+  const row = (s, right, below = "") => `<div class="song"><div class="info">
+      <div class="title" dir="auto">${esc(s.title)}</div>
+      ${s.artist ? `<div class="muted small" dir="auto">${esc(s.artist)}</div>` : ""}${below}</div>${right}</div>`;
+  const yours = (s) => (mine.has(s.id) ? `<span class="badge">yours</span>` : "");
+
+  async function refresh() {
+    clearTimeout(timer);
+    try {
+      const { songs, runtime, refresh_seconds } = await api("/api/songs");
+      if (!alive) return;
+      serverRuntime = runtime;
+      if (refresh_seconds) listRefreshMs = refresh_seconds * 1000;
+      const { queue, done } = guestList(songs, [...mine]);
+      $("guestAi").innerHTML = runtime?.state === "error"
+        ? `<div class="notice err">New songs can't be prepared right now. Ask whoever runs Karaoke to look at the computer.</div>` : "";
+      list.innerHTML = `
+        ${done.length ? `<h2>Your songs</h2><div class="songs">${done.map((s) => (s.status === "ready"
+          ? row(s, `<span class="badge ready">ready to sing</span>`)
+          : s.status === "error" ? row(s, `<span class="badge error">failed</span>`, `<div class="notice err">${esc(s.error)}</div>`)
+          : row(s, `<span class="badge">not started</span>`, `<div class="muted small">Someone has to press Process on the computer.</div>`))).join("")}</div>` : ""}
+        <h2>In the queue</h2>
+        ${queue.length ? `<div class="songs">${queue.map((s) => {
+          const p = preparing(s);
+          return row(s, yours(s), `<div class="guest-prep small">${esc(p.text)}<span class="ai-bar"><i style="width:${p.pct}%"></i></span></div>`);
+        }).join("")}</div>` : `<div class="muted">No songs are waiting.</div>`}`;
+    } catch (e) {
+      if (!alive) return;
+      console.error("[karaoke] guest page refresh failed", e);
+      list.innerHTML = `<div class="notice err">${esc(e.status ? e.message : "Can't reach Karaoke. Check that your phone is on the same Wi-Fi as the TV.")} Trying again…</div>`;
+    }
+    if (alive) timer = setTimeout(refresh, listRefreshMs);
+  }
+  cleanup = () => { alive = false; clearTimeout(timer); };
+
+  $("guestForm").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const field = $("guestLink"), btn = $("guestBtn");
+    if (!field.value.trim()) { say([{ kind: "err", text: "Paste a YouTube link first." }]); field.focus(); return; }
+    btn.disabled = true; btn.textContent = "Reading link…"; say([]);
+    try {
+      const res = await api("/api/songs/url", { json: { url: field.value } });
+      if (!alive) return;
+      for (const s of res.songs) mine.add(s.id);
+      sessionSet("guestSongs", JSON.stringify([...mine]));
+      say(addedMessages(res));
+      if (res.songs.length) { field.value = ""; field.blur(); }
+    } catch (e) {
+      console.error("[karaoke] guest could not add a link", e);
+      if (alive) say([{ kind: "err", text: e.message }]);
+    } finally {
+      btn.disabled = false; btn.textContent = "Add song";
+    }
+    if (alive) refresh();
+  };
+  await refresh();
 }
 
 // ---------- player ----------
@@ -717,19 +826,21 @@ const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown:
 
 const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
   transcribe: "Writing the lyrics", correct: "Checking the words", align: "Timing the words" };
-let tvRuntime = null;  // AI components status from the last /api/songs (see aiCard)
+let listRefreshMs = 4000;  // Settings → Display, once the server has answered
+let serverRuntime = null;  // AI components status from the last /api/songs (see aiCard)
 function preparing(song) {
   const steps = (song.steps || []).filter((s) => s.status !== "skipped");
   const done = steps.filter((s) => s.status === "done").length;
   const running = steps.find((s) => s.status === "running");
-  if (!running && song.status === "queued" && tvRuntime?.state === "installing") {
-    const pct = tvRuntime.total_bytes ? Math.round((tvRuntime.done_bytes / tvRuntime.total_bytes) * 100) : 0;
+  if (!running && song.status === "queued" && serverRuntime?.state === "installing") {
+    const pct = serverRuntime.total_bytes ? Math.round((serverRuntime.done_bytes / serverRuntime.total_bytes) * 100) : 0;
     return { pct, text: `Getting the AI ready on the server… ${pct}%` };
   }
   return { pct: steps.length ? Math.round((done / steps.length) * 100) : 0,
     text: running ? `${STEP_DOING[running.name] || running.name}…` : "Waiting in line…" };
 }
 
+const ADD_CARD = { id: "add" };  // "Add a new song" in the TV's list (song ids are longer)
 async function viewTvLibrary() {
   $app.innerHTML = `<div class="tvl">
     <div class="tvl-back"><div class="tvl-backimg" id="back0"></div><div class="tvl-backimg" id="back1"></div></div>
@@ -739,6 +850,7 @@ async function viewTvLibrary() {
     </header>
     <section class="tvl-hero" id="hero"></section>
     <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
+    <div class="tva" id="adder" role="dialog" aria-label="Add a new song" hidden></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock");
@@ -747,9 +859,22 @@ async function viewTvLibrary() {
   try { lastPlayed = sessionStorage.getItem("karaoke.tvLast"); } catch { /* per-viewer convenience only */ }
   const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
 
+  const adder = document.getElementById("adder");
+  const byId = (id) => (id === ADD_CARD.id ? ADD_CARD : songs.find((x) => x.id === id));
+  let knownIds = new Set();  // songs there were when "Add a new song" opened
+
   function showHero(song) {
     if (!song || song.id === heroId) return;
     heroId = song.id;
+    if (song.id === ADD_CARD.id) {
+      hero.innerHTML = `
+        <div class="tvl-eyebrow">${icon("plus")}From your phone</div>
+        <h1 class="tvl-title">${songs.some((x) => x.status === "ready") ? "Add a new song" : "Add your first song"}</h1>
+        <div class="tvl-meta"><span>Scan a code with your phone and paste a YouTube link</span></div>
+        <div class="tvl-hint"><span class="key">OK</span> Show the code</div>`;
+      document.querySelectorAll(".tvl-backimg").forEach((el) => el.classList.remove("on"));
+      return;
+    }
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
     const kind = song.has_video ? "Music video" : "Audio";
@@ -781,42 +906,90 @@ async function viewTvLibrary() {
     </button>`;
   }
 
+  const addCard = `<button class="tvc add" data-id="${ADD_CARD.id}">
+      <div class="tvc-art"><span class="tvc-gen">${icon("plus")}</span></div>
+      <div class="tvc-title">Add a new song</div><div class="tvc-sub">With your phone</div></button>`;
+
+  // "Add a new song": a QR code for the guests' page (viewGuest), and what they add.
+  const adding = () => !adder.hidden;
+  async function openAdder() {
+    knownIds = new Set(songs.map((x) => x.id));
+    adder.innerHTML = `<div class="tva-qr" id="tvaQr"><div class="tv-spinner"></div></div>
+      <div class="tva-side"><h1>Add a new song</h1>
+        <ol><li>Connect your phone to the same Wi-Fi as this TV.</li>
+          <li>Scan the code with the phone's camera.</li>
+          <li>Paste a YouTube link. The song shows up here by itself.</li></ol>
+        <div class="tva-url" id="tvaUrl"></div>
+        <div class="tva-news" id="tvaNews" aria-live="polite"></div>
+        <button class="tva-done" id="tvaDone">Done</button></div>`;
+    adder.hidden = false;
+    document.getElementById("tvaDone").onclick = closeAdder;
+    document.getElementById("tvaDone").focus();
+    const box = document.getElementById("tvaQr");
+    try {
+      const { add } = await api("/api/connect");
+      if (!box.isConnected) return;
+      if (!add) throw new Error("The Karaoke computer is not connected to a network.");
+      box.innerHTML = add.qr;
+      document.getElementById("tvaUrl").innerHTML = `Or open <b>${esc(add.url.replace("http://", ""))}</b> in the phone's browser`;
+    } catch (e) {
+      console.error("[karaoke] could not make the add-a-song code", e);
+      if (box.isConnected) { box.classList.add("failed"); box.textContent = `Can't show the code. ${e.message} Press Done and try again.`; }
+    }
+  }
+  function closeAdder() {
+    adder.hidden = true; adder.innerHTML = "";
+    (rows.querySelector(`[data-id="${ADD_CARD.id}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+  }
+  function showNews(problem = "") {
+    const el = document.getElementById("tvaNews");
+    if (!el) return;
+    const fresh = songs.filter((x) => !knownIds.has(x.id));
+    const state = (x) => ({ ready: "Ready to sing", error: "Could not be prepared", new: "Added" })[x.status] || preparing(x).text;
+    const html = problem ? `<div class="err">${esc(problem)}</div>` : fresh.slice(0, 3).map((x) =>
+      `<div><b dir="auto">${esc(x.title)}</b><span>${esc(state(x))}</span></div>`).join("")
+      + (fresh.length > 3 ? `<div><span>and ${fresh.length - 3} more</span></div>` : "");
+    if (el.innerHTML !== html) el.innerHTML = html;
+  }
+  window.karaokeBack = () => { if (!adding()) return false; closeAdder(); return true; };
+
   async function load() {
-    try { ({ songs, runtime: tvRuntime } = await api("/api/songs")); }
-    catch (e) {
+    try {
+      let seconds;
+      ({ songs, runtime: serverRuntime, refresh_seconds: seconds } = await api("/api/songs"));
+      if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
+    } catch (e) {
       rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the Karaoke server</h2><p>${esc(e.message)} Trying again…</p></div>`;
       console.error("[karaoke] TV library refresh failed", e);
       // In the TV app: look for the server again (it may be back at another address).
       window.KaraokeTV?.serverLost();
       lastKey = "";
+      showNews("Can't reach the Karaoke server. Trying again…");
       return;
     }
+    showNews();
     const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const focusedId = document.activeElement?.dataset?.id || lastPlayed;
-    if (!ready.length && !busy.length) {
-      hero.innerHTML = "";
-      rows.innerHTML = `<div class="tvl-empty">${icon("mic", "big")}<h2>No songs yet</h2>
-        <p>Open Karaoke on your computer or phone and paste a YouTube link on the Songs page. New songs appear here by themselves.</p></div>`;
-      return;
-    }
     rows.innerHTML = [
-      ready.length ? `<section class="tvl-row"><h2>Ready to sing</h2><div class="tvl-track">${ready.map(card).join("")}</div></section>` : "",
+      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}</h2><div class="tvl-track">${addCard}${ready.map(card).join("")}</div></section>`,
       busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-track">${busy.map(card).join("")}</div></section>` : "",
     ].join("");
-    const target = rows.querySelector(`[data-id="${focusedId}"]`) || rows.querySelector(".tvc");
+    // Start on a song, not on "Add a new song" in front of it.
+    const target = rows.querySelector(`[data-id="${focusedId}"]`) || (ready.length && rows.querySelector(".tvc:not(.add)")) || rows.querySelector(".tvc");
     heroId = null;
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ inline: "nearest", block: "nearest" });
-    showHero(songs.find((x) => x.id === target?.dataset.id));
+    if (!adding()) target.focus({ preventScroll: true });
+    target.scrollIntoView({ inline: "nearest", block: "nearest" });
+    showHero(byId(target.dataset.id));
   }
 
   // Keep a card selected: when the TV app hands the page focus it can land on the row
   // container instead (Android WebView moves focus to the first focusable element).
   const refocus = () => {
+    if (adding()) { document.getElementById("tvaDone").focus(); return; }
     if (document.activeElement?.closest?.(".tvc")) return;
     (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
   };
@@ -825,17 +998,22 @@ async function viewTvLibrary() {
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
     c.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
-    showHero(songs.find((x) => x.id === c.dataset.id));
+    showHero(byId(c.dataset.id));
   });
   rows.onclick = (e) => {
     const c = e.target.closest(".tvc");
     if (!c) return;
-    const song = songs.find((x) => x.id === c.dataset.id);
+    if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
+    const song = byId(c.dataset.id);
     if (song?.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
     try { sessionStorage.setItem("karaoke.tvLast", song.id); } catch { /* convenience only */ }
     location.hash = `#/play/${song.id}`;
   };
   const onKey = (e) => {
+    if (adding()) {  // Done is the only button
+      if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
+      return;
+    }
     if (DPAD[e.key]) { e.preventDefault(); spatialMove(DPAD[e.key], ".tvc", rows); }
   };
   document.addEventListener("keydown", onKey);
@@ -844,7 +1022,7 @@ async function viewTvLibrary() {
     alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening();
     document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
   };
-  const loop = async () => { await load(); if (alive) timer = setTimeout(loop, 4000); };
+  const loop = async () => { await load(); if (alive) timer = setTimeout(loop, listRefreshMs); };
   await loop();
 }
 

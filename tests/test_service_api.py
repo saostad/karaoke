@@ -274,3 +274,55 @@ def test_browsers_check_for_new_pages_after_an_update(service):
         assert got.headers["cache-control"] == "no-cache"
         again = client.get(path, headers={"If-None-Match": got.headers["etag"]})
         assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
+def test_codes_start_with_the_address_the_screen_uses(service, monkeypatch):
+    """On two networks, phones near the TV can only be sure of the address the TV uses."""
+    from karaoke import server
+
+    monkeypatch.setattr(server, "lan_addresses", lambda: ["10.0.0.2", "192.168.0.5"])
+    monkeypatch.setattr(server, "qr_svg", lambda text: f"qr:{text}")
+    app = server.create_app(service, start_pipeline=False)
+    tv = TestClient(app, base_url="http://192.168.0.5:8765").get("/api/connect").json()
+    assert tv["add"] == {"url": "http://192.168.0.5:8765/add", "qr": "qr:http://192.168.0.5:8765/add"}
+    assert tv["urls"] == ["http://192.168.0.5:8765/", "http://10.0.0.2:8765/"]
+    assert tv["qrs"] == [f"qr:{u}" for u in tv["urls"]]
+    here = TestClient(app, base_url="http://localhost:8765").get("/api/connect").json()
+    assert here["add"]["url"] == "http://10.0.0.2:8765/add"  # never localhost
+
+    monkeypatch.setattr(server, "lan_addresses", lambda: [])
+    none = TestClient(app).get("/api/connect").json()
+    assert none["add"] is None and none["urls"] == []
+
+
+def test_the_address_in_the_code_opens_the_guests_page(service):
+    from karaoke.server import create_app
+
+    got = TestClient(create_app(service, start_pipeline=False)).get("/add", follow_redirects=False)
+    assert (got.status_code, got.headers["location"]) == (303, "/#/guest")
+
+
+def test_vpn_addresses_come_after_the_home_networks(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    import ifaddr
+
+    from karaoke import server
+
+    class Route:  # the default route goes through the VPN
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def connect(self, addr):
+            pass
+
+        def getsockname(self):
+            return ("100.109.1.2", 50000)
+
+    monkeypatch.setattr(server.socket, "socket", lambda *a: Route())
+    found = ["127.0.0.1", "100.109.1.2", "192.168.0.5", ("fe80::1", 0, 0)]
+    monkeypatch.setattr(ifaddr, "get_adapters", lambda: [NS(ips=[NS(ip=ip)]) for ip in found])
+    assert server.lan_addresses() == ["192.168.0.5", "100.109.1.2"]

@@ -253,7 +253,8 @@ itself on the same Wi-Fi (allow it to find nearby devices when Android asks). Th
 - **Sing on the phone**: open any ready song.
 
 Without the app, the same pages work in the phone's browser: press **📱 Use your phone** on the
-Songs page and scan the QR code.
+Songs page and scan the QR code. If the computer is on two networks (Wi-Fi and a cable), the box
+has a code for each; use the one the phone can open.
 
 Using the phone as the **microphone** through the computer speakers is not recommended: the
 Wi-Fi delay (echo) makes it hard to sing. A cheap USB or Bluetooth karaoke microphone, or
@@ -273,11 +274,19 @@ another address, the TV goes back to looking and reconnects by itself.
 
 | Remote button | What it does |
 | --- | --- |
-| D-pad + OK on the song list | Pick a song; it starts playing |
+| D-pad + OK on the song list | Pick a song; it starts playing. **Add a new song** (left of the first song) shows a QR code |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+ |
 | Back | Close the control bar, then back to the song list |
+
+**Guests can add songs from the TV:** choose **Add a new song** in the song list and scan the QR
+code with a phone on the same network. It opens a page on the server (`/add`) to paste a YouTube
+link; the song joins the queue, and the page and the TV show its progress. The page has no
+settings, editing or deleting, but it is not a lock: anyone on your network can open the other
+pages too. Karaoke doesn't open anything to the internet. Chrome normally opens home-network
+addresses without a warning; a phone set to warn about private sites too (Chrome → Settings →
+Privacy and security → Always use secure connections) asks first: tap **Continue to site**.
 
 The phone remote keeps working alongside the TV remote. If the TV still hasn't found the
 server after a few seconds, it says what to check (Karaoke running on the computer, both on

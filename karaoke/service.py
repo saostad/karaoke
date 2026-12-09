@@ -105,7 +105,8 @@ class Service:
         """Add a YouTube (or other yt-dlp supported) video or playlist link.
 
         Only metadata is read here, so the song is listed at once; the pipeline's download
-        step fetches the media. enqueue=None follows the 'auto_process' setting.
+        step fetches the media. enqueue=None follows the 'auto_process' setting. Adding the
+        link of a song that failed tries it again.
         """
         try:
             found = self.downloader.lookup(url, self.settings)
@@ -117,7 +118,11 @@ class Service:
         for item in found.items:
             existing = self.db.song_by_url(item.url)
             if existing:
-                songs.append(existing | {"already_added": True})
+                retry = auto and existing["status"] == "error"
+                if retry:
+                    log.info("failed song added again: retrying", extra={"song_id": existing["id"]})
+                    existing = self.process(existing["id"])
+                songs.append(existing | {"already_added": True, "retried": retry})
                 continue
             song_id = uuid.uuid4().hex[:10]
             # Placeholder until the download step stores the real file path.
@@ -181,7 +186,10 @@ class Service:
         return song
 
     def list_songs(self) -> list[dict[str, Any]]:
-        return self.db.songs()
+        """All songs, newest first; those not ready yet come with their steps (progress)."""
+        return [s | {"steps": self.db.steps(s["id"])}
+                if s["status"] in ("queued", "processing", "error") else s
+                for s in self.db.songs()]
 
     def get_song(self, song_id: str) -> dict[str, Any]:
         song = self._song(song_id)

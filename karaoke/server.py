@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
 import logging
 import socket
@@ -34,10 +35,13 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 
 
+VPN_RANGE = ipaddress.ip_network("100.64.0.0/10")  # shared address space (RFC 6598)
+
+
 def lan_addresses() -> list[str]:
     """This computer's IPv4 addresses on its networks, so phones and the TV can connect: the
-    one on the default route first. No name lookups: resolving the computer's own host name
-    can take seconds (it delayed the server's start and the phone page)."""
+    one on the default route first, VPNs last. No name lookups: resolving the computer's own
+    host name can take seconds (it delayed the server's start and the phone page)."""
     primary = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -57,7 +61,8 @@ def lan_addresses() -> list[str]:
                     extra={"fallback": True, "error": str(exc)})
     usable = [ip for ip in primary + sorted(others - set(primary))
               if not ip.startswith(("127.", "169.254.", "0."))]
-    return list(dict.fromkeys(usable))
+    # Tailscale and similar VPNs: guests' phones and the TV are not on them, so they go last.
+    return sorted(dict.fromkeys(usable), key=lambda ip: ipaddress.ip_address(ip) in VPN_RANGE)
 
 
 def qr_svg(text: str) -> str:
@@ -163,7 +168,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def list_songs():
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
-        return {"songs": svc.list_songs(), "runtime": pipeline.runtime.status}
+        return {"songs": svc.list_songs(), "runtime": pipeline.runtime.status,
+                "refresh_seconds": svc.settings["song_list_refresh_seconds"]}
 
     # AI components (downloaded on demand; see runtime.py) ---------------------------
     @app.get("/api/runtime")
@@ -218,6 +224,11 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
         link = find_url(url) or find_url(text) or find_url(title) or ""
         return RedirectResponse(f"/#/add?url={quote(link, safe='')}", status_code=303)
+
+    @app.get("/add")
+    def add_page():
+        """The guests' page (the TV's "Add a new song" QR code): paste a link, see the queue."""
+        return RedirectResponse("/#/guest", status_code=303)
 
     @app.post("/api/upload")
     def upload(files: Annotated[list[UploadFile], File()],
@@ -344,10 +355,19 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     # phone connection & remote -------------------------------------------------------
     @app.get("/api/connect")
     def connect(req: Request):
+        """Addresses (with QR codes) for phones, and 'add': the page where guests add songs.
+        A computer on two networks has two addresses, and a phone may reach only one of them.
+        The address this request came in on goes first: it works for the TV that shows the
+        code, so it works for phones on the TV's network."""
         port = req.url.port or 80
-        urls = [f"http://{ip}:{port}/" for ip in lan_addresses()]
+        ips = lan_addresses()
+        used = (req.scope.get("server") or ("",))[0]
+        ips.sort(key=lambda ip: ip != used)  # stable: the others keep their order
+        urls = [f"http://{ip}:{port}/" for ip in ips]
+        add = f"{urls[0]}add" if urls else None
         st = announcer.status
-        return {"urls": urls, "qr": qr_svg(urls[0]) if urls else None,
+        return {"urls": urls, "qrs": [qr_svg(u) for u in urls],
+                "add": {"url": add, "qr": qr_svg(add)} if add else None,
                 "tv": {"announced": st.ok, "name": st.name, "error": st.error,
                        "mdns": st.mdns, "broadcast": st.broadcast}}
 

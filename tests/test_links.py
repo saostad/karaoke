@@ -68,6 +68,27 @@ def test_add_url_lists_song_before_download_and_dedupes(service, fake):
     assert len(service.list_songs()) == 1
 
 
+def test_adding_a_failed_song_again_retries_it(service, fake):
+    song = service.add_url(VIDEO)["songs"][0]
+    service.db.update_song(song["id"], status="error", error="Download failed")
+    again = service.add_url(VIDEO)["songs"][0]
+    assert again["id"] == song["id"] and again["retried"]
+    assert service.pipeline.calls == [(song["id"], "download")] * 2
+    service.db.update_song(song["id"], status="ready", error=None)
+    assert not service.add_url(VIDEO)["songs"][0]["retried"]  # never redo a finished song
+    assert len(service.pipeline.calls) == 2
+
+
+def test_song_list_has_the_progress_of_unfinished_songs(service, fake):
+    """The TV and the guests' page read progress from the list."""
+    song = service.add_url(VIDEO)["songs"][0]
+    service.db.set_step(song["id"], "download", "running")
+    (listed,) = service.list_songs()
+    assert {s["name"]: s["status"] for s in listed["steps"]}["download"] == "running"
+    service.db.update_song(song["id"], status="ready")
+    assert "steps" not in service.list_songs()[0]
+
+
 def test_add_url_rejects_non_links_with_400(service, fake):
     with pytest.raises(ServiceError) as exc:
         service.add_url("bia benevisim")

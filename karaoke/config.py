@@ -307,6 +307,9 @@ FIELDS: tuple[Field, ...] = (
           "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
           "hide after this long while a song plays. Move the mouse or tap the screen to show "
           "them again. 0 keeps them on screen.", min=0.0, max=60.0, group="Display"),
+    Field("song_list_refresh_seconds", "Look for new songs every (seconds)", 4.0, "float",
+          "How often the TV's song list and the guests' Add a song page show new songs and "
+          "progress.", min=1.0, max=60.0, group="Display"),
     Field("countdown_enabled", "Count down before singing starts again", True, "bool",
           "After the intro and after each long instrumental part, the player counts down "
           "(3, 2, 1) where the lyrics are, with the next line right under it, so the singers "
