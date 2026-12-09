@@ -64,14 +64,20 @@ needed, picked for that computer, into your `Karaoke` folder (`%USERPROFILE%\Kar
 Windows, `~/Karaoke` elsewhere), which also holds your songs.
 
 Download the latest release from the repository's **Releases** page. Every push to `main`
-that passes CI publishes one (`v0.1.<build>`):
+that passes CI publishes one (`v0.1.<build>`) with the Windows app and the TV app:
 
 | File | Install | Uninstall |
 | --- | --- | --- |
 | `Karaoke-Setup-<version>.exe` (Windows 10/11) | Run it (if SmartScreen warns: *More info → Run anyway*). Karaoke starts and is in the Start menu. | Settings → Apps → Karaoke → Uninstall, or **Uninstall Karaoke…** in its menu |
-| `Karaoke-<version>-macOS.dmg` (macOS 11+) | Open it and drag Karaoke to Applications, then open Karaoke. The first time, macOS may block it (it isn't notarized by Apple): System Settings → Privacy & Security → **Open Anyway**. | **Uninstall Karaoke…** in its menu, or drag it from Applications to the Trash |
-| `Karaoke-<version>-Linux.tar.gz` | Unpack it and run `./install.sh`. Karaoke starts and is in the app menu. | **Uninstall Karaoke** in the app menu, or `~/.local/share/karaoke/uninstall.sh` |
 | `Karaoke-TV-<version>.apk` | The Android TV / Google TV app (also on Android phones and tablets); see [Google TV / Android TV app](#google-tv--android-tv-app) | Like any Android app |
+
+The macOS and Linux apps are not in the releases. Build them from a copy of this repository
+with [uv](https://docs.astral.sh/uv/) installed; the file is then in `dist/`:
+
+| Build | Install | Uninstall |
+| --- | --- | --- |
+| `uv run python scripts/make_bundle.py macos` (on a Mac) | Open the `.dmg`, drag Karaoke to Applications, then open Karaoke | **Uninstall Karaoke…** in its menu, or drag it from Applications to the Trash |
+| `uv run python scripts/make_bundle.py linux` | Unpack the `.tar.gz` and run `./install.sh`. Karaoke starts and is in the app menu. | **Uninstall Karaoke** in the app menu, or `~/.local/share/karaoke/uninstall.sh` |
 
 Uninstalling keeps your songs and settings; the Windows and Linux uninstallers offer to
 delete the downloaded components too (delete the `Karaoke` folder to remove everything).
@@ -137,7 +143,8 @@ the app's environment in `Karaoke/runtime/app-env`, then run `python -m karaoke 
 (`karaoke/tray.py`). The menu runs the server as a child process (`karaoke serve
 --control-stdin`) that stops when told to on its stdin or when the menu goes away.
 
-Releases are built by `.github/workflows/ci.yml`. Each OS's job builds its app, then installs
+Releases (Windows and the TV app) are built by `.github/workflows/ci.yml`, which runs the tests
+on Windows and Linux; run them on a Mac yourself. The Windows job builds the app, then installs
 it, opens it, checks its menu icon, installs the AI components, stops and starts the server
 through the menu, quits and uninstalls it (`scripts/ci_check_app.py`). The Windows installer
 is Inno Setup (`installer/karaoke.iss`). The TV app is signed with the release key from the

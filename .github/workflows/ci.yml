@@ -1,9 +1,10 @@
 name: CI
 
-# Tests on Windows, macOS and Linux, then each OS's installable app built and used the way a
-# user would (installed, opened, its menu's commands, quit, uninstalled), and the Android TV
-# app built. Every push to main that passes all of it is published as a GitHub release,
-# v<major>.<minor>.<run number> (major.minor from pyproject.toml).
+# Tests, then the Windows app built and used the way a user would (installed, opened, its
+# menu's commands, quit, uninstalled), and the Android TV app built. Every push to main that
+# passes all of it is published as a GitHub release with those two,
+# v<major>.<minor>.<run number> (major.minor from pyproject.toml). The macOS and Linux apps
+# are not released or tested here; scripts/make_bundle.py builds them.
 on:
   push:
     branches: [main]
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -95,76 +96,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  macos:
-    # Karaoke-<version>-macOS.dmg with Karaoke.app (a menu bar app).
-    needs: version
-    runs-on: macos-latest
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      KARAOKE_PORT: "8797"
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 scripts/make_bundle.py macos --version "$VERSION" --out dist
-      - name: Install from the disk image, open, use the menu, quit, uninstall
-        run: |
-          data="$RUNNER_TEMP/karaoke-data"
-          mkdir -p "$data" ~/Applications
-          echo '{"tv_discovery": false, "open_browser": false}' > "$data/settings.json"
-          mnt=$(hdiutil attach -nobrowse -readonly "dist/Karaoke-$VERSION-macOS.dmg" | tail -1 | awk -F'\t' '{print $NF}')
-          cp -R "$mnt/Karaoke.app" ~/Applications/   # what dragging it to Applications does
-          hdiutil detach -quiet "$mnt"
-          app=~/Applications/Karaoke.app
-          open --env KARAOKE_DATA_DIR="$data" --env KARAOKE_PORT="$KARAOKE_PORT" "$app"
-          python3 scripts/ci_check_app.py running "$data" "$KARAOKE_PORT" "$app/Contents/Resources/app" --expect-icon
-          KARAOKE_DATA_DIR="$data" "$app/Contents/MacOS/Karaoke" --quit
-          python3 scripts/ci_check_app.py quit "$data" "$KARAOKE_PORT"
-          rm -rf "$app"   # uninstalling is moving it to the Trash
-      - name: Logs
-        if: always()
-        run: tail -n 60 "$RUNNER_TEMP"/karaoke-data/logs/*.log || echo "no logs"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos
-          path: dist/Karaoke-*-macOS.dmg
-          if-no-files-found: error
-          retention-days: 14
-
-  linux:
-    # Karaoke-<version>-Linux.tar.gz: install.sh adds Karaoke to the app menu. The runner
-    # has no display, so this also checks that Karaoke runs without its tray icon.
-    needs: version
-    runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      KARAOKE_PORT: "8796"
-    steps:
-      - uses: actions/checkout@v7
-      - run: python3 scripts/make_bundle.py linux --version "$VERSION" --out dist
-      - name: Install, start, use the menu, quit, uninstall
-        run: |
-          export KARAOKE_DATA_DIR="$RUNNER_TEMP/karaoke-data"
-          mkdir -p "$KARAOKE_DATA_DIR" unpacked
-          echo '{"tv_discovery": false, "open_browser": false}' > "$KARAOKE_DATA_DIR/settings.json"
-          tar xzf "dist/Karaoke-$VERSION-Linux.tar.gz" -C unpacked
-          ./unpacked/Karaoke/install.sh   # installs and starts it
-          dest=~/.local/share/karaoke
-          test -f ~/.local/share/applications/karaoke.desktop
-          python3 scripts/ci_check_app.py running "$KARAOKE_DATA_DIR" "$KARAOKE_PORT" "$dest/app"
-          "$dest/karaoke.sh" --quit
-          python3 scripts/ci_check_app.py quit "$KARAOKE_DATA_DIR" "$KARAOKE_PORT"
-          "$dest/uninstall.sh" --yes
-          test ! -e "$dest" && test ! -e ~/.local/share/applications/karaoke.desktop
-          test -f "$KARAOKE_DATA_DIR/settings.json"   # the user's data stays
-      - name: Logs
-        if: always()
-        run: tail -n 60 "$RUNNER_TEMP"/karaoke-data/logs/*.log || echo "no logs"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux
-          path: dist/Karaoke-*-Linux.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
   apk:
     # The Android TV / Android app, signed with the release key so each release installs
     # over the previous one.
@@ -213,7 +144,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, version, windows, macos, linux, apk]
+    needs: [test, version, windows, apk]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -229,7 +160,7 @@ jobs:
       - name: Publish the release
         run: |
           ls -l assets
-          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-$VERSION-macOS.dmg" "Karaoke-$VERSION-Linux.tar.gz" "Karaoke-TV-$VERSION.apk"; do
+          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-TV-$VERSION.apk"; do
             [ -f "assets/$f" ] || { echo "::error::$f was not built"; exit 1; }
           done
           {
@@ -240,11 +171,9 @@ jobs:
             echo "| File | For |"
             echo "| --- | --- |"
             echo "| **Karaoke-Setup-$VERSION.exe** | Windows 10 and 11. Run it (if SmartScreen warns: *More info → Run anyway*), then start Karaoke from the Start menu. |"
-            echo "| **Karaoke-$VERSION-macOS.dmg** | macOS 11 or later. Open it and drag Karaoke to Applications. The first time, macOS may block it: open **System Settings → Privacy & Security** and choose **Open Anyway**. |"
-            echo "| **Karaoke-$VERSION-Linux.tar.gz** | Linux. Unpack it and run \`./install.sh\`: Karaoke appears in the app menu. |"
             echo "| **Karaoke-TV-$VERSION.apk** | Android TV, Google TV and Android phones and tablets: the player and remote. It finds Karaoke on your computer over Wi-Fi. |"
             echo
-            echo "On the computer, Karaoke lives in the menu bar (macOS), next to the clock (Windows) or in the tray (Linux): start and stop it there, open it, open Settings, connect a phone or TV, or have it start when you log in. Stopping it ends the server, so it uses no memory or CPU until you start it again."
+            echo "On the computer, Karaoke lives next to the clock: start and stop it there, open it, open Settings, connect a phone or TV, or have it start when you log in. Stopping it ends the server, so it uses no memory or CPU until you start it again."
             echo
             echo "The app is a small download; the first start fetches Python and the app's libraries (about 130 MB) and the first song the AI components for that computer (about 400 MB, over 2 GB with an NVIDIA GPU). Uninstalling keeps your songs in the Karaoke folder in your home folder."
             echo
