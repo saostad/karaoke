@@ -225,6 +225,44 @@ FIELDS: tuple[Field, ...] = (
     Field("vad_min_gap", "Shortest pause between passages (s)", 1.5, "float",
           "Pauses shorter than this stay inside one passage.", min=0.2, max=10.0,
           group="Transcription"),
+    # Word check
+    Field("words_check", "Fix misheard words with the song's real lyrics", True, "bool",
+          "After transcribing, looks for the song's lyrics in the description of its YouTube "
+          "video and on LRCLIB (lrclib.net, a free lyrics database), and writes the words the "
+          "AI misheard the way the lyrics do. What was sung and when still comes from the "
+          "recording. Only the song's title and artist are sent, to LRCLIB and YouTube's "
+          "search.", group="Word check"),
+    Field("words_check_min_match", "Lyrics must match at least", 0.4, "float",
+          "How much of what the AI heard the lyrics found must explain before they are used "
+          "(0.4 = 40%). On 9 test songs the right lyrics scored 0.83 to 0.96 and other songs' "
+          "lyrics 0.04 at most.", min=0.1, max=0.95, group="Word check"),
+    Field("words_check_good_match", "Stop searching at a match of", 0.75, "float",
+          "Lyrics that match this well are used at once. Below it, the search goes on and the "
+          "best match is used.", min=0.1, max=1.0, group="Word check"),
+    Field("words_check_min_line", "Each line must match at least", 0.4, "float",
+          "A line of the lyrics that matches what was heard there less than this is not used; "
+          "that part stays as the AI heard it.", min=0.0, max=1.0, group="Word check"),
+    Field("words_check_added_words", "Add up to this many missed words in a row", 2, "int",
+          "Words the AI missed inside a line it heard are added from the lyrics. Longer gaps "
+          "are left alone: the singer may have skipped them.", min=0, max=10,
+          group="Word check"),
+    Field("words_check_extra_letters", "Remove made-up words of up to this many letters", 3,
+          "int", "A word this short that the AI heard in the middle of a line, but that the "
+          "line doesn't have, is removed. Longer ones stay. 0 keeps them all.", min=0, max=10,
+          group="Word check"),
+    Field("words_check_searches", "Most searches per song", 12, "int",
+          "LRCLIB lists Persian songs in Latin letters with varying spellings, so several are "
+          "tried, about 3 per second. Most songs need 1 to 5.", min=1, max=50,
+          group="Word check"),
+    Field("words_check_youtube_results", "YouTube results to learn spellings from", 8, "int",
+          "When the song's own title finds nothing, YouTube is searched for it and the titles "
+          "of other uploads are tried. 0 turns this off.", min=0, max=30, group="Word check"),
+    Field("words_check_youtube_length", "Only uploads of about the same length", 0.15, "float",
+          "How much longer or shorter another upload may be to count as the same song "
+          "(0.15 = 15%).", min=0.0, max=1.0, group="Word check"),
+    Field("words_check_timeout", "Wait for an answer (seconds)", 15.0, "float",
+          "How long to wait for LRCLIB before going on without checking the words.",
+          min=2.0, max=120.0, group="Word check"),
     # Alignment
     Field("align_enabled", "Refine word timing with forced alignment", True, "bool",
           "Re-times the lyrics against the isolated vocals with a Persian CTC model.",

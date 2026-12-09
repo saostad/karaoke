@@ -255,7 +255,7 @@ def align(em: Emissions, lyrics: Lyrics, min_score: float) -> tuple[Lyrics, Alig
         times, score = res
         filled = iter(_fill(times))
         for ln in lyrics.lines:
-            out_lines.append(Line([Word(w.text, *next(filled)) for w in ln.words]))
+            out_lines.append(Line([Word(w.text, *next(filled), w.line_end) for w in ln.words]))
         stats.aligned_lines = len(out_lines)
         stats.mean_score = score
         _smooth(out_lines)
@@ -270,12 +270,12 @@ def align(em: Emissions, lyrics: Lyrics, min_score: float) -> tuple[Lyrics, Alig
         res = _align_words(em, ln.words, t0, t1) if t1 > t0 else None
         if res is None or res[1] < min_score:
             stats.kept_lines.append(idx)
-            new = Line([Word(w.text, w.start, w.end) for w in ln.words])
+            new = Line([Word(w.text, w.start, w.end, w.line_end) for w in ln.words])
         else:
             times, score = res
             scores.append(score)
-            new = Line([Word(w.text, a, b) for w, (a, b) in zip(ln.words, _fill(times),
-                                                                strict=True)])
+            new = Line([Word(w.text, a, b, w.line_end)
+                        for w, (a, b) in zip(ln.words, _fill(times), strict=True)])
             stats.aligned_lines += 1
         for w in new.words:  # never overlap the previous line (kept lines use rough times)
             if w.start is not None and w.start < prev_end:

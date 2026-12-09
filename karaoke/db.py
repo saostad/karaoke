@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS songs (
 );
 CREATE TABLE IF NOT EXISTS steps (
     song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,                      -- download | extract | separate | transcribe | align
+    name TEXT NOT NULL,                      -- one of STEP_NAMES
     status TEXT NOT NULL,                    -- pending | running | done | skipped | error
     started_at REAL,
     finished_at REAL,
@@ -41,15 +41,29 @@ CREATE TABLE IF NOT EXISTS lyrics (
     song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
     data TEXT NOT NULL,
-    source TEXT NOT NULL,                    -- whisper | aligner | human | agent | file
-    model TEXT,
+    source TEXT NOT NULL,                    -- whisper | reference | aligner | human | agent | file
+    model TEXT,                              -- AI model; for reference: where its words are from
     note TEXT,
     created_at REAL NOT NULL,
     PRIMARY KEY (song_id, version)
 );
+-- The song's real lyrics, which the heard words are checked against (correct.py, lookup.py).
+CREATE TABLE IF NOT EXISTS reference_lyrics (
+    song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,                  -- lrclib | video (its description) | human | agent
+    text TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    artist TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    model TEXT,                              -- the AI model, when an agent supplied them
+    score REAL,                              -- 0..1 match with the heard words; NULL: not compared
+    used INTEGER NOT NULL DEFAULT 0,         -- the current words were fixed with this one
+    created_at REAL NOT NULL,
+    PRIMARY KEY (song_id, provider)
+);
 """
 
-STEP_NAMES = ("download", "extract", "separate", "transcribe", "align")
+STEP_NAMES = ("download", "extract", "separate", "transcribe", "correct", "align")
 
 
 class DB:
@@ -71,6 +85,9 @@ class DB:
         # Songs from before the download step existed came from files.
         c.execute("INSERT OR IGNORE INTO steps (song_id, name, status)"
                   " SELECT id, 'download', 'skipped' FROM songs")
+        # ... and from before the words were checked: not done unless asked for.
+        c.execute("INSERT OR IGNORE INTO steps (song_id, name, status)"
+                  " SELECT id, 'correct', 'skipped' FROM songs")
 
     def conn(self) -> sqlite3.Connection:
         c = getattr(self._local, "conn", None)
@@ -198,6 +215,30 @@ class DB:
             "SELECT version, source, model, note, created_at FROM lyrics WHERE song_id=?"
             " ORDER BY version DESC", (song_id,)).fetchall()
         return [dict(r) for r in rows]
+
+
+    # reference lyrics ----------------------------------------------------------------
+    def save_reference(self, song_id: str, provider: str, text: str, title: str = "",
+                       artist: str = "", url: str = "", model: str | None = None) -> None:
+        self.write("INSERT OR REPLACE INTO reference_lyrics (song_id, provider, text, title,"
+                   " artist, url, model, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                   (song_id, provider, text, title, artist, url, model, time.time()))
+
+    def use_reference(self, song_id: str, provider: str | None, score: float | None) -> None:
+        """Mark the reference the current words were fixed with (None: not fixed)."""
+        self.write("UPDATE reference_lyrics SET used=(provider IS ?),"
+                   " score=CASE WHEN provider IS ? THEN ? ELSE score END WHERE song_id=?",
+                   (provider, provider, score, song_id))
+
+    def references(self, song_id: str) -> list[dict[str, Any]]:
+        rows = self.conn().execute("SELECT * FROM reference_lyrics WHERE song_id=?"
+                                   " ORDER BY created_at DESC", (song_id,)).fetchall()
+        return [dict(r) | {"used": bool(r["used"])} for r in rows]
+
+    def delete_references(self, song_id: str, providers: tuple[str, ...]) -> None:
+        marks = ",".join("?" * len(providers))
+        self.write(f"DELETE FROM reference_lyrics WHERE song_id=? AND provider IN ({marks})",
+                   (song_id, *providers))
 
 
 class VersionConflict(Exception):

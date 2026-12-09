@@ -37,6 +37,7 @@ class Word:
     text: str
     start: float | None = None
     end: float | None = None
+    line_end: bool = False  # the song's lyrics end a line here (a hint for split_for_display)
 
 
 @dataclass
@@ -72,7 +73,7 @@ class Lyrics:
     def to_dict(self) -> dict[str, Any]:
         return {
             "lines": [
-                {"start": ln.start, "end": ln.end, "words": [asdict(w) for w in ln.words]}
+                {"start": ln.start, "end": ln.end, "words": [_word_dict(w) for w in ln.words]}
                 for ln in self.lines
             ]
         }
@@ -98,10 +99,18 @@ class Lyrics:
                     raise ValueError(f"line {i} word {j}: end is before start")
                 words.append(Word(str(raw["text"]).strip(),
                                   None if start is None else float(start),
-                                  None if end is None else float(end)))
+                                  None if end is None else float(end),
+                                  bool(raw.get("line_end"))))
             if words:
                 lines.append(Line(words))
         return cls(lines)
+
+
+def _word_dict(w: Word) -> dict[str, Any]:
+    d = asdict(w)
+    if not w.line_end:
+        del d["line_end"]
+    return d
 
 
 # Builders -------------------------------------------------------------------------------
@@ -159,6 +168,22 @@ def split_into_lines(words: list[Word], max_words: int, gap_seconds: float = 0.8
     if current:
         lines.append(Line(current))
     return lines
+
+
+def split_for_display(lines: list[Line], max_words: int, balance_weight: float) -> list[Line]:
+    """Passages as lines for the screen: the song's own lines where they are known
+    (Word.line_end), and lines longer than max_words split at the singer's pauses."""
+    own: list[Line] = []
+    for ln in lines:
+        current: list[Word] = []
+        for w in ln.words:
+            current.append(Word(w.text, w.start, w.end))
+            if w.line_end:
+                own.append(Line(current))
+                current = []
+        if current:
+            own.append(Line(current))
+    return resplit_at_pauses(own, max_words, balance_weight)
 
 
 def resplit_at_pauses(lines: list[Line], max_words: int, balance_weight: float = 0.08,

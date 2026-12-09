@@ -24,7 +24,7 @@ def _pipeline(service, monkeypatch, released):
 
     pipe = Pipeline(service)
     monkeypatch.setattr(memory, "release_models", lambda: released.append(True) or 0)
-    for name in ("extract", "separate", "transcribe", "align"):
+    for name in ("extract", "separate", "transcribe", "correct", "align"):
         monkeypatch.setattr(pipe, f"_step_{name}", lambda ctx: {})
     return pipe
 
@@ -33,7 +33,7 @@ def test_pipeline_frees_models_after_every_step(service, tone_mp3, monkeypatch):
     song = service.add_file(tone_mp3, enqueue=False)
     released: list[bool] = []
     _pipeline(service, monkeypatch, released)._process(song["id"], "extract")
-    assert len(released) == 4
+    assert len(released) == 5
     assert service.db.song(song["id"])["status"] == "ready"
 
 

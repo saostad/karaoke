@@ -3,11 +3,13 @@
 # Karaoke
 
 A local karaoke maker for Persian songs. Paste a YouTube link (or give it your music or video
-files) and press **Make karaoke**. It downloads the song, removes the singer's voice, writes down the lyrics, times every
-word, and shows them on screen as the song plays: the current word fills in yellow, right to left.
+files) and press **Make karaoke**. It downloads the song, removes the singer's voice, writes down the lyrics, fixes
+misheard words with the song's real lyrics, times every word, and shows them on screen as the song plays: the current word fills in yellow, right to left.
 
-Everything runs on your own computer. Nothing is uploaded anywhere; the only network use is
-downloading the songs you link and the AI models (once).
+Everything runs on your own computer, and your songs never leave it. The network is used to
+download the songs you link and the AI models (once), and to look up each song's lyrics: its
+title and artist are sent as search words to [LRCLIB](https://lrclib.net) and, if needed,
+YouTube (Settings → Word check turns this off).
 
 ## How it works
 
@@ -17,7 +19,8 @@ downloading the songs you link and the AI models (once).
 | 1. Read | Opens the audio or video file | ffmpeg |
 | 2. Split vocals | Separates the singer from the music | [demucs-mlx](https://github.com/ssmall256/demucs-mlx) 1.6.1 (Demucs htdemucs_ft on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
 | 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
-| 4. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
+| 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database |
+| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
 ### Transcription accuracy (measured 2026-12-08)
 
@@ -50,10 +53,36 @@ Also reviewed: Qwen3-ASR (handles singing, but Farsi FLEURS WER ≈ 30% and its 
 Persian), Meta Omnilingual ASR (Persian, no timestamps), gooya-v1.4 (top of the Open Persian
 ASR leaderboard but not publicly downloadable).
 
-Machine transcription of singing still makes mistakes, so check each song. Open the
-song's **✎ Lyrics** page, fix the words (or paste lyrics you found online), and press **Save &
-re-time**. The app re-times your corrected text against the singer automatically. If you
-already have the lyrics, put a `.txt` (one line per lyric line) or `.lrc` file next to the
+### Fixing misheard words
+
+The speech model often writes a word that sounds like the right one (افل for قفل). So after
+transcribing, the app looks for the song's lyrics (`karaoke/lookup.py`) and matches them to what
+was heard, letter by letter (`karaoke/correct.py`). What was sung, and when, still comes from the
+recording; only the writing of the words comes from the lyrics. Repeated choruses the lyrics
+leave out are fixed too, words that aren't in the lyrics stay as heard, and the song's own line
+breaks are used on screen.
+
+A search result is never trusted by its title: lyrics are used only if they match what was heard
+(Settings → Word check). Measured 2026-12-09:
+
+| | |
+| --- | --- |
+| Match of the right lyrics / of other songs' lyrics (9 test songs) | 0.83–0.96 / 0.04 at most |
+| Letters wrong, as heard → fixed, compared with LRCLIB's lyrics (9 test songs) | 12.8% → 4.9% (what is left is mostly lines the model didn't hear at all) |
+| Words where LRCLIB differs from the lyrics in the video's description (22 songs) | 2.3%, many of them only spelling |
+| Songs found by a Persian-only title (37 well-known songs LRCLIB has) | 35 |
+| Line starts compared with LRCLIB's times, as heard → fixed (median, 9 songs) | 0.22 s → 0.23 s |
+
+LRCLIB lists Persian songs in Latin letters with varying spellings, so when a song's own title
+finds nothing, the titles of other uploads on YouTube are tried.
+
+The song's **✎ Lyrics** page shows where the lyrics came from and every place that was fixed. If
+none were found, paste them there and press **Fix words from this text**. To undo, press **Use**
+next to an earlier version.
+
+Some mistakes can remain, so check each song. To change words yourself, edit them on the **✎
+Lyrics** page and press **Save & re-time**: the app uses exactly your text and re-times it against
+the singer. If you already have the lyrics, put a `.txt` (one line per lyric line) or `.lrc` file next to the
 song with the same name, and the transcription step is skipped.
 
 ## Install (Windows, macOS, Linux)

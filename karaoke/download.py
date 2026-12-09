@@ -47,6 +47,7 @@ class Downloaded:
     subtitles: Path | None  # .lrc made from uploaded subtitles, if any
     subtitle_lang: str | None
     warnings: list[str]
+    description: str = ""  # the video's; some artists put the lyrics there
 
 
 def find_url(text: str) -> str | None:
@@ -175,6 +176,17 @@ def lookup(url: str, settings) -> Lookup:
     return out
 
 
+def search(words: str, limit: int, settings) -> list[LinkInfo]:
+    """The videos YouTube finds for these words."""
+    import yt_dlp
+
+    opts = _base_opts(settings, _Logger()) | {"skip_download": True, "extract_flat": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = _run(lambda: ydl.extract_info(f"ytsearch{limit}:{words}", download=False),
+                    "YouTube search failed")
+    return [_link_info(e) for e in (info or {}).get("entries") or [] if e]
+
+
 def download(url: str, dest_dir: Path, settings) -> Downloaded:
     """Download one video's media (and uploaded lyrics subtitles) into dest_dir."""
     import yt_dlp
@@ -221,7 +233,8 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
         if subs_path:
             break
     return Downloaded(media=media, info=_link_info(info), subtitles=subs_path,
-                      subtitle_lang=subs_lang, warnings=logger.warnings)
+                      subtitle_lang=subs_lang, warnings=logger.warnings,
+                      description=str(info.get("description") or ""))
 
 
 _CUE = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->")

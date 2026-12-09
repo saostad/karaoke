@@ -18,7 +18,8 @@ from .media import MEDIA_EXTS, MediaError, probe
 
 log = logging.getLogger(__name__)
 
-LYRICS_SOURCES = ("whisper", "aligner", "human", "agent", "file")
+LYRICS_SOURCES = ("whisper", "reference", "aligner", "human", "agent", "file")
+SUPPLIED = ("human", "agent")  # who can supply the lyrics to check the words against
 
 
 class ServiceError(Exception):
@@ -190,6 +191,7 @@ class Service:
             "steps": self.db.steps(song_id),
             "lyrics": lyr,
             "lyrics_history": self.db.lyrics_history(song_id),
+            "reference": self._reference(song_id),
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
         }
 
@@ -230,9 +232,7 @@ class Service:
         self._song(song_id)
         try:
             if "text" in payload and "lines" not in payload:
-                text = str(payload["text"])
-                lyrics = from_lrc(text) if re.search(r"^\[\d+:\d", text, re.M) else \
-                    from_plain_text(text)
+                lyrics = self._parse_text(str(payload["text"]))
             else:
                 lyrics = Lyrics.from_dict(payload)
         except ValueError as exc:
@@ -249,6 +249,63 @@ class Service:
         if realign:
             self.process(song_id, "align")
         return {"version": version, "timed": lyrics.timed, "realign": realign}
+
+    def check_words(self, song_id: str, text: str | None = None, source: str = "human",
+                    model: str | None = None) -> dict[str, Any]:
+        """Fix misheard words (again) with the song's real lyrics, keeping what was sung.
+
+        text: the lyrics, from a person or an agent; repeated parts can be left out. Without
+        it they are looked up online. The result is a new lyrics version.
+        """
+        self._song(song_id)
+        if self.db.lyrics(song_id) is None:
+            raise ServiceError("This song has no words to check yet; process it first", 409)
+        if source not in SUPPLIED:
+            raise ServiceError(f"source must be one of {', '.join(SUPPLIED)}")
+        if text is not None:
+            lyrics = self._parse_text(str(text))
+            if not lyrics.lines:
+                raise ServiceError("Paste the song's lyrics first")
+        self.db.delete_references(song_id, SUPPLIED)
+        if text is not None:
+            self.db.save_reference(song_id, source, lyrics.plain_text(), model=model)
+        return self.process(song_id, "correct")
+
+    def before_check(self, song_id: str) -> dict[str, Any] | None:
+        """The newest lyrics as they were heard, typed or read from a file, before any word
+        check or timing. A check starts from these, not from the last check's result, and not
+        from timed lines: timing a whole passage once is better than its lines again (line
+        starts 0.23 s off instead of 0.45 s on 9 songs, 2026-12-09)."""
+        version = next((h["version"] for h in self.db.lyrics_history(song_id)
+                        if h["source"] not in ("reference", "aligner")), None)
+        return None if version is None else self.db.lyrics(song_id, version)
+
+    def words_from(self, song_id: str) -> str | None:
+        """Who the current words come from, before any check or timing: whisper, human..."""
+        before = self.before_check(song_id)
+        return before and before["source"]
+
+    def _reference(self, song_id: str) -> dict[str, Any] | None:
+        """The lyrics the current words were fixed with, or None if they were not."""
+        last = [h["source"] for h in self.db.lyrics_history(song_id)[:2]]  # newest first
+        if last[:1] != ["reference"] and last != ["aligner", "reference"]:
+            return None
+        return next((r for r in self.db.references(song_id) if r["used"]), None)
+
+    def restore_lyrics(self, song_id: str, version: int, expected_version: int | None = None
+                       ) -> dict[str, Any]:
+        """Make an earlier version the current one again, as a new version."""
+        self._song(song_id)
+        old = self.db.lyrics(song_id, version)
+        if old is None:
+            raise ServiceError(f"These lyrics have no version {version}", 404)
+        return self.save_lyrics(song_id, old["data"], old["source"], old["model"],
+                                expected_version, f"{old['note'] or ''} (version {version} "
+                                "again)".strip(), realign=old["source"] != "aligner")
+
+    @staticmethod
+    def _parse_text(text: str) -> Lyrics:
+        return from_lrc(text) if re.search(r"^\[\d+:\d", text, re.M) else from_plain_text(text)
 
     def set_offset(self, song_id: str, offset_ms: int) -> dict[str, Any]:
         self._song(song_id)

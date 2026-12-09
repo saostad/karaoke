@@ -1,6 +1,7 @@
 """Background worker that runs the processing steps for one song at a time.
 
-Steps: extract -> separate -> transcribe -> align. Every step's status, timing, error and
+Steps: download -> extract -> separate -> transcribe -> correct (fix misheard words with the
+song's real lyrics) -> align. Every step's status, timing, error and
 details are stored in the database so the UI (or an agent) can see exactly where a song is.
 """
 
@@ -21,14 +22,16 @@ import numpy as np
 import soundfile as sf
 
 from . import align as align_mod
-from . import download, media, memory, separate, transcribe
-from .db import STEP_NAMES
+from . import correct, download, lookup, media, memory, separate, transcribe
+from .db import STEP_NAMES, VersionConflict
 from .device import torch_device
-from .lyrics import Lyrics, from_lrc, from_plain_text, resplit_at_pauses
-from .service import Service
+from .lyrics import Lyrics, from_lrc, from_plain_text, split_for_display
+from .service import SUPPLIED, Service
 
 log = logging.getLogger(__name__)
 STEPS = STEP_NAMES
+REFERENCE_LABEL = {"lrclib": "LRCLIB", "video": "the video's description",
+                   "human": "you", "agent": "an agent"}
 ESTIMATED = "estimated timing"  # lyrics note: word times spread evenly, alignment pending
 
 
@@ -259,7 +262,7 @@ class Pipeline:
         # Notices describe the current result; every run re-creates the ones that still apply.
         self.db.update_song(song_id, status="processing", error=None, notices=[])
         start = STEPS.index(from_step)
-        ctx: dict = {"song": song, "dir": self.svc.song_dir(song_id)}
+        ctx: dict = {"song": song, "dir": self.svc.song_dir(song_id), "from_step": from_step}
         ctx["dir"].mkdir(parents=True, exist_ok=True)
         for name in STEPS[start:]:
             step_fn = getattr(self, f"_step_{name}")
@@ -304,7 +307,7 @@ class Pipeline:
     def _save_split_estimate(self, song_id: str, current: dict, lyrics: Lyrics) -> None:
         """Without alignment, still break whole passages into display-sized lines."""
         st = self.svc.settings
-        split = resplit_at_pauses(lyrics.lines, st["max_words_per_line"],
+        split = split_for_display(lyrics.lines, st["max_words_per_line"],
                                   st["line_balance_weight"])
         self.db.save_lyrics(song_id, Lyrics(split).to_dict(), current["source"],
                             current["model"], f"{ESTIMATED}, split into lines", None)
@@ -334,6 +337,9 @@ class Pipeline:
                   "artist": got.info.artist or song["artist"]}
         if got.subtitles:
             fields["lyrics_path"] = str(got.subtitles)
+        if got.description.strip():
+            self.db.save_reference(song["id"], "video", got.description, fields["title"],
+                                   fields["artist"] or "", song["source_url"])
         self.db.update_song(song["id"], **fields)
         ctx["song"] = self.db.song(song["id"])
         for w in got.warnings:
@@ -448,6 +454,105 @@ class Pipeline:
                 "empty_passages": stats.empty_chunks,
                 "made_up_passages": stats.implausible_chunks}
 
+    def _step_correct(self, ctx) -> dict:
+        """Fix misheard words with the song's real lyrics. Never fails the song: without
+        matching lyrics the words stay as heard, and the user is told."""
+        song, s = ctx["song"], self.svc.settings
+        song_id = song["id"]
+        current = self.db.lyrics(song_id)
+        if current is None:
+            raise StepError("No words to check")
+        if ctx["from_step"] == "correct":  # asked for: also for lyrics that were typed or timed
+            base = self.svc.before_check(song_id) or current
+        elif not s["words_check"]:
+            return {"_status": "skipped", "reason": "The word check is turned off in Settings"}
+        elif current["source"] != "whisper":
+            return {"_status": "skipped", "reason": "These lyrics were not written by the AI"}
+        else:
+            base = current
+        heard = Lyrics.from_dict(base["data"])
+        opts = lookup.LookupOptions(
+            min_match=s["words_check_min_match"], good_match=s["words_check_good_match"],
+            max_searches=s["words_check_searches"],
+            youtube_results=s["words_check_youtube_results"],
+            youtube_length=s["words_check_youtube_length"], timeout=s["words_check_timeout"],
+            match=correct.MatchOptions(min_line_score=s["words_check_min_line"],
+                                       max_added_words=s["words_check_added_words"],
+                                       max_extra_letters=s["words_check_extra_letters"]))
+        refs = {r["provider"]: r for r in self.db.references(song_id)}
+        supplied = next((refs[p] for p in SUPPLIED if p in refs), None)
+        if supplied is not None:
+            found, search = self._compare_supplied(heard, supplied, opts)
+        else:
+            found, search = lookup.find(
+                heard, lookup.Song(song["title"], song["artist"], song["duration"],
+                                   refs.get("video", {}).get("text", "")), opts,
+                lambda words, n: self.svc.downloader.search(words, n, s), self.lyrics_site(opts))
+        detail = {"searches": search.queries, "compared": search.compared,
+                  "problems": search.problems, "checked_version": base["version"]}
+        if found is None:
+            return detail | self._words_not_checked(ctx, search, supplied is not None)
+        ref, score = found.reference, found.match.score
+        fixed = correct.fix(heard, found.match, opts.match)
+        where = REFERENCE_LABEL[ref.provider]
+        note = f"{len(fixed.changes)} places fixed with lyrics from {where}"
+        if (base["note"] or "").startswith(ESTIMATED):
+            note = f"{ESTIMATED}; {note}"
+        try:
+            version = self.db.save_lyrics(song_id, fixed.lyrics.to_dict(), "reference",
+                                          ref.model or where, note, current["version"])
+        except VersionConflict:
+            log.warning("lyrics edited while their words were checked; keeping the edit",
+                        extra={"fallback": True, "song_id": song_id})
+            self._add_notice(song_id, "The lyrics were edited while their words were being "
+                             "checked, so the edit was kept and the check was not used.")
+            return detail | {"_status": "skipped", "fallback": True,
+                             "reason": "The lyrics were edited meanwhile"}
+        if supplied is None and ref.provider != "video":
+            self.db.save_reference(song_id, ref.provider, ref.text, ref.title, ref.artist,
+                                   ref.url)
+        self.db.use_reference(song_id, ref.provider, score)
+        log.info("misheard words fixed", extra={
+            "song_id": song_id, "provider": ref.provider, "match": round(score, 2),
+            "changes": len(fixed.changes)})
+        return detail | {"provider": ref.provider, "from": where, "title": ref.title,
+                         "artist": ref.artist, "url": ref.url, "match": round(score, 2),
+                         "version": version, "words_not_in_lyrics": fixed.unmatched_words,
+                         "changes": [{"at": c.at, "heard": c.heard, "fixed": c.fixed}
+                                     for c in fixed.changes]}
+
+    def lyrics_site(self, opts: lookup.LookupOptions) -> lookup.Lrclib:  # replaced in tests
+        return lookup.Lrclib(opts.timeout)
+
+    @staticmethod
+    def _compare_supplied(heard: Lyrics, row: dict, opts: lookup.LookupOptions
+                          ) -> tuple[lookup.Found | None, lookup.Search]:
+        ref = lookup.Reference(row["text"], row["provider"], model=row["model"])
+        m = correct.match(heard, ref.lyrics(), opts.match)
+        ok = m.score >= opts.min_match
+        return (lookup.Found(ref, m) if ok else None,
+                lookup.Search(compared=1, best_score=m.score))
+
+    def _words_not_checked(self, ctx, search: lookup.Search, supplied: bool) -> dict:
+        song_id = ctx["song"]["id"]
+        ctx["words_unchanged"] = True
+        if supplied:
+            why = (f"the lyrics you gave match only {search.best_score:.0%} of what is sung. "
+                   "Are they for this song?")
+            hint = ""
+        elif search.problems:
+            why, hint = f"{'; '.join(search.problems)}.", " Try again from the lyrics page."
+        else:
+            why = "no matching lyrics were found online."
+            hint = " If you have them, paste them on the lyrics page."
+        log.warning("words not checked; keeping them as they were",
+                    extra={"fallback": True, "song_id": song_id, "searches": search.queries,
+                           "best_match": round(search.best_score, 2),
+                           "problems": search.problems})
+        self._add_notice(song_id, f"Words not checked: {why}{hint}")
+        return {"_status": "skipped", "fallback": True, "reason": f"Words not checked: {why}",
+                "best_match": round(search.best_score, 2)}
+
     def _step_align(self, ctx) -> dict:
         song_id = ctx["song"]["id"]
         s = self.svc.settings
@@ -455,8 +560,11 @@ class Pipeline:
         if current is None:
             raise StepError("No lyrics to align")
         lyrics = Lyrics.from_dict(current["data"])
-        estimated = current.get("note") == ESTIMATED
-        rough = "estimated" if estimated else current["source"]
+        if ctx.get("words_unchanged") and current["source"] == "aligner":
+            return {"_status": "skipped", "reason": "The words did not change"}
+        fixed = current["source"] == "reference"
+        estimated = (current.get("note") or "").startswith(ESTIMATED)
+        rough = "estimated" if estimated else "earlier" if fixed else current["source"]
         if not s["align_enabled"]:
             if not lyrics.timed:
                 raise StepError("These lyrics have no timing. Turn on forced alignment in "
@@ -473,7 +581,9 @@ class Pipeline:
             em = align_mod.compute_emissions(self._vocals16k(ctx), s["align_model"], device,
                                              s["align_chunk_seconds"])
             dropped: list = []
-            if current["source"] == "whisper" and s["align_min_heard"] > 0:
+            heard_by_ai = current["source"] == "whisper" or (
+                fixed and self.svc.words_from(song_id) == "whisper")
+            if heard_by_ai and s["align_min_heard"] > 0:
                 # Only machine transcriptions: never remove lines a person or a file provided.
                 lyrics, dropped = align_mod.drop_unheard(em, lyrics, s["align_min_heard"])
                 if not lyrics.lines:
@@ -489,7 +599,7 @@ class Pipeline:
                         exc_info=True)
             self._add_notice(song_id, "Word timing could not be refined by the aligner; "
                              f"showing the {rough} timing instead.")
-            if estimated:
+            if estimated or fixed:
                 self._save_split_estimate(song_id, current, lyrics)
             return {"_status": "skipped", "fallback": True,
                     "reason": f"Alignment failed ({type(exc).__name__}); kept {rough} timing"}
@@ -508,11 +618,12 @@ class Pipeline:
                                "lines": stats.kept_lines})
             self._add_notice(song_id, f"{len(stats.kept_lines)} of {len(lyrics.lines)} passages "
                              f"use {rough} timing (aligner was not confident).")
-        aligned = Lyrics(resplit_at_pauses(aligned.lines, s["max_words_per_line"],
+        aligned = Lyrics(split_for_display(aligned.lines, s["max_words_per_line"],
                                            s["line_balance_weight"]))
         version = self.db.save_lyrics(
             song_id, aligned.to_dict(), "aligner", em.model_id,
-            f"aligned from v{current['version']} ({current['source']})", None)
+            f"aligned from v{current['version']} "
+            f"({f'words checked with {current["model"]}' if fixed else current['source']})", None)
         return {"model": em.model_id, "version": version, "aligned_lines": stats.aligned_lines,
                 "kept_lines": stats.kept_lines,
                 "dropped_unheard": [{"at": t, "heard": r} for t, _, r in dropped],

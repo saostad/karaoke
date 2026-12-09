@@ -146,6 +146,13 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
 /* ----- editor ----- */
 .editor textarea { min-height: 50vh; direction: rtl; font-family: var(--fa); font-size: 18px;
   line-height: 1.9; }
+.wordcheck { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
+.wordcheck summary { cursor: pointer; color: var(--accent); }
+table.changes { width: 100%; border-collapse: collapse; margin-top: 8px; }
+table.changes th { text-align: start; font-size: 13px; color: var(--muted); }
+table.changes th.fa { text-align: right; }
+table.changes td, table.changes th { padding: 4px 8px; border-bottom: 1px solid var(--line); }
+table.changes td[dir] { font-family: var(--fa); font-size: 17px; text-align: right; }
 table.history { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.history td, table.history th { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); }
 

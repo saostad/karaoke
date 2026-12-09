@@ -192,4 +192,5 @@ def test_existing_library_gets_download_step_on_upgrade(data_dir):
     old.close()
     db = DB(data_dir / "old.db")
     assert db.song("a")["source_url"] is None
-    assert {s["name"]: s["status"] for s in db.steps("a")}["download"] == "skipped"
+    steps = {s["name"]: s["status"] for s in db.steps("a")}
+    assert steps["download"] == steps["correct"] == "skipped"

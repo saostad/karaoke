@@ -101,7 +101,7 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 // ---------- library ----------
-const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", align: "Time words" };
+const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", correct: "Check words", align: "Time words" };
 
 function songRow(s) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
@@ -467,7 +467,7 @@ function spatialMove(dir, selector, root = document) {
 const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
-  transcribe: "Writing the lyrics", align: "Timing the words" };
+  transcribe: "Writing the lyrics", correct: "Checking the words", align: "Timing the words" };
 let tvRuntime = null;  // AI components status from the last /api/songs (see aiCard)
 function preparing(song) {
   const steps = (song.steps || []).filter((s) => s.status !== "skipped");
@@ -600,7 +600,7 @@ async function viewTvLibrary() {
 
 function provenance(lyr) {
   if (!lyr) return "";
-  const who = { whisper: "Whisper", aligner: "Aligner", human: "You", agent: "Agent", file: "Lyrics file" }[lyr.source] || lyr.source;
+  const who = { whisper: "Whisper", reference: "Word check", aligner: "Aligner", human: "You", agent: "Agent", file: "Lyrics file" }[lyr.source] || lyr.source;
   return `${who}${lyr.model ? ` · ${lyr.model}` : ""}${lyr.note ? ` · ${lyr.note}` : ""} · v${lyr.version}`;
 }
 
@@ -937,28 +937,80 @@ function localStorageGet(k, dflt) { try { return localStorage.getItem(`karaoke.$
 function localStorageSet(k, v) { try { localStorage.setItem(`karaoke.${k}`, v); } catch {} }
 
 // ---------- lyrics editor ----------
+// What the word check (server: correct.py) did for this song: where the real lyrics came
+// from and every place it fixed, or why it didn't.
+function wordCheckCard(song) {
+  const step = (song.steps || []).find((s) => s.name === "correct");
+  const d = step?.detail || {}, ref = song.reference;
+  if (ref && d.changes) {
+    const song_ = [ref.artist, ref.title].filter(Boolean).join(" – ");
+    const from = ref.provider === "agent" && ref.model ? `an agent (${ref.model})` : d.from;
+    return `<div class="card wordcheck">
+      <div>✓ Words checked with lyrics from <b>${esc(from)}</b>${ref.provider === "lrclib" && song_ ? ` (<span dir="auto">${esc(song_)}</span>)` : ""}
+        · ${Math.round(d.match * 100)}% match · ${d.changes.length} ${d.changes.length === 1 ? "place" : "places"} fixed</div>
+      ${d.changes.length ? `<details><summary>Show what changed</summary><table class="changes">
+        <tr><th>At</th><th class="fa">The AI heard</th><th class="fa">The lyrics say</th></tr>
+        ${d.changes.map((c) => `<tr><td>${c.at == null ? "" : fmt(c.at)}</td><td dir="rtl">${esc(c.heard) || "<span class='muted'>(missed)</span>"}</td><td dir="rtl">${esc(c.fixed) || "<span class='muted'>(removed)</span>"}</td></tr>`).join("")}
+      </table></details>` : ""}
+      <div class="row"><button id="online">Look online again</button>
+        <span class="muted small">To undo, choose <b>Use</b> next to an earlier version under History.</span></div></div>`;
+  }
+  const why = step?.status === "done" ? "The lyrics were changed after their words were checked."
+    : step?.detail?.reason || "The words are as the AI heard them.";
+  return `<div class="card wordcheck"><div>${esc(why)} ${step?.detail?.fallback ? "If you have the lyrics, paste them below and press <b>Fix words from this text</b>." : ""}</div>
+    <div class="row"><button id="online">Find the real lyrics online and fix the words</button></div></div>`;
+}
+
 async function viewEditor(id) {
   const song = await api(`/api/songs/${id}`);
   const text = song.lyrics ? song.lyrics.data.lines.map((l) => l.words.map((w) => w.text).join(" ")).join("\n") : "";
   $app.innerHTML = `<div class="editor">
     <div class="row"><a class="btn" href="#/">←</a><h1 dir="auto" style="margin:0">${esc(song.title)}</h1></div>
     <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
-    You can also paste lyrics you found online, or an .lrc file.</p>
+    You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
     ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
+    ${song.lyrics ? wordCheckCard(song) : ""}
     <textarea id="txt" spellcheck="false" dir="rtl">${esc(text)}</textarea>
     <div class="row" style="margin-top:10px">
-      <button class="primary" id="save">Save &amp; re-time</button>
+      <button class="primary" id="save" title="Use exactly this text">Save &amp; re-time</button>
+      ${song.lyrics ? `<button id="fix" title="Keep what was sung; use this text only to correct misheard words">Fix words from this text</button>` : ""}
       <a class="btn" href="/api/songs/${id}/lyrics.lrc" download>Export .lrc</a>
       <span class="spacer"></span>
       ${song.status === "ready" ? `<a class="btn" href="#/play/${id}">▶ Sing</a>` : ""}
     </div>
     <h2>History</h2>
-    <table class="history"><tr><th>Ver</th><th>From</th><th>Model</th><th>Note</th><th>When</th></tr>
+    <table class="history"><tr><th>Ver</th><th>From</th><th>Model</th><th>Note</th><th>When</th><th></th></tr>
     ${song.lyrics_history.map((h) => `<tr><td>${h.version}</td><td>${esc(h.source)}</td><td>${esc(h.model || "")}</td>
-      <td>${esc(h.note || "")}</td><td>${new Date(h.created_at * 1000).toLocaleString()}</td></tr>`).join("")}
+      <td>${esc(h.note || "")}</td><td>${new Date(h.created_at * 1000).toLocaleString()}</td>
+      <td>${h.version === song.lyrics_version ? "current" : `<button data-version="${h.version}">Use</button>`}</td></tr>`).join("")}
     </table></div>`;
+  const $txt = document.getElementById("txt");
+  const start = async (path, json, done, failed) => {
+    try {
+      await api(`/api/songs/${id}/${path}`, { json });
+      toast(done, "ok");
+      location.hash = "#/";
+    } catch (e) {
+      if (e.status === 409 && json.expected_version) toast("These lyrics were changed elsewhere. Reload the page to see the latest version.", "err");
+      else report(e, failed);
+    }
+  };
+  document.getElementById("online")?.addEventListener("click", () =>
+    start("check-words", {}, "Looking for the real lyrics…", "Could not check the words"));
+  document.getElementById("fix")?.addEventListener("click", () => {
+    if ($txt.value.trim() === text.trim()) {
+      toast("Paste the song's lyrics over the text first, then press Fix words from this text.", "err");
+      return;
+    }
+    start("check-words", { text: $txt.value, source: "human" }, "Fixing the words…", "Could not fix the words");
+  });
+  document.querySelector("table.history").onclick = (ev) => {
+    const b = ev.target.closest("button[data-version]");
+    if (b) start("lyrics/restore", { version: Number(b.dataset.version), expected_version: song.lyrics_version },
+      `Using version ${b.dataset.version} again`, "Could not use that version");
+  };
   document.getElementById("save").onclick = async () => {
-    const body = { text: document.getElementById("txt").value, source: "human", expected_version: song.lyrics_version };
+    const body = { text: $txt.value, source: "human", expected_version: song.lyrics_version };
     try {
       await api(`/api/songs/${id}/lyrics`, { method: "PUT", json: body });
       toast("Saved. Re-timing the words now…", "ok");

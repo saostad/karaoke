@@ -248,6 +248,26 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                                expected_version=data.get("expected_version"),
                                note=data.get("note"), realign=data.get("realign"))
 
+    @app.post("/api/songs/{song_id}/check-words")
+    async def check_words(song_id: str, req: Request):
+        """Fix misheard words with the song's real lyrics. Body: {text?, source?, model?}.
+
+        Without text the lyrics are looked up online. Agents that found the lyrics send them
+        as text with source="agent" and their model id; the app decides what was misheard.
+        """
+        data = await body(req)
+        return svc.check_words(song_id, data.get("text"), data.get("source", "human"),
+                               data.get("model"))
+
+    @app.post("/api/songs/{song_id}/lyrics/restore")
+    async def restore_lyrics(song_id: str, req: Request):
+        data = await body(req)
+        try:
+            version = int(data.get("version"))
+        except (TypeError, ValueError) as exc:
+            raise ServiceError("version must be a number") from exc
+        return svc.restore_lyrics(song_id, version, data.get("expected_version"))
+
     @app.put("/api/songs/{song_id}/offset")
     async def put_offset(song_id: str, req: Request):
         data = await body(req)
@@ -279,6 +299,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             "steps": ["POST /api/songs/url {url} to add a YouTube video or playlist",
                       "GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
                       "GET /media/{id}/vocals.mp3 for isolated vocals",
+                      "POST /api/songs/{id}/check-words with the song's real lyrics as text, "
+                      "source='agent' and model, to fix misheard words and keep the timing "
+                      "(best when the 'correct' step found no lyrics online)",
                       "PUT /api/songs/{id}/lyrics with source='agent', model, "
                       "expected_version, and text or timed lines"],
         }
