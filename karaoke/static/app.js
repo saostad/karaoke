@@ -6,6 +6,7 @@ let settingsCache = null;
 
 // TV mode: the Android TV app opens /?tv=1. Big focusable UI driven by the remote's D-pad.
 const TV = new URLSearchParams(location.search).has("tv");
+const PHONE_APP = !TV && "KaraokeTV" in window;  // in the Android app on a phone or tablet
 if (TV) { document.body.classList.add("tv"); document.documentElement.classList.add("tv"); }
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
@@ -104,13 +105,34 @@ async function route() {
 }
 window.addEventListener("hashchange", route);
 
+// ---------- remote control: screens ----------
+// The TV and the computer that runs Karaoke wait on their song list for a phone's "Play
+// there". Only while the page is visible: one screen, and one connection, per computer.
+const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
+let playNow = null;  // the song a phone asked for: start it when its player opens
+function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
+function listenForSongs() {
+  if (!BIG_SCREEN) return () => {};
+  let es = null;
+  const update = () => {
+    es?.close(); es = null;
+    if (document.hidden) return;
+    es = new EventSource("/api/remote/events?screen=1");
+    es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "play_song") playSong(m.id); };
+  };
+  document.addEventListener("visibilitychange", update);
+  update();
+  return () => { document.removeEventListener("visibilitychange", update); es?.close(); };
+}
+
 // ---------- library ----------
 const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", correct: "Check words", align: "Time words" };
 
 const warnCount = (s) => `${s.notices.length} warning${s.notices.length === 1 ? "" : "s"}`;
 
 // Warnings (fallbacks, passages that could not be heard...) are behind the icon next to the
-// song's name, never on the player: nothing may cover the stage while someone sings.
+// song's name, for whoever looks after the songs (computer, phone). Not on the player, where
+// nothing may cover the stage, and not on the TV, which is for people who just want to sing.
 function songRow(s, warningsOpen = false) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
@@ -179,7 +201,7 @@ async function viewLibrary() {
   $app.innerHTML = `
     <div class="row"><h1>Songs</h1><span class="spacer"></span>
       <button id="scan">Scan inbox folder</button>
-      <button id="connect">📱 Use your phone</button></div>
+      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></div>
     <div id="connectBox"></div>
     <form class="linkbar" id="linkForm">
       <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
@@ -187,8 +209,9 @@ async function viewLibrary() {
     </form>
     <label class="drop" id="drop">
       <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
-      <strong>Drop music or video files here</strong>, or tap to choose.<br>
-      <span class="small">Works from your phone too. Persian songs are transcribed automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
+      ${PHONE_APP ? "<strong>Send music or video files</strong> from this phone: tap to choose."
+        : "<strong>Drop music or video files here</strong>, or tap to choose."}<br>
+      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}Persian songs are transcribed automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
@@ -222,11 +245,13 @@ async function viewLibrary() {
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
+      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }  // the app looks for it
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(refresh, 5000);
     }
   }
-  cleanup = () => { alive = false; clearTimeout(timer); };
+  const stopListening = listenForSongs();
+  cleanup = () => { alive = false; clearTimeout(timer); stopListening(); };
   refresh();
 
   songsEl.addEventListener("click", async (ev) => {
@@ -325,6 +350,8 @@ function sessionSet(k, v) {
 
 function openWhenReady(songs) {
   // Remember the first song this browser added so the library can open it once processed.
+  // Not in the phone app: there, songs are sent to be sung on the computer or the TV.
+  if (PHONE_APP) return;
   const first = (songs || []).find((s) => s.status !== "error");
   if (first) sessionSet("openWhenReady", first.id);
 }
@@ -361,6 +388,74 @@ async function viewAddLink(query) {
 }
 
 // ---------- player ----------
+// The context time that is leaving an output at performance.now() = now. It includes the
+// delay the device reports (Bluetooth headphones: often more than 0.1 s).
+function heardTime(ctx, now) {
+  const ts = ctx.getOutputTimestamp();
+  if (ts.contextTime > 0) return ts.contextTime + (now - ts.performanceTime) / 1000;
+  return ctx.currentTime - (ctx.outputLatency || 0);  // it has only just started
+}
+
+// The singer's headphones: the original song (music and voice, whatever the Singer slider
+// says) on a second output, in time with what the audience hears. Each output has its own
+// clock and delay, so the position is compared every SYNC_EVERY ms: small differences are
+// caught up by playing a touch faster or slower, large ones by starting again in place.
+const SYNC_EVERY = 1000, SYNC_OK = 0.006, SYNC_JUMP = 0.08, SYNC_RATE = 0.004;  // ms; s; s; share
+class HeadphoneMix {
+  constructor(player, ctx) {
+    this.player = player; this.ctx = ctx; this.sources = []; this.lead = 0; this.rate = 1;
+    this.gain = ctx.createGain(); this.gain.connect(ctx.destination);
+  }
+  // Where the song should be in the headphones now. lead: seconds ahead, for headphones that
+  // are later than the device says.
+  target(now) { return heardTime(this.player.ctx, now) - this.player.startedAt + this.lead; }
+  error(now) {
+    const heard = heardTime(this.ctx, now);
+    this.pos += (heard - this.at) * this.rate; this.at = heard;
+    return this.target(now) - this.pos;
+  }
+  start() {
+    this.stop();
+    if (!this.player.playing) return;
+    const now = performance.now(), begin = this.ctx.currentTime + 0.1;
+    const pos = this.target(now) + begin - heardTime(this.ctx, now);  // when `begin` is heard
+    const wait = Math.max(0, -pos);
+    this.sources = Object.values(this.player.buffers).filter((b) => pos < b.duration).map((b) => {
+      const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.gain);
+      s.start(begin + wait, Math.max(0, pos)); return s;
+    });
+    this.rate = 1; this.at = begin; this.pos = pos;
+    this.timer = setInterval(() => this.sync(), SYNC_EVERY);
+  }
+  sync() {
+    const err = this.error(performance.now());
+    if (Math.abs(err) > SYNC_JUMP) { this.start(); return; }
+    this.rate = Math.abs(err) < SYNC_OK ? 1 : 1 + Math.sign(err) * Math.min(SYNC_RATE, Math.abs(err) / (SYNC_EVERY / 1000));
+    for (const s of this.sources) s.playbackRate.value = this.rate;
+  }
+  stop() {
+    clearInterval(this.timer);
+    for (const s of this.sources) s.stop();
+    this.sources = [];
+  }
+  close() { this.stop(); return this.ctx.close(); }
+}
+
+// What to do with the chosen outputs, from the browser's device list. "" = the computer's
+// own choice. Never the same output for both: the audience would hear the original voice.
+function pickOutputs(devices, audienceId, headphonesId) {
+  const outs = devices.filter((d) => d.kind === "audiooutput" && d.label);
+  const real = outs.filter((d) => !["default", "communications"].includes(d.deviceId));
+  const system = outs.find((d) => d.deviceId === "default");
+  const systemId = system ? real.find((d) => system.label.endsWith(d.label))?.deviceId : undefined;
+  const has = (id) => real.some((d) => d.deviceId === id);
+  const audienceLost = !!audienceId && !has(audienceId);
+  const audience = audienceLost ? "" : audienceId;
+  const problem = !headphonesId ? "off" : !has(headphonesId) ? "missing"
+    : (audience || systemId) === headphonesId ? "same" : "";
+  return { real, systemId, audience, audienceLost, headphones: problem ? null : headphonesId, problem };
+}
+
 class StemPlayer {
   // Plays instrumental + vocals in perfect sync through Web Audio, with a vocal volume.
   constructor() {
@@ -369,6 +464,7 @@ class StemPlayer {
     this.gainI.connect(this.ctx.destination); this.gainV.connect(this.ctx.destination);
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
     this.onended = null;
+    this.headphones = null;  // a HeadphoneMix while the singer uses headphones
   }
   async load(urls, onProgress = null) {
     // onProgress(fraction) while downloading, then onProgress("decode") while decoding.
@@ -405,6 +501,7 @@ class StemPlayer {
   async play() {
     if (this.playing) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
+    if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
     const at = this.ctx.currentTime + 0.05;
     this.sources = [["instrumental", this.gainI], ["vocals", this.gainV]].map(([k, g]) => {
       const s = this.ctx.createBufferSource(); s.buffer = this.buffers[k]; s.connect(g);
@@ -414,15 +511,146 @@ class StemPlayer {
       if (this.playing && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
     };
     this.startedAt = at - this.offset; this.playing = true;
+    if (this.headphones) {
+      this.headphones.ctx.resume().catch((e) => report(e, "The headphones could not start"));
+      this.headphones.start();
+    }
   }
-  stopSources() { for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
+  stopSources() { this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
   pause() { if (!this.playing) return; this.offset = this.time; this.stopSources(); this.playing = false; }
   seek(t) {
     const was = this.playing; this.pause();
     this.offset = Math.max(0, Math.min(t, this.duration - 0.1));
     if (was) this.play();
   }
-  close() { this.stopSources(); this.ctx.close(); }
+  close() { this.stopSources(); this.headphones?.close(); this.headphones = null; this.ctx.close(); }
+}
+
+// The player's 🎧 button and panel: which output the singer's headphones and the audience
+// use, the headphones' volume and timing. Remembered in this browser, as outputs belong to
+// the computer it runs on. Returns { open(), close() }.
+function headphonePanel(player, button, panel) {
+  const saved = (k, dflt) => localStorageGet(`headphones.${k}`, dflt);
+  const save = (k, v) => localStorageSet(`headphones.${k}`, v);
+  let closed = false, problem = "off", devices = [], queue = Promise.resolve(), mixId = null;
+  const unsupported = !navigator.mediaDevices
+    ? `The browser only allows this on the computer that runs Karaoke: open it there with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>.`
+    : !("setSinkId" in AudioContext.prototype) ? "This browser can't play to two outputs at once. Open Karaoke in Chrome or Edge." : "";
+  const lead = (id) => Number(saved(`lead.${id}`, "0"));
+
+  async function apply() {
+    if (closed) return;
+    devices = await navigator.mediaDevices.enumerateDevices();
+    const name = saved("name", "Your headphones");
+    const before = problem, want = pickOutputs(devices, saved("audience", ""), saved("id", ""));
+    problem = want.problem;
+    if (want.headphones !== mixId && player.headphones) {  // first: never leave the voice on a wrong output
+      const old = player.headphones;
+      player.headphones = null; mixId = null;
+      await old.close();
+    }
+    if ((player.ctx.sinkId || "") !== want.audience) await player.ctx.setSinkId(want.audience);
+    if (want.audienceLost) {
+      console.warn("[karaoke] audience output missing; using the computer's default", { fallback: true });
+      toast("The audience's speakers are not connected. Using the computer's own sound output.", "err");
+      save("audience", "");
+    }
+    if (want.headphones && !player.headphones) {
+      const ctx = new AudioContext();
+      try { await ctx.setSinkId(want.headphones); } catch (e) { await ctx.close(); throw e; }
+      if (closed) { await ctx.close(); return; }
+      const mix = new HeadphoneMix(player, ctx);
+      mix.gain.gain.value = Number(saved("volume", "1")); mix.lead = lead(want.headphones) / 1000;
+      player.headphones = mix; mixId = want.headphones;
+      if (player.playing) { await ctx.resume(); mix.start(); }
+      if (before === "missing") toast(`${name} connected again`, "ok");
+    }
+    if (problem !== before) {
+      if (problem === "missing") toast(`${name} are not connected. The original song plays there again when they are.`, "err");
+      if (problem === "same") toast("The audience and the headphones use the same output. Press 🎧 and choose another one for the audience.", "err");
+    }
+    show();
+  }
+  // One change at a time; a failure is shown and the headphones stay off.
+  function update() {
+    queue = queue.then(apply).catch(async (e) => {
+      if (closed) return;  // left the player meanwhile; its outputs are closed
+      const old = player.headphones;
+      player.headphones = null; mixId = null; problem = "failed";
+      report(e, "Could not use that sound output");
+      await old?.close().catch((err) => report(err, "Could not stop the headphones"));
+      show();
+    });
+    return queue;
+  }
+  // Chrome lists the outputs (and their names) only to pages that may use the microphone.
+  async function allow() {
+    try {
+      const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mic.getTracks().forEach((t) => t.stop());
+    } catch (e) {
+      report(new Error(e.name === "NotAllowedError" ? "allow the microphone for this page in the browser's address bar, then try again."
+        : e.name === "NotFoundError" ? "the browser needs a microphone connected to show the sound outputs." : e.message), "Can't see your headphones");
+    }
+    await update();
+  }
+
+  function show() {
+    button.classList.toggle("on", !!player.headphones);
+    button.classList.toggle("bad", ["missing", "same", "failed"].includes(problem));
+    if (panel.hidden) return;
+    if (unsupported) { panel.innerHTML = `<h3>🎧 Singer's headphones</h3><p>${unsupported}</p>`; return; }
+    const { real, systemId } = pickOutputs(devices, "", "");
+    const id = saved("id", ""), audience = saved("audience", "");
+    const option = (value, label, chosen) => `<option value="${esc(value)}" ${value === chosen ? "selected" : ""}>${esc(label)}</option>`;
+    const system = real.find((d) => d.deviceId === systemId);
+    panel.innerHTML = `<h3>🎧 Singer's headphones</h3>
+      <p class="muted small">The singer hears the original song with the voice. The audience hears the music, with as much of the voice as 🎤 Singer allows.</p>
+      ${real.length ? `<label>Headphones <select data-hp="id">${option("", "Off", id)}${real.map((d) => option(d.deviceId, d.label, id)).join("")}
+          ${id && !real.some((d) => d.deviceId === id) ? option(id, `${saved("name", "Headphones")} (not connected)`, id) : ""}</select></label>
+        <label>Audience <select data-hp="audience">${option("", `Computer's choice${system ? ` (${system.label})` : ""}`, audience)}${real.map((d) => option(d.deviceId, d.label, audience)).join("")}</select></label>
+        ${problem === "same" ? `<div class="notice">Both use the same output, so the headphones are off. Choose another output for the audience.</div>` : ""}
+        ${problem === "missing" ? `<div class="notice">These headphones are not connected.</div>` : ""}
+        ${problem === "failed" ? `<div class="notice err">That output could not be used. Choose it again or pick another one.</div>` : ""}
+        ${id ? `<label>Volume <input type="range" data-hp="volume" min="0" max="100" value="${Math.round(Number(saved("volume", "1")) * 100)}"></label>
+        <div class="hp-lead" title="If the headphones are behind the speakers (Bluetooth), play them earlier">Timing
+          <span><button data-lead="-10">Later</button> <b>${lead(id)} ms</b> <button data-lead="10">Earlier</button></span></div>` : ""}`
+      : `<p>To find your headphones, the browser asks for the <b>microphone</b>: it shows sound outputs only to pages that may use it. Karaoke doesn't listen or record.</p>
+        <button class="primary" data-hp-allow>Find my headphones</button>`}`;
+  }
+  panel.onchange = (e) => {
+    const k = e.target.dataset.hp;
+    if (k !== "id" && k !== "audience") return;
+    save(k, e.target.value);
+    if (k === "id") save("name", devices.find((d) => d.deviceId === e.target.value)?.label || "");
+    problem = problem === "failed" ? "off" : problem;
+    update();
+  };
+  panel.oninput = (e) => {
+    if (e.target.dataset.hp !== "volume") return;
+    save("volume", String(e.target.value / 100));
+    if (player.headphones) player.headphones.gain.gain.value = e.target.value / 100;
+  };
+  panel.onclick = (e) => {
+    const by = e.target.closest("[data-lead]")?.dataset.lead;
+    if (by) {
+      const id = saved("id", ""), ms = Math.max(-500, Math.min(500, lead(id) + Number(by)));
+      save(`lead.${id}`, String(ms));
+      if (player.headphones) { player.headphones.lead = ms / 1000; player.headphones.start(); }
+      show();
+    }
+    if (e.target.closest("[data-hp-allow]")) allow();
+  };
+  button.onclick = () => { panel.hidden = !panel.hidden; show(); };
+  if (!unsupported) {
+    navigator.mediaDevices.addEventListener("devicechange", update);
+    update();
+  }
+  return {
+    isOpen: () => !panel.hidden,
+    hide: () => { panel.hidden = true; },
+    close: () => { closed = true; navigator.mediaDevices?.removeEventListener("devicechange", update); },
+  };
 }
 
 // ---------- TV ----------
@@ -439,6 +667,7 @@ const ICON = {
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
+  headphones: "M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0 1 14 0v1h-4v8h4c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9z",
   fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
   windowed: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
   video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
@@ -509,39 +738,18 @@ async function viewTvLibrary() {
       <div class="tvl-clock" id="tvClock">${clockText()}</div>
     </header>
     <section class="tvl-hero" id="hero"></section>
-    <aside class="tvl-warnings" id="warnings" hidden></aside>
     <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
-  const clock = document.getElementById("tvClock"), warnings = document.getElementById("warnings");
+  const clock = document.getElementById("tvClock");
   let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
-  let warningsId = null;  // the song whose warnings are open
   let lastPlayed = null;
   try { lastPlayed = sessionStorage.getItem("karaoke.tvLast"); } catch { /* per-viewer convenience only */ }
   const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
 
-  // ▲ on a song with warnings opens them; ▲ again, Back or another song closes them.
-  function showWarnings(song) {
-    warningsId = song ? song.id : null;
-    warnings.hidden = !song;
-    warnings.innerHTML = song ? `<h2>${icon("warn")}${warnCount(song)}</h2>
-      ${song.notices.map((n) => `<p dir="auto">${esc(n)}</p>`).join("")}
-      <div class="tvl-hint"><span class="key">▲</span> Close</div>` : "";
-  }
-  function toggleWarnings() {
-    const song = songs.find((x) => x.id === heroId);
-    showWarnings(warningsId === null && song?.status === "ready" && song.notices.length ? song : null);
-  }
-  window.karaokeBack = () => {
-    if (warningsId === null) return false;
-    showWarnings(null);
-    return true;
-  };
-
   function showHero(song) {
     if (!song || song.id === heroId) return;
     heroId = song.id;
-    if (warningsId !== null) showWarnings(warningsId === song.id && song.notices.length ? song : null);
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
     const kind = song.has_video ? "Music video" : "Audio";
@@ -549,8 +757,7 @@ async function viewTvLibrary() {
       <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on the server"}</div>
       <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
       <div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
-      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song
-          ${song.notices.length ? `<span class="tvl-warn"><span class="key">▲</span> ${icon("warn")} ${warnCount(song)}</span>` : ""}</div>`
+      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
         : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}`;
     // Cross-fade the backdrop to this song's artwork (or its generated colours).
     backLayer ^= 1;
@@ -566,7 +773,6 @@ async function viewTvLibrary() {
     return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
       <div class="tvc-art" style="${artStyle(song)}">
         <span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}
-        ${ready && song.notices.length ? `<span class="tvc-warn">${icon("warn")}</span>` : ""}
         ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
           : `<span class="tvc-busy"><span>${esc(prep.text)}</span><span class="bar"><i style="width:${prep.pct}%"></i></span></span>`}
       </div>
@@ -587,7 +793,7 @@ async function viewTvLibrary() {
     }
     const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
-    const key = JSON.stringify([ready.map((x) => [x.id, x.notices]), busy.map((x) => [x.id, preparing(x)])]);
+    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const focusedId = document.activeElement?.dataset?.id || lastPlayed;
@@ -630,13 +836,12 @@ async function viewTvLibrary() {
     location.hash = `#/play/${song.id}`;
   };
   const onKey = (e) => {
-    if (!DPAD[e.key]) return;
-    e.preventDefault();
-    if (!spatialMove(DPAD[e.key], ".tvc", rows) && e.key === "ArrowUp") toggleWarnings();
+    if (DPAD[e.key]) { e.preventDefault(); spatialMove(DPAD[e.key], ".tvc", rows); }
   };
   document.addEventListener("keydown", onKey);
+  const stopListening = listenForSongs();
   cleanup = () => {
-    alive = false; clearTimeout(timer); clearInterval(clockTimer);
+    alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening();
     document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
   };
   const loop = async () => { await load(); if (alive) timer = setTimeout(loop, 4000); };
@@ -749,6 +954,7 @@ async function viewPlayer(id) {
     </div>
     <div class="lyrics" id="lyrics"><div class="muted">Loading tracks…</div></div>
     <div class="controls">
+      <div class="hp-panel" id="hpPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
         <button class="play-btn" id="play" disabled>▶</button>
@@ -758,6 +964,7 @@ async function viewPlayer(id) {
           <input type="range" id="vocals" min="0" max="100" value="${Math.round(savedVocals * 100)}"></label>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
+        <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
     </div>
@@ -772,12 +979,13 @@ async function viewPlayer(id) {
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null;
   player.setVocals(savedVocals);
 
   // UI updates shared by the computer and TV layouts
   const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
   function showPlaying() {
+    window.KaraokeTV?.keepAwake?.(player.playing);  // the app keeps the phone's screen on
     if (TV) {
       playBtn.innerHTML = icon(player.playing ? "pause" : "play");
       playBtn.dataset.label = player.playing ? "Pause" : "Play";
@@ -793,7 +1001,8 @@ async function viewPlayer(id) {
 
   cleanup = () => {
     alive = false;
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); player.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); player.close();
+    window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
     sendState(false, true);
   };
@@ -875,12 +1084,16 @@ async function viewPlayer(id) {
   raf = requestAnimationFrame(tick);
 
   async function toggle() {
+    // Started from a phone, a browser may hold the sound back until someone clicks here.
+    const blocked = setTimeout(() => {
+      if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
+    }, 700);
     try {
       if (player.playing) { player.pause(); vid?.pause(); }
       else { await player.play(); if (vid) { vid.currentTime = player.time; vid.play().catch(() => {}); } }
       showPlaying();
       sendState(true);
-    } catch (e) { report(e, "Playback failed"); }
+    } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
   player.onended = () => { showPlaying(); vid?.pause(); sendState(true); if (TV) showBar("[data-tv=restart]"); };
   function seekTo(t) { player.seek(t); if (vid) vid.currentTime = player.time; sendState(true); }
@@ -915,7 +1128,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls");
-  const barsInUse = () => !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
+  const barsInUse = () => headphones?.isOpen() || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
     stage.classList.remove("idle");
@@ -966,13 +1179,14 @@ async function viewPlayer(id) {
     $("vocals").oninput = (e) => setVocals(e.target.value / 100);
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
+    headphones = headphonePanel(player, $("hp"), $("hpPanel"));
     $("fs").onclick = toggleFullScreen;
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
     let touch = false, at = "";
     stage.onpointerdown = (e) => { touch = e.pointerType === "touch"; };
     // Give the keyboard back to the player after a button or slider was used with the mouse.
-    stage.onpointerup = () => document.activeElement?.blur();
+    stage.onpointerup = () => { if (document.activeElement?.matches("button, input[type=range]")) document.activeElement.blur(); };
     stage.onpointermove = (e) => {
       const now = `${e.screenX},${e.screenY}`;  // browsers also send moves when only the page changed
       if (e.pointerType !== "touch" && now !== at) { at = now; wake(); }
@@ -980,7 +1194,8 @@ async function viewPlayer(id) {
     // Click: play or pause. Double-click: full screen, so a click waits for a second one.
     // Touch: a tap shows or hides the bars.
     stage.onclick = (e) => {
-      if (onBars(e.target)) { wake(); return; }
+      if (onBars(e.target) || !e.target.isConnected) { wake(); return; }  // not connected: a redrawn panel
+      if (headphones.isOpen()) { headphones.hide(); return; }
       if (touch) {
         if (stage.classList.contains("idle")) wake(); else if (player.playing) stage.classList.add("idle");
         return;
@@ -992,7 +1207,7 @@ async function viewPlayer(id) {
   }
   const onKey = (e) => {
     const slider = e.target.matches?.("input[type=range]");  // TV app sends media keys to document
-    if (!slider && e.target.matches?.("input, textarea")) return;
+    if (!slider && e.target.matches?.("input, textarea, select")) return;
     if (e.key === "MediaPlayPause" || e.key === "MediaPlay" || e.key === "MediaPause") { e.preventDefault(); toggle(); return; }
     if (e.key === "MediaFastForward") { seekTo(player.time + 10); return; }
     if (e.key === "MediaRewind") { seekTo(player.time - 10); return; }
@@ -1036,7 +1251,7 @@ async function viewPlayer(id) {
       .catch((e) => { if (force) console.warn("[karaoke] remote state not sent", e); });
   }
   stateTimer = setInterval(() => sendState(), 1500);
-  es = new EventSource("/api/remote/events");
+  es = new EventSource("/api/remote/events?screen=1");
   es.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.action === "toggle") toggle();
@@ -1044,8 +1259,11 @@ async function viewPlayer(id) {
     else if (m.action === "restart") seekTo(0);
     else if (m.action === "vocals") setVocals(m.value);
     else if (m.action === "offset") nudgeOffset(m.by);
-    else if (m.action === "play_song" && m.id !== id) location.hash = `#/play/${m.id}`;
+    else if (m.action === "play_song" && m.id !== id) playSong(m.id);
+    else if (m.action === "play_song" && !player.playing) toggle();
   };
+  if (!TV && playNow === id) toggle();
+  playNow = null;
 }
 
 function localStorageGet(k, dflt) { try { return localStorage.getItem(`karaoke.${k}`) ?? dflt; } catch { return dflt; } }
@@ -1200,7 +1418,7 @@ async function viewSettings() {
 async function viewRemote() {
   $app.innerHTML = `<h1>Remote</h1>
     <p class="muted small">Control the player that is open on the computer or the TV.</p>
-    <div class="card" id="now"><span class="muted">Nothing playing on the big screen. Open a song there, or pick one below.</span></div>
+    <div class="card" id="now"><span class="muted">Nothing playing on the big screen. Pick a song below.</span></div>
     <div class="remote-big">
       <button data-a="back">⏪ 10s</button><button data-a="toggle" class="primary">⏯</button><button data-a="fwd">10s ⏩</button>
       <button data-a="restart">⏮ Start</button><button data-a="early">Lyrics −</button><button data-a="late">Lyrics +</button>
@@ -1208,7 +1426,7 @@ async function viewRemote() {
     <label class="ctl-group">🎤 Singer voice <input type="range" id="rv" min="0" max="100" value="15" style="flex:1"></label>
     <h2>Play on big screen</h2><div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
-    if (!r.delivered) toast("No screen is listening. Open a song on the computer or the TV first.", "err");
+    if (!r.delivered) toast("No screen is listening. Open Karaoke on the computer or the TV first.", "err");
   }).catch((e) => report(e, "Remote command failed"));
   const acts = { back: { action: "seek_rel", by: -10 }, fwd: { action: "seek_rel", by: 10 }, toggle: { action: "toggle" },
     restart: { action: "restart" }, early: { action: "offset", by: -100 }, late: { action: "offset", by: 100 } };

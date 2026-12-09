@@ -132,13 +132,13 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
             "$apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep "certificate DN"
-            cp app/build/outputs/apk/release/app-release.apk "../apk-out/Karaoke-TV-$VERSION.apk"
+            cp app/build/outputs/apk/release/app-release.apk "../apk-out/Karaoke-Android-$VERSION.apk"
           fi
       - uses: actions/upload-artifact@v7
         if: hashFiles('apk-out/*.apk') != ''
         with:
           name: apk
-          path: apk-out/Karaoke-TV-*.apk
+          path: apk-out/Karaoke-Android-*.apk
           if-no-files-found: error
           retention-days: 14
 
@@ -160,7 +160,7 @@ jobs:
       - name: Publish the release
         run: |
           ls -l assets
-          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-TV-$VERSION.apk"; do
+          for f in "Karaoke-Setup-$VERSION.exe" "Karaoke-Android-$VERSION.apk"; do
             [ -f "assets/$f" ] || { echo "::error::$f was not built"; exit 1; }
           done
           {
@@ -171,13 +171,13 @@ jobs:
             echo "| File | For |"
             echo "| --- | --- |"
             echo "| **Karaoke-Setup-$VERSION.exe** | Windows 10 and 11. Run it (if SmartScreen warns: *More info → Run anyway*), then start Karaoke from the Start menu. |"
-            echo "| **Karaoke-TV-$VERSION.apk** | Android TV, Google TV and Android phones and tablets: the player and remote. It finds Karaoke on your computer over Wi-Fi. |"
+            echo "| **Karaoke-Android-$VERSION.apk** | Android TV, Google TV and Android phones and tablets: the player and remote. It finds Karaoke on your computer over Wi-Fi. |"
             echo
             echo "On the computer, Karaoke lives next to the clock: start and stop it there, open it, open Settings, connect a phone or TV, or have it start when you log in. Stopping it ends the server, so it uses no memory or CPU until you start it again."
             echo
             echo "The app is a small download; the first start fetches Python and the app's libraries (about 130 MB) and the first song the AI components for that computer (about 400 MB, over 2 GB with an NVIDIA GPU). Uninstalling keeps your songs in the Karaoke folder in your home folder."
             echo
-            echo "**Installing the APK:** on the TV, allow *Install unknown apps* for the app you open the file with (for example a file manager or Downloader), or from a computer run \`adb install -r Karaoke-TV-$VERSION.apk\`. Later releases install over it."
+            echo "**Installing the APK:** on the TV, allow *Install unknown apps* for the app you open the file with (for example a file manager or Downloader), or from a computer run \`adb install -r Karaoke-Android-$VERSION.apk\`. Later releases install over it."
           } > notes.md
           if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "v$VERSION" assets/* --clobber --repo "$GITHUB_REPOSITORY"

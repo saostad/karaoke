@@ -157,6 +157,15 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
   background: var(--accent-strong); border: none; }
 .fs-btn { width: 44px; height: 44px; padding: 0; font-size: 28px; background: none; border: 0; }
 .fs-btn[hidden] { display: none; }
+#hp.on { color: var(--ok); }
+#hp.bad { color: var(--warn); }
+.hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
+  display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
+  border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }
+.hp-panel[hidden] { display: none; }
+.hp-panel h3, .hp-panel p { margin: 0; }
+.hp-panel label, .hp-lead { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 10px; font-size: 14px; }
+.hp-panel select, .hp-panel input { min-width: 0; width: 100%; }
 .overlay { position: absolute; inset: 0; display: grid; place-items: center;
   background: rgb(0 0 0 / .55); z-index: 5; }
 .overlay .card { text-align: center; max-width: 420px; }
@@ -245,13 +254,6 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 .tvl-meta span + span::before { content: "•"; margin-inline-end: 1.4rem; color: var(--tv-faint); }
 .tvl-hint { display: flex; align-items: center; gap: .8rem; margin-top: 1.6rem; font-size: 1.2rem;
   color: var(--tv-muted); }
-.tvl-warn { display: inline-flex; align-items: center; gap: .6rem; margin-inline-start: 1.4rem; }
-.tvl-warn .ic, .tvl-warnings .ic, .tvc-warn { color: var(--tv-gold); }
-.tvl-warnings { position: absolute; top: 8.5rem; right: 4rem; width: 37rem; max-height: 20rem; z-index: 3;
-  overflow: hidden; padding: 1.6rem 2rem; border-radius: 1.2rem; background: rgb(14 11 26 / .94);
-  box-shadow: 0 0 0 .1rem rgb(255 255 255 / .12), 0 1.4rem 3rem rgb(0 0 0 / .6); }
-.tvl-warnings h2 { display: flex; align-items: center; gap: .7rem; margin: 0; font-size: 1.5rem; }
-.tvl-warnings p { margin: .9rem 0 0; font-size: 1.25rem; line-height: 1.45; color: var(--tv-text); }
 .key { display: inline-grid; place-items: center; min-width: 2.6rem; height: 1.9rem; padding: 0 .6rem;
   border-radius: .5rem; font-size: .95rem; font-weight: 800; color: var(--tv-bg); background: var(--tv-text); }
 .tvl-prep { display: flex; align-items: center; gap: 1rem; margin-top: 1.6rem; font-size: 1.2rem; color: var(--tv-muted); }
@@ -275,8 +277,6 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 .tvc:focus .tvc-art::after { box-shadow: inset 0 0 0 .28rem var(--tv-text); }
 .tvc-dur { position: absolute; right: .7rem; bottom: .7rem; padding: .1rem .6rem; border-radius: .4rem;
   font-size: .95rem; font-weight: 700; background: rgb(0 0 0 / .65); font-variant-numeric: tabular-nums; }
-.tvc-warn { position: absolute; right: .7rem; top: .7rem; display: grid; padding: .35rem; border-radius: .5rem;
-  font-size: 1.2rem; background: rgb(0 0 0 / .65); }
 .tvc-busy { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end;
   gap: .6rem; padding: 1rem; font-size: 1rem; background: rgb(7 6 12 / .62); }
 .tvc-busy .bar { width: 100%; }

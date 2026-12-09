@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Phones and tablets; values-television/ has the TV's. -->
+    <bool name="is_tv">false</bool>
+    <string name="this_device">this phone</string>
+    <string name="this_device_start">This phone</string>
+</resources>

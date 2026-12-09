@@ -29,6 +29,7 @@ CHROME = os.environ.get("CHROME",
                         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 
 CLOSE_UP = "translate(-17 -11) scale(1.16)"  # of the singer, in icon.svg's units
+PHONE_FIT = "translate(13 22) scale(.92)"
 CLOSE_UP_MAX = 32  # px: icons up to this size use the close-up
 MAC_TILE = 824 / 1024  # Apple's icon grid: the tile's share of the canvas
 DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3}  # Android px per dp
@@ -62,6 +63,18 @@ def close_up(svg: str) -> str:
     return svg
 
 
+def phone_foreground(svg: str) -> str:
+    """The singer alone on Android's adaptive icon canvas: the phone cuts its own shape (often
+    a circle) out of the middle 72 of 108 dp and draws the background itself."""
+    svg = close_up(svg).replace(f' transform="{CLOSE_UP}"', f' transform="{PHONE_FIT}"')
+    svg, box = re.subn(r'viewBox="0 0 256 256"', 'viewBox="-64 -64 384 384"', svg)
+    svg, tile = re.subn(r' clip-path="url\(#tile\)"', "", svg)
+    svg, background = re.subn(r'\s*<path fill="url\(#(bg|glow)\)"[^>]*/>', "", svg)
+    if (box, tile, background) != (1, 1, 2):
+        raise RuntimeError("icon.svg changed: phone_foreground() can't find its background")
+    return svg
+
+
 def save(image: Image.Image, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     image.save(path, optimize=True)
@@ -73,6 +86,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as name:
         tmp = Path(name)
         full, close = draw(svg, "icon", tmp), draw(close_up(svg), "close-up", tmp)
+        phone = draw(phone_foreground(svg), "phone", tmp)
         menu = draw((ASSETS / "menu-icon.svg").read_text("utf-8"), "menu", tmp)
         banner = screenshot(ASSETS / "tv-banner.html", 320, 180, 4, tmp / "banner.png")
 
@@ -107,9 +121,12 @@ def main() -> None:
                         str(LAUNCHERS / "karaoke.icns")], check=True, capture_output=True)
         print("wrote launchers/karaoke.icns")
 
-        # Android TV
+        # Android: TV, and phones (adaptive icon; its background is a color in the app)
         for density, scale in DENSITIES.items():
             save(icon(round(48 * scale)), TV_RES / f"mipmap-{density}" / "ic_launcher.png")
+            px = round(108 * scale)
+            save(phone.resize((px, px), Image.LANCZOS),
+                 TV_RES / f"mipmap-{density}" / "ic_launcher_foreground.png")
             size = (round(160 * scale), round(90 * scale))
             save(banner.convert("RGB").resize(size, Image.LANCZOS),
                  TV_RES / f"drawable-{density}" / "banner.png")

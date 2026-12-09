@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <bool name="is_tv">true</bool>
+    <string name="this_device">this TV</string>
+    <string name="this_device_start">This TV</string>
+</resources>

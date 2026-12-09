@@ -1,8 +1,12 @@
 package com.karaoke.tv
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -10,6 +14,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -17,14 +22,19 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -36,6 +46,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.io.IOException
 import java.net.DatagramPacket
@@ -51,20 +62,27 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Karaoke for Android TV / Google TV.
+ * Karaoke for Android TV / Google TV, and for phones and tablets.
  *
  * Finds the Karaoke server on the network by itself, then shows its TV screen (/?tv=1) full
- * screen. Nothing about the server is configured or built in: it is found two ways at once,
+ * screen on a TV, or its song list and remote on a phone. A link shared from another app
+ * (YouTube → Share → Karaoke) is sent to the server, which makes the karaoke. Nothing about the server is configured or built in: it is found two ways at once,
  * until one answers (mDNS / DNS-SD, and a UDP broadcast the server answers with its port; see
- * karaoke/discovery.py), and the TV goes back to looking when the server goes away. The web
+ * karaoke/discovery.py), and the app goes back to looking when the server goes away. The web
  * page does the library, player and lyrics; this app adds finding the server, the remote's
  * Back and media keys, and a status screen while the server can't be reached.
  */
 class MainActivity : Activity() {
-    private companion object { const val LOG = "KaraokeTV" }
+    private companion object {
+        const val LOG = "KaraokeTV"
+        const val SHARED = "shared"
+        const val PICK_FILES = 1
+        const val ASK_NETWORK = 2
+    }
 
-    /** The status screen: looking (spinner), still looking (+ Enter the address), the form. */
-    private enum class Mode { BUSY, HELP, ADDRESS }
+    /** The status screen: looking (spinner), still looking (+ Enter the address), the form,
+     *  or not allowed to use the network (Android 17+). */
+    private enum class Mode { BUSY, HELP, ADDRESS, BLOCKED }
     private val main = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
     private lateinit var panel: FrameLayout
@@ -76,29 +94,101 @@ class MainActivity : Activity() {
     private lateinit var buttons: LinearLayout
     private lateinit var connectBtn: Button
     private lateinit var addressBtn: Button
+    private lateinit var allowBtn: Button
     private var mode = Mode.BUSY
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private var connected = false
     private var pageFailed = false // the karaoke page failed to load; keep the panel up
     private var attempt = 0 // ignores late answers from an earlier search
+    private var askedAgain = false // the user pressed Allow on the status screen
+    private var server = "" // the connected server's web address
+    private var shared: String? = null // a shared link waiting until the server is found
+    private var pickedFiles: ValueCallback<Array<Uri>>? = null // the page's open file chooser
+
+    private val isTv by lazy { resources.getBoolean(R.bool.is_tv) }
+    private val here by lazy { getString(R.string.this_device) }
+    private val hereStart by lazy { getString(R.string.this_device_start) }
 
     private val prefs by lazy { getSharedPreferences("karaoke", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (isTv) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         buildUi()
+        // Opened again from the recent apps, Android repeats the old share: don't add it twice.
+        val again = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        shared = if (savedInstanceState != null) savedInstanceState.getString(SHARED)
+            else if (again) null else sharedText(intent)
         prefs.edit().remove("server").apply() // older versions stored the last server found
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Android 13+: Back arrives as a callback, not as a key event.
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
         }
-        search()
+        if (mayUseNetwork()) search() else askForNetwork()
     }
 
-    /** Remote's Back: the page closes its control bar / returns to the list first. */
+    override fun onResume() {
+        super.onResume()
+        if (mode == Mode.BLOCKED && mayUseNetwork()) search() // allowed in the phone's settings
+    }
+
+    // Android 17 and newer ask the user before an app may reach devices on the local network.
+    private fun mayUseNetwork() = Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+
+    private fun askForNetwork() {
+        if (Build.VERSION.SDK_INT < 37) return
+        showPanel("Allow Karaoke to find your computer",
+            "Choose Allow, so $here can reach the Karaoke server on your network.")
+        requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), ASK_NETWORK)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code != ASK_NETWORK) return
+        if (mayUseNetwork()) { search(); return }
+        Log.e(LOG, "not allowed to use the local network")
+        showPanel("Karaoke can't reach your computer",
+            "Karaoke needs the Nearby devices permission to reach the Karaoke server on your " +
+                "network. Nothing else on $here is used.", Mode.BLOCKED)
+        if (askedAgain && Build.VERSION.SDK_INT >= 37 &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)) {
+            tell("Open Permissions, then allow Nearby devices.")
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }
+        askedAgain = false
+    }
+
+    /** Ask again. After two refusals Android answers no by itself: only its settings help then. */
+    private fun allowNetwork() {
+        askedAgain = true
+        askForNetwork()
+    }
+
+    /** Shared while the app was already open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        shared = sharedText(intent) ?: return
+        if (connected) openPage() // otherwise as soon as the server is found
+        else if (mode == Mode.BUSY) message.text = waitingText()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(SHARED, shared)
+    }
+
+    /** What another app shared: YouTube puts the link in the text, some apps in the subject. */
+    private fun sharedText(intent: Intent): String? {
+        if (intent.action != Intent.ACTION_SEND) return null
+        return listOfNotNull(intent.getStringExtra(Intent.EXTRA_TEXT), intent.getStringExtra(Intent.EXTRA_SUBJECT))
+            .joinToString(" ").trim().ifEmpty { "-" } // "-": the page says there was no link in it
+    }
+
+    /** Back: the page closes its control bar / returns to the list first. */
     private fun handleBack() {
         if (!connected) {
             if (mode == Mode.ADDRESS) showHelp() else finish()
@@ -128,6 +218,34 @@ class MainActivity : Activity() {
             settings.mediaPlaybackRequiresUserGesture = false // songs start from the remote
             setBackgroundColor(color(R.color.bg))
             addJavascriptInterface(PageBridge(), "KaraokeTV")
+            webChromeClient = object : WebChromeClient() { // also shows the page's "are you sure?" boxes
+                override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>,
+                                               params: FileChooserParams): Boolean {
+                    pickedFiles?.onReceiveValue(null)
+                    pickedFiles = callback
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "video/*"))
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    return try {
+                        @Suppress("DEPRECATION") // the replacement needs the AndroidX libraries
+                        startActivityForResult(pick, PICK_FILES)
+                        true
+                    } catch (e: ActivityNotFoundException) {
+                        Log.e(LOG, "no app to pick files with", e)
+                        tell("There is no app on $here to choose files with.")
+                        pickedFiles = null
+                        false
+                    }
+                }
+            }
+            setDownloadListener { url, _, _, _, _ -> // an exported lyrics file: the browser saves it
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (e: ActivityNotFoundException) {
+                    Log.e(LOG, "no app to download with", e)
+                    tell("There is no browser on $here to save the file with.")
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) {
                     if (!req.isForMainFrame) return
@@ -153,13 +271,13 @@ class MainActivity : Activity() {
             setTextColor(color(R.color.gold))
         }
         heading = TextView(this).apply {
-            textSize = 34f
+            textSize = if (isTv) 34f else 26f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(color(R.color.text))
             gravity = Gravity.CENTER
         }
         message = TextView(this).apply {
-            textSize = 18f
+            textSize = if (isTv) 18f else 16f
             setTextColor(color(R.color.muted))
             setLineSpacing(0f, 1.3f)
             gravity = Gravity.CENTER
@@ -187,12 +305,14 @@ class MainActivity : Activity() {
         }
         connectBtn = pill("Connect") { connectManually() }
         addressBtn = pill("Enter the address") { showAddressForm() }
+        allowBtn = pill("Allow") { allowNetwork() }
         buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             clipChildren = false // a focused button grows a little past the row
             addView(connectBtn)
             addView(addressBtn)
+            addView(allowBtn)
         }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -200,10 +320,10 @@ class MainActivity : Activity() {
             clipChildren = false
             addView(logo, LinearLayout.LayoutParams(dp(104), dp(104)))
             addView(eyebrow, wrap().apply { topMargin = dp(28) })
-            addView(heading, wrap().apply { topMargin = dp(8) })
-            addView(message, LinearLayout.LayoutParams(dp(620), -2).apply { topMargin = dp(12) })
+            addView(heading, LinearLayout.LayoutParams(dp(fitting(820)), -2).apply { topMargin = dp(8) })
+            addView(message, LinearLayout.LayoutParams(dp(fitting(620)), -2).apply { topMargin = dp(12) })
             addView(spinner, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(32) })
-            addView(address, LinearLayout.LayoutParams(dp(520), -2).apply { topMargin = dp(32) })
+            addView(address, LinearLayout.LayoutParams(dp(fitting(520)), -2).apply { topMargin = dp(32) })
             addView(buttons, wrap().apply { topMargin = dp(20) })
         }
         panel = FrameLayout(this).apply {
@@ -215,6 +335,15 @@ class MainActivity : Activity() {
             setBackgroundColor(color(R.color.bg))
             addView(web, FrameLayout.LayoutParams(-1, -1))
             addView(panel, FrameLayout.LayoutParams(-1, -1))
+            if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // New Androids draw apps under the status bar, the camera and the keyboard.
+                setOnApplyWindowInsetsListener { v, insets ->
+                    val i = insets.getInsets(WindowInsets.Type.systemBars() or
+                        WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+                    v.setPadding(i.left, i.top, i.right, i.bottom)
+                    WindowInsets.CONSUMED
+                }
+            }
         })
         content.alpha = 0f
         content.translationY = dp(18).toFloat()
@@ -271,6 +400,9 @@ class MainActivity : Activity() {
 
     private fun wrap() = LinearLayout.LayoutParams(-2, -2)
     private fun color(id: Int) = getColor(id)
+    /** A width in dp that fits the screen, upright too. */
+    private fun fitting(width: Int) = minOf(width, resources.configuration.smallestScreenWidthDp - 48)
+    private fun tell(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     /** Update the panel. The search goes on in every mode until the server is found. */
@@ -278,7 +410,8 @@ class MainActivity : Activity() {
         mode = newMode
         heading.text = title
         message.text = text
-        spinner.visibility = if (newMode == Mode.ADDRESS) View.GONE else View.VISIBLE
+        spinner.visibility = if (newMode == Mode.ADDRESS || newMode == Mode.BLOCKED) View.GONE else View.VISIBLE
+        allowBtn.visibility = if (newMode == Mode.BLOCKED) View.VISIBLE else View.GONE
         address.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         connectBtn.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         addressBtn.visibility = if (newMode == Mode.HELP) View.VISIBLE else View.GONE
@@ -286,6 +419,7 @@ class MainActivity : Activity() {
         when (newMode) {
             Mode.HELP -> addressBtn.requestFocus()
             Mode.ADDRESS -> address.requestFocus()
+            Mode.BLOCKED -> allowBtn.requestFocus()
             Mode.BUSY -> {}
         }
     }
@@ -303,8 +437,9 @@ class MainActivity : Activity() {
     private fun showHelp() {
         setStatus("Still looking for the Karaoke server",
             "Start Karaoke on your computer: its icon is in the menu bar (Mac), next to the " +
-                "clock (Windows) or in the tray (Linux). The computer and this TV need to be " +
-                "on the same network. This TV keeps looking and connects by itself.", Mode.HELP)
+                "clock (Windows) or in the tray (Linux). The computer and $here need to be " +
+                "on the same Wi-Fi or network. $hereStart keeps looking and connects by itself." +
+                if (shared != null) " Then it sends your link." else "", Mode.HELP)
     }
 
     /** A last resort for networks that block both ways of finding the server. */
@@ -312,7 +447,7 @@ class MainActivity : Activity() {
         if (address.text.isNullOrBlank()) address.setText(prefs.getString("manual", ""))
         setStatus("Enter the server's address",
             "On the computer, open Karaoke's menu → Connect a phone or TV, and type the " +
-                "address shown there. This TV keeps looking meanwhile.", Mode.ADDRESS)
+                "address shown there. $hereStart keeps looking meanwhile.", Mode.ADDRESS)
     }
 
     /** The karaoke page has loaded under the panel: fade the panel away. */
@@ -323,7 +458,7 @@ class MainActivity : Activity() {
             .start()
     }
 
-    /** What the TV page tells this app (window.KaraokeTV in karaoke/static/app.js). */
+    /** What the page tells this app (window.KaraokeTV in karaoke/static/app.js). */
     private inner class PageBridge {
         /** The server stopped answering: it may come back, possibly at another address. */
         @JavascriptInterface
@@ -335,6 +470,12 @@ class MainActivity : Activity() {
                 }
             }
         }
+
+        /** A song plays on this device: don't let its screen go dark. */
+        @JavascriptInterface
+        fun keepAwake(on: Boolean) {
+            if (!isTv) main.post { web.keepScreenOn = on }
+        }
     }
 
     // ---------- finding the server ----------
@@ -343,10 +484,9 @@ class MainActivity : Activity() {
         stopDiscovery()
         if (lost) {
             showPanel("Lost the Karaoke server",
-                "Looking for it again. This TV reconnects by itself when the server is back.")
+                "Looking for it again. $hereStart reconnects by itself when the server is back.")
         } else {
-            showPanel("Looking for the Karaoke server",
-                "Make sure Karaoke is running on your computer, on the same network as this TV.")
+            showPanel("Looking for the Karaoke server", waitingText())
         }
         // an address typed by hand on a network where the server can't be found
         prefs.getString("manual", null)?.let { check("http://$it/", myAttempt, it) }
@@ -359,6 +499,10 @@ class MainActivity : Activity() {
             }
         }, resources.getInteger(R.integer.help_after_ms).toLong())
     }
+
+    private fun waitingText() =
+        if (shared != null) "Your link is sent as soon as the server is found."
+        else "Make sure Karaoke is running on your computer, on the same network as $here."
 
     /** mDNS / DNS-SD: the server announces _karaoke._tcp with its address and port. */
     private fun startDiscovery(myAttempt: Int) {
@@ -471,7 +615,7 @@ class MainActivity : Activity() {
         null
     }
 
-    /** Check that a Karaoke server answers at base, then open its TV screen. */
+    /** Check that a Karaoke server answers at base, then open its page. */
     private fun check(base: String, myAttempt: Int, name: String,
                       onFail: ((String) -> Unit)? = null, onOk: (() -> Unit)? = null) {
         val timeout = resources.getInteger(R.integer.connect_timeout_ms)
@@ -501,8 +645,37 @@ class MainActivity : Activity() {
         pageFailed = false
         setStatus("Opening Karaoke", "Connected to $name", Mode.BUSY)
         web.visibility = View.VISIBLE // loads and draws under the panel; revealPage() fades it in
-        web.loadUrl(base + "?tv=1#/")
+        server = base
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(address.windowToken, 0) // after typing the address
+        openPage()
         web.requestFocus()
+    }
+
+    /** The server's page for this device; a shared link goes along and is added there. */
+    private fun openPage() {
+        val text = shared
+        shared = null
+        web.loadUrl(when {
+            isTv && text == null -> "$server?tv=1#/"
+            text == null -> "$server#/"
+            else -> "${server}share?text=${Uri.encode(text)}"
+        })
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_FILES) return
+        val clip = data?.clipData
+        val files = when {
+            resultCode != RESULT_OK -> null
+            clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
+            else -> data?.data?.let { arrayOf(it) }
+        }
+        pickedFiles?.onReceiveValue(files) // null: nothing chosen
+        pickedFiles = null
     }
 
     private fun connectManually() {
@@ -519,7 +692,7 @@ class MainActivity : Activity() {
             Log.w(LOG, "nothing answered at the typed address $a: $err")
             setStatus("Can't reach the server",
                 "Nothing answered at $a ($err). Check the address and that Karaoke is running " +
-                    "on the computer. This TV keeps looking meanwhile.", Mode.ADDRESS)
+                    "on the computer. $hereStart keeps looking meanwhile.", Mode.ADDRESS)
         }, onOk = { prefs.edit().putString("manual", a).apply() })
     }
 

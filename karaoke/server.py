@@ -70,17 +70,29 @@ def qr_svg(text: str) -> str:
     return buf.getvalue().decode()
 
 
+class Pages(StaticFiles):
+    """The web pages. Browsers ask every time whether a file changed (a tiny request, answered
+    "not modified"), or they would go on showing the old pages after an update."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 class Remote:
     """Tiny pub/sub so a phone can control the player on the computer or TV screen."""
 
     def __init__(self) -> None:
-        self.subscribers: set[asyncio.Queue] = set()
+        # queue -> whether it is a screen that plays songs (not a remote that only watches)
+        self.subscribers: dict[asyncio.Queue, bool] = {}
         self.last_state: dict[str, Any] = {}
 
     def publish(self, message: dict[str, Any]) -> int:
+        """Send to everyone; returns how many screens got it."""
         for q in list(self.subscribers):
             q.put_nowait(message)
-        return len(self.subscribers)
+        return sum(self.subscribers.values())
 
 
 def create_app(service: Service | None = None, start_pipeline: bool = True,
@@ -351,9 +363,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         return remote.last_state
 
     @app.get("/api/remote/events")
-    async def remote_events(req: Request):
+    async def remote_events(req: Request, screen: bool = False):
         q: asyncio.Queue = asyncio.Queue()
-        remote.subscribers.add(q)
+        remote.subscribers[q] = screen
 
         async def stream():
             try:
@@ -365,9 +377,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                     except TimeoutError:
                         yield ": ping\n\n"
             finally:
-                remote.subscribers.discard(q)
+                remote.subscribers.pop(q, None)
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    app.mount("/", Pages(directory=STATIC, html=True), name="static")
     return app

@@ -98,7 +98,7 @@ that passes CI publishes one (`v0.1.<build>`) with the Windows app and the TV ap
 | File | Install | Uninstall |
 | --- | --- | --- |
 | `Karaoke-Setup-<version>.exe` (Windows 10/11) | Run it (if SmartScreen warns: *More info → Run anyway*). Karaoke starts and is in the Start menu. | Settings → Apps → Karaoke → Uninstall, or **Uninstall Karaoke…** in its menu |
-| `Karaoke-TV-<version>.apk` | The Android TV / Google TV app (also on Android phones and tablets); see [Google TV / Android TV app](#google-tv--android-tv-app) | Like any Android app |
+| `Karaoke-Android-<version>.apk` | The Android TV / Google TV app and Android phones and tablets; see [Google TV / Android TV app](#google-tv--android-tv-app) | Like any Android app |
 
 The macOS and Linux apps are not in the releases. Build them from a copy of this repository
 with [uv](https://docs.astral.sh/uv/) installed; the file is then in `dist/`:
@@ -225,37 +225,46 @@ When nothing is sung for 5 seconds or more, the line that was just sung fades fr
 and only the next lines stay, dimmed (both times are in Settings → Display).
 
 A **⚠** next to a song's name means something about it is worth knowing, such as a part that
-could not be transcribed. Click it to read it (on the TV, press ▲ on the song); it is also on
-the song's ✎ Lyrics page, never on the player.
+could not be transcribed. Click it to read it; it is also on the song's ✎ Lyrics page. The
+player and the TV never show these.
 
-## Using your Pixel phone
+### Headphones for the singer
 
-Your phone and the computer running Karaoke must be on the same Wi-Fi. On the Songs page press **📱 Use your phone**
-and scan the QR code with the Pixel camera. Then you can:
+Press **🎧** at the bottom right of the player and choose the singer's headphones. They play the
+original song with the voice at full volume, while the audience hears the music with as much of
+the voice as **🎤 Singer** allows. The two need different outputs: for example a USB audio card
+for the headphones and the laptop's speakers or an HDMI screen for the audience. If macOS
+switched all sound to the headphones when you connected them, choose the speakers under
+**Audience**. Both are kept in time with each other; if Bluetooth headphones still sound late,
+press **Earlier**. It works in Chrome and Edge on the computer that runs Karaoke (open it with
+**Open Karaoke**). Chrome asks for the microphone, because it shows sound outputs only to pages
+that may use it; Karaoke doesn't listen.
 
-- **Send a YouTube song from the phone**: in the YouTube app tap **Share → Copy link**, then
-  paste it into the link box on the phone's Songs page and tap **Make karaoke**.
-- **Send songs from the phone**: tap the upload area and choose music or video files on the phone.
-- **Sing on the phone**: open any ready song; the phone plays the music and shows the lyrics.
-- **Use the phone as a remote**: open a song on the computer (or a TV), then on the phone open
-  **Remote** to play/pause, skip, pick the next song, change the singer volume, or fix sync.
-- **Show lyrics on a TV**: in Chrome on the computer, use ⋮ → Cast… → Cast tab to a Chromecast/Google TV.
+## Using your Android phone
+
+Install `Karaoke-Android-<version>.apk` from the Releases page on the phone. It finds the server by
+itself on the same Wi-Fi (allow it to find nearby devices when Android asks). Then you can:
+
+- **Send a YouTube song**: in the YouTube app tap **Share → Karaoke** (under More if it isn't
+  listed), or copy the link and paste it in the app. The server downloads it and makes the karaoke.
+- **Send music or video files** that are on the phone.
+- **Control the big screen**: open Karaoke on the computer or the TV, then **Remote** in the app
+  picks songs, plays, pauses, skips, and sets the singer volume and sync.
+- **Sing on the phone**: open any ready song.
+
+Without the app, the same pages work in the phone's browser: press **📱 Use your phone** on the
+Songs page and scan the QR code.
 
 Using the phone as the **microphone** through the computer speakers is not recommended: the
 Wi-Fi delay (echo) makes it hard to sing. A cheap USB or Bluetooth karaoke microphone, or
 simply singing along with no mic, works better.
-
-The app also registers as a share target, so it can appear in YouTube's **Share** menu
-directly. Android only allows that for apps installed from an `https://` address, so it needs
-HTTPS in front of the app (for example `tailscale serve 8765`), then Chrome ⋮ → **Add to Home
-screen** → **Install**. Over plain Wi-Fi (`http://`), use Copy link and paste.
 
 If the phone cannot connect, macOS may be blocking incoming connections: System Settings →
 Network → Firewall → allow `python`.
 
 ## Google TV / Android TV app
 
-`tv-app/` is a small Android TV app. Open it and it finds the Karaoke server on your network
+`tv-app/` is a small Android app for TVs and phones (the phone part is above). Open it and it finds the Karaoke server on your network
 by itself and shows the server's TV screen (`/?tv=1`). Nothing is typed or set up: the TV
 looks two ways at once until the server answers (mDNS / DNS-SD for `_karaoke._tcp`, and a
 UDP broadcast on port 48765 that the server answers with its port), so it works on networks
@@ -277,10 +286,10 @@ the address instead (TV: **Enter the address**; computer: Karaoke's menu → Con
 TV), and that's when the computer's Songs → 📱 Use your phone box shows that the TV can't
 find it, and why.
 
-**Install from a release:** download `Karaoke-TV-<version>.apk` from the Releases page. On
+**Install from a release:** download `Karaoke-Android-<version>.apk` from the Releases page. On
 the TV, open it with a file manager or the Downloader app and allow *Install unknown apps*
 for that app when asked; or from a computer (TV in Developer options with network debugging
-on): `adb connect <tv-ip>:5555`, then `adb install -r Karaoke-TV-<version>.apk`. Later
+on): `adb connect <tv-ip>:5555`, then `adb install -r Karaoke-Android-<version>.apk`. Later
 releases install over it. A TV that has a build you made yourself (signed with your debug
 key) needs that one uninstalled first.
 

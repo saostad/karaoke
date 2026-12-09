@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -250,3 +251,26 @@ def test_deleting_cleans_up(service, tone_mp3):
     (folder / "thumb.jpg").write_bytes(b"x")
     assert service.delete_song(song["id"]) is None
     assert not folder.exists() and not folder.with_name(f".deleting-{song['id']}").exists()
+
+
+def test_remote_counts_only_screens():
+    from karaoke.server import Remote
+
+    remote = Remote()
+    watching, screen = asyncio.Queue(), asyncio.Queue()
+    remote.subscribers[watching] = False  # a phone's Remote page
+    assert remote.publish({"action": "toggle"}) == 0  # so the phone says no screen is there
+    remote.subscribers[screen] = True
+    assert remote.publish({"action": "play_song", "id": "x"}) == 1
+    assert (watching.qsize(), screen.qsize()) == (2, 1)
+
+
+def test_browsers_check_for_new_pages_after_an_update(service):
+    from karaoke.server import create_app
+
+    client = TestClient(create_app(service, start_pipeline=False))
+    for path in ("/", "/app.js", "/style.css"):
+        got = client.get(path)
+        assert got.headers["cache-control"] == "no-cache"
+        again = client.get(path, headers={"If-None-Match": got.headers["etag"]})
+        assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
