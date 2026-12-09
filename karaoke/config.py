@@ -122,11 +122,19 @@ FIELDS: tuple[Field, ...] = (
           "before stopping it forcibly.", min=1.0, max=600.0, group="Device"),
     # Vocal separation
     Field("separator_engine", "Vocal separation engine", "auto", "choice",
-          "demucs-mlx = Demucs running natively on the Apple GPU (a 5-minute song in about "
-          "15 seconds on an M1 Pro). audio-separator = python-audio-separator with any of "
-          "its models (BS-RoFormer is the cleanest but takes many minutes per song on a "
-          "Mac). auto = demucs-mlx on Apple Silicon, audio-separator elsewhere.",
-          choices=("auto", "demucs-mlx", "audio-separator"), group="Vocal separation"),
+          "roformer-mlx = the cleanest, on the Apple GPU (a 5-minute song in about 2 minutes "
+          "on an M1 Pro). demucs-mlx = Demucs on the Apple GPU: about 15 seconds, but more of "
+          "the singer stays in the music. audio-separator = python-audio-separator with any of "
+          "its models (many minutes per song on a Mac). auto = roformer-mlx on Apple Silicon, "
+          "audio-separator elsewhere.",
+          choices=("auto", "roformer-mlx", "demucs-mlx", "audio-separator"),
+          group="Vocal separation"),
+    Field("separator_roformer_model", "Model (roformer-mlx)",
+          "model_bs_roformer_ep_368_sdr_12.9628.ckpt", "choice",
+          "vocals_mel_band_roformer takes half the time, but it takes flute and violin solos "
+          "for a voice and cuts them out of the music (measured 2026-12-09 on Persian songs).",
+          choices=("model_bs_roformer_ep_368_sdr_12.9628.ckpt",
+                   "vocals_mel_band_roformer.ckpt"), group="Vocal separation"),
     Field("separator_mlx_model", "Demucs model (demucs-mlx)", "htdemucs_ft", "choice",
           "htdemucs_ft = best Demucs vocals (only the vocal stem is computed). "
           "htdemucs = single model, slightly less clean; about the same speed here.",

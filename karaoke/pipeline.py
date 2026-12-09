@@ -294,7 +294,8 @@ class Pipeline:
             except Exception as exc:
                 self._free_models(song_id, name)
                 user_msg = str(exc) if isinstance(
-                    exc, (StepError, media.MediaError, download.LinkError)) else \
+                    exc, (StepError, media.MediaError, download.LinkError,
+                          separate.ModelError)) else \
                     f"{name} failed ({type(exc).__name__}). See the server log for details."
                 log.error("pipeline step failed",
                           extra={"song_id": song_id, "step": name, "error": str(exc),
@@ -388,7 +389,8 @@ class Pipeline:
         if "audio" not in ctx:
             self._step_extract(ctx)
         opts = separate.SeparatorOptions(
-            engine=s["separator_engine"], mlx_model=s["separator_mlx_model"],
+            engine=s["separator_engine"], roformer_model=s["separator_roformer_model"],
+            mlx_model=s["separator_mlx_model"],
             mlx_shifts=s["separator_mlx_shifts"], model=s["separator_model"],
             segment_size=s["separator_segment_size"], overlap=s["separator_overlap"])
         vocals, instrumental = separate.separate(ctx.pop("audio"), opts)

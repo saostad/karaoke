@@ -39,6 +39,7 @@ ai-common = [
     "faster-whisper>=1.2.1",
     "audioread>=3.1.0",
     "mlx-whisper>=0.4.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "mlx-audio-separator>=0.1.20 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
     "demucs-mlx>=1.6.1 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 

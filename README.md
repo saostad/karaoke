@@ -17,7 +17,7 @@ YouTube (Settings → Word check turns this off).
 | --- | --- | --- |
 | 0. Download | For links: downloads the video or audio, plus the uploader's lyrics subtitles if there are any | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2026.12.06 with its bundled Deno JavaScript runtime (YouTube requires one) |
 | 1. Read | Opens the audio or video file | ffmpeg |
-| 2. Split vocals | Separates the singer from the music | [demucs-mlx](https://github.com/ssmall256/demucs-mlx) 1.6.1 (Demucs htdemucs_ft on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
+| 2. Split vocals | Separates the singer from the music | [mlx-audio-separator](https://github.com/ssmall256/mlx-audio-separator) 0.1.20 (BS-RoFormer on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
 | 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
 | 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database |
 | 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
@@ -348,20 +348,20 @@ the worker peaks at about 7 GB during vocal separation (measured on an M1 Pro). 
 crashes, the song shows an error and the app keeps running; if the app is stopped, the worker
 stops with it.
 
-On a Mac, vocals are split with Demucs running natively on the Apple GPU (MLX). Measured
-2026-12-08 on an M1 Pro, 5-minute song, models already downloaded:
+On a Mac, vocals are split with BS-RoFormer running natively on the Apple GPU (MLX). Measured
+2026-12-09 on an M1 Pro, models already downloaded. Quality is the SDR (higher is better) on the
+7-second clips of the MUSDB18 test songs. "Solos" is how much of the music between the sung parts
+of three Persian songs ended up in the voice track, and so was missing from the karaoke (lower is
+better):
 
-| Separator | Time | Vocal quality (SDR, MUSDB18) |
-| --- | --- | --- |
-| demucs-mlx htdemucs_ft (default on Mac) | ~15 s | 10.8 dB |
-| demucs-mlx htdemucs (all 4 stems) | ~15 s | 9.9 dB |
-| audio-separator htdemucs_ft (PyTorch) | 82 s | 10.8 dB |
-| audio-separator BS-RoFormer, overlap 2 | ~9 min | 12.9 dB |
-| audio-separator BS-RoFormer, overlap 8 (old default) | ~30 min | 12.9 dB |
+| Separator | Time for 5 min | Voice | Music | Solos |
+| --- | --- | --- | --- | --- |
+| **roformer-mlx, BS-RoFormer 368** (default on a Mac) | 115 s | 11.6 dB | 16.9 dB | −33 to −62 dB |
+| roformer-mlx, Mel-Band RoFormer (Kim) | 66 s | 11.4 dB | 16.6 dB | −14 to −20 dB |
+| demucs-mlx, htdemucs_ft (default before) | 14 s | 8.5 dB | 13.7 dB | −24 to −45 dB |
 
-A whole song (download, split, transcribe, time words) takes about 75 seconds. BS-RoFormer is
-cleaner but far too slow on a Mac's GPU; it is still available in Settings → Vocal separation
-(engine audio-separator), and is the default on other machines.
+A whole 5-minute song (download, split, transcribe, time words) takes about 3 minutes. For speed,
+choose demucs-mlx in Settings → Vocal separation. The first song downloads the model (640 MB).
 
 ## For agents and scripts
 
