@@ -485,7 +485,7 @@ async function viewTvLibrary() {
   $app.innerHTML = `<div class="tvl">
     <div class="tvl-back"><div class="tvl-backimg" id="back0"></div><div class="tvl-backimg" id="back1"></div></div>
     <header class="tvl-top">
-      <div class="tvl-brand"><span class="tvl-logo">${icon("mic")}</span>Karaoke</div>
+      <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
       <div class="tvl-clock" id="tvClock">${clockText()}</div>
     </header>
     <section class="tvl-hero" id="hero"></section>

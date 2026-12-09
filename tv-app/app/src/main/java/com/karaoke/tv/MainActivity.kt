@@ -143,19 +143,7 @@ class MainActivity : Activity() {
             visibility = View.INVISIBLE
         }
 
-        val logo = ImageView(this).apply {
-            setImageResource(R.drawable.ic_mic)
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(color(R.color.gold_light), color(R.color.gold_deep))).apply {
-                shape = GradientDrawable.OVAL
-            }
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            elevation = dp(14).toFloat()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                outlineSpotShadowColor = color(R.color.gold_deep)
-                outlineAmbientShadowColor = color(R.color.gold_deep)
-            }
-        }
+        val logo = ImageView(this).apply { setImageResource(R.drawable.logo) }
         val eyebrow = TextView(this).apply {
             text = getString(R.string.app_name)
             isAllCaps = true

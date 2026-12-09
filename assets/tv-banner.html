@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- The Android TV home-screen banner, 320x180 dp. scripts/render_icons.py renders it. -->
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; background: transparent; }
+  body { font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif; }
+  #banner { position: relative; overflow: hidden; color: #f6f4fb; display: flex;
+    align-items: center; gap: 18px; width: 320px; height: 180px; padding: 0 22px;
+    box-sizing: border-box;
+    background:
+      radial-gradient(70% 90% at 16% 50%, rgb(167 110 255 / .45), transparent 62%),
+      radial-gradient(80% 120% at 100% 0%, rgb(167 139 250 / .38), transparent 62%),
+      linear-gradient(135deg, #1e1442 0%, #0d0a1c 55%, #07060c 100%); }
+  #banner img { flex: none; width: 92px; height: 92px; filter: drop-shadow(0 6px 14px rgb(0 0 0 / .45)); }
+  #banner .word { font-size: 44px; font-weight: 800; letter-spacing: -.01em; line-height: 1; }
+  #banner .tag { margin-top: 8px; font-size: 12.5px; font-weight: 700; letter-spacing: .22em;
+    text-transform: uppercase; color: #ffd54a; }
+</style></head><body>
+  <div id="banner">
+    <img src="icon.svg" alt="">
+    <div><div class="word">Karaoke</div><div class="tag">Sing along</div></div>
+  </div>
+</body></html>

@@ -281,8 +281,9 @@ adb connect <tv-ip>:5555        # accept "Allow USB debugging?" on the TV
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The home-screen banner and icon are drawn in `tv-app/art/brand.html`; after changing it, run
-`tv-app/art/render.sh` (headless Chrome) to remake the PNGs.
+The icons of all the apps are drawn in `assets/` (`icon.svg`, the one-color `menu-icon.svg` for
+the macOS menu bar, and `tv-banner.html` for the TV home screen); after changing one, run
+`uv run python scripts/render_icons.py` (on a Mac with Chrome) to remake the icon files.
 
 Built with Android Gradle Plugin 9.5.3, Gradle 9.9.3, compileSdk/targetSdk 37, minSdk 24
 (checked 2026-12-08). Tested on a Sony BRAVIA (Android TV 9, 2 GB).

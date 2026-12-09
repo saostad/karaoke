@@ -747,8 +747,7 @@ def _images() -> dict[bool, Any]:
         on = Image.open(STATIC / "tray-template.png").convert("RGBA")
         off = on.copy()
     else:
-        on = Image.open(STATIC / "app-icon.png").convert("RGBA").resize((64, 64),
-                                                                         Image.LANCZOS)
+        on = Image.open(STATIC / "tray-icon.png").convert("RGBA")
         off = ImageOps.grayscale(on).convert("RGBA")
     off.putalpha(on.getchannel("A").point(lambda a: a * 45 // 100))
     return {True: on, False: off}

@@ -7,9 +7,6 @@
     <color name="glow_violet">#61a78bfa</color>
     <color name="glow_gold">#24ffc43c</color>
     <color name="gold">#ffd54a</color>
-    <color name="gold_light">#ffe680</color>
-    <color name="gold_deep">#ffb020</color>
-    <color name="on_gold">#1a1300</color>
     <color name="text">#f6f4fb</color>
     <color name="muted">#9ef6f4fb</color>
     <color name="faint">#61f6f4fb</color>

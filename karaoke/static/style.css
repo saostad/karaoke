@@ -215,9 +215,7 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
   align-items: center; justify-content: space-between; z-index: 2; }
 .tvl-brand { display: flex; align-items: center; gap: .9rem; font-size: 1.8rem; font-weight: 800;
   letter-spacing: .02em; }
-.tvl-logo { display: grid; place-items: center; width: 2.8rem; height: 2.8rem; border-radius: 50%;
-  font-size: 1.6rem; color: #1a1300; background: linear-gradient(135deg, #ffe27a, #ffb020);
-  box-shadow: 0 .4rem 1.4rem rgb(255 190 40 / .35); }
+.tvl-logo { width: 3.2rem; height: 3.2rem; }
 .tvl-clock { font-size: 1.6rem; font-weight: 600; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
 .tvl-hero { position: absolute; top: 8.5rem; left: 4rem; width: 46rem; z-index: 2; }
 .tvl-eyebrow { display: flex; align-items: center; gap: .6rem; font-size: 1.05rem; font-weight: 700;
