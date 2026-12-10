@@ -146,8 +146,11 @@ def frame(video, at, tmp_path):
 
 
 def columns(picture, color):
-    """Where (x) the picture has pixels of about this color."""
-    return np.nonzero((np.abs(picture - color).max(axis=2) < 60).any(axis=0))[0]
+    """Where (x) the picture has pixels of about this color. In blocks of 2x2: video keeps
+    colors only that fine, so single pixels at the edge of a yellow letter are almost white."""
+    h, w = picture.shape[:2]
+    blocks = picture.reshape(h // 2, 2, w // 2, 2, 3).mean(axis=(1, 3))
+    return 2 * np.nonzero((np.abs(blocks - color).max(axis=2) < 60).any(axis=0))[0]
 
 
 WHITE, YELLOW = (243, 238, 254), (253, 224, 71)
