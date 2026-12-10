@@ -299,7 +299,9 @@ YouTube login.
 ### Singing
 
 Press **▶ Sing**. The **🎤 Singer** slider sets how much of the original voice you hear (0 = pure
-karaoke, a little is helpful while learning a song). If the lyrics run early or late, use the
+karaoke, a little is helpful while learning a song). Its **− / +** buttons, here, on the TV and on
+the Remote page, take smaller steps when the voice is low: 0, 1, 5, 10, 15, 20, 25, 30, then every 10
+(Settings → Display). If the lyrics run early or late, use the
 **Sync − / +** buttons; the setting is saved per song.
 
 The player works like a video player. Click to play or pause; double-click, press **F** or use

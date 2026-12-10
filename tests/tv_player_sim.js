@@ -96,6 +96,13 @@ function grid() {
   return input.press.map((dir) => { const to = gridStep(dir, boxes, at); if (to >= 0) at = to; return to; });
 }
 
+// Presses the Singer buttons (1 = +, -1 = −), from input.from; returns the volume after each.
+function singer() {
+  const singerStep = new Function(grab("function singerStep(", "\n}\n") + "return singerStep;")();
+  let at = input.from;
+  return input.press.map((dir) => (at = singerStep(at, dir, input.steps)));
+}
+
 // Types each [query, ms until its answer] of input.typed, 10 ms apart; returns what was shown.
 async function typing() {
   const shown = [], api = (url) => new Promise((r) => setTimeout(() => r({ songs: [], found: [], url }), answers.shift()));
@@ -107,4 +114,4 @@ async function typing() {
   return shown;
 }
 
-Promise.resolve({ frames, song, video, grid, typing }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
+Promise.resolve({ frames, song, video, grid, singer, typing }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));

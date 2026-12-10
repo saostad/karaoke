@@ -578,6 +578,24 @@ async function viewGuest() {
 }
 
 // ---------- player ----------
+// The − and + buttons of 🎤 Singer: the next stop up (dir 1) or down (-1) from `now`, in %.
+function singerStep(now, dir, steps) {
+  const next = steps.split(",").map(Number).filter((s) => (s - now) * dir > 0);
+  return next.length ? (dir > 0 ? Math.min(...next) : Math.max(...next)) : now;
+}
+// The same on the player and the Remote page. Returns { show(percent) }; `set` gets a percentage.
+const singerControl = (value) => `<button data-singer="-1" aria-label="Singer quieter">−</button>
+  <input type="range" min="0" max="100" value="${value}" aria-label="Singer volume">
+  <button data-singer="1" aria-label="Singer louder">+</button><b>${value}%</b>`;
+function singerControls(box, steps, set) {
+  const slider = box.querySelector("input"), text = box.querySelector("b");
+  const show = (v) => { slider.value = v; text.textContent = `${v}%`; };
+  const change = (v) => { show(v); set(v); };
+  slider.oninput = () => change(Number(slider.value));
+  box.querySelectorAll("button").forEach((b) => (b.onclick = () => change(singerStep(Number(slider.value), Number(b.dataset.singer), steps))));
+  return { show };
+}
+
 // The context time that is leaving an output at performance.now() = now. It includes the
 // delay the device reports (Bluetooth headphones: often more than 0.1 s).
 function heardTime(ctx, now) {
@@ -1888,8 +1906,7 @@ async function viewPlayer(id) {
         <button class="play-btn" id="play" disabled>▶</button>
         <span id="clock" class="muted small">0:00</span>
         <span class="spacer"></span>
-        <label class="ctl-group" title="0 = pure karaoke, 100 = original singer">🎤 Singer
-          <input type="range" id="vocals" min="0" max="100" value="${Math.round(savedVocals * 100)}"></label>
+        <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
@@ -1914,6 +1931,7 @@ async function viewPlayer(id) {
 
   // UI updates shared by the computer and TV layouts
   const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
+  const singer = TV ? null : singerControls($("vocals"), cfg.singer_steps, (v) => setVocals(v / 100));
   function showPlaying() {
     window.KaraokeTV?.keepAwake?.(player.playing);  // the app keeps the phone's screen on
     if (TV) {
@@ -1925,7 +1943,7 @@ async function viewPlayer(id) {
   function showVocals() {
     backdrop.setSinger(player.gainV.gain.value);
     if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
-    else $("vocals").value = vocalsNow();
+    else singer.show(vocalsNow());
     saving?.show();
   }
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
@@ -2130,8 +2148,8 @@ async function viewPlayer(id) {
     rew: () => seekTo(player.time - 10),
     ff: () => seekTo(player.time + 10),
     toggle: () => toggle(),
-    vdown: () => setVocals(Math.max(0, vocalsNow() - 10) / 100),
-    vup: () => setVocals(Math.min(100, vocalsNow() + 10) / 100),
+    vdown: () => setVocals(singerStep(vocalsNow(), -1, cfg.singer_steps) / 100),
+    vup: () => setVocals(singerStep(vocalsNow(), 1, cfg.singer_steps) / 100),
     early: () => nudgeOffset(-100),
     late: () => nudgeOffset(100),
     back: nextBackground,
@@ -2164,7 +2182,6 @@ async function viewPlayer(id) {
   } else {
     playBtn.onclick = toggle;
     seekEl.oninput = () => seekTo((seekEl.value / 1000) * player.duration);
-    $("vocals").oninput = (e) => setVocals(e.target.value / 100);
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
@@ -2433,7 +2450,7 @@ async function viewRemote() {
       <button data-a="back">⏪ 10s</button><button data-a="toggle" class="primary">⏯</button><button data-a="fwd">10s ⏩</button>
       <button data-a="restart">⏮ Start</button><button data-a="early">Lyrics −</button><button data-a="late">Lyrics +</button>
     </div>
-    <label class="ctl-group">🎤 Singer voice <input type="range" id="rv" min="0" max="100" value="15" style="flex:1"></label>
+    <div class="ctl-group singer" id="rv">🎤 Singer ${singerControl(15)}</div>
     <div id="rback" hidden><h2>Background</h2><div class="card bg-picker"></div></div>
     <h2>Play on big screen</h2>${searchBox("rfind")}<div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
@@ -2442,7 +2459,13 @@ async function viewRemote() {
   const acts = { back: { action: "seek_rel", by: -10 }, fwd: { action: "seek_rel", by: 10 }, toggle: { action: "toggle" },
     restart: { action: "restart" }, early: { action: "offset", by: -100 }, late: { action: "offset", by: 100 } };
   document.querySelectorAll(".remote-big button").forEach((b) => (b.onclick = () => send(acts[b.dataset.a])));
-  document.getElementById("rv").onchange = (e) => send({ action: "vocals", value: e.target.value / 100 });
+  const { singer_steps } = (await getSettings()).values;
+  let sungAt = 0, sending = null;  // the big screen tells its volume every 1.5 s: not older than ours
+  const singer = singerControls(document.getElementById("rv"), singer_steps, (v) => {
+    sungAt = Date.now();
+    clearTimeout(sending);
+    sending = setTimeout(() => send({ action: "vocals", value: v / 100 }), 80);  // while sliding
+  });
   const all = await api("/api/songs"), { songs } = all;
   const list = document.getElementById("rsongs"), find = document.getElementById("rfind");
   const showSongs = (found, query = "") => {
@@ -2465,6 +2488,7 @@ async function viewRemote() {
   };
   const show = (st) => {
     showPicker(st?.song_id || null);
+    if (st?.song_id && Date.now() - sungAt > 2500) singer.show(Math.round(st.vocals * 100));
     now.innerHTML = st && st.song_id ? `<div dir="auto"><strong>${esc(st.title)}</strong></div>
       <div class="muted small">${st.playing ? "Playing" : "Paused"} · ${fmt(st.t)} / ${fmt(st.duration)} · sync ${st.offset_ms} ms</div>`
       : `<span class="muted">Nothing playing on the big screen.</span>`;

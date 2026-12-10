@@ -25,7 +25,7 @@ class Field:
     label: str
     default: Any
     kind: str  # "str" | "int" | "float" | "bool" | "choice" | "choices" (several) | "text"
-    # | "background" (one of Service.backgrounds)
+    # | "background" (one of Service.backgrounds) | "percents" (several, from low to high)
     help: str = ""
     choices: tuple[str, ...] = ()
     min: float | None = None
@@ -88,6 +88,11 @@ FIELDS: tuple[Field, ...] = (
           "Width of the picture taken from each song's video (or cover art) for the TV "
           "and song cards. Existing pictures are kept; delete thumb.jpg in a song's folder "
           "to remake it.", min=160, max=1920, group="TV"),
+    Field("singer_steps", "Singer − and + stop at (%)",
+          "0, 1, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100", "percents",
+          "How loud the original voice can be made with the − and + buttons, on the TV, in the "
+          "player and on the Remote page. A small change is easier to hear when it is low, so "
+          "the steps are smaller there.", group="Display"),
     Field("tv_controls_hide_seconds", "Hide TV controls after (seconds)", 6.0, "float",
           "The control bar on the TV (singer volume, sync, restart) hides after this long "
           "without a button press.", min=2.0, max=60.0, group="TV"),
@@ -539,6 +544,13 @@ def _coerce(field: Field, value: Any) -> Any:
                     raise SettingsError(f"{field.label}: {unknown[0]!r} is not one of "
                                         f"{', '.join(field.choices)}")
                 return ", ".join(dict.fromkeys(names))
+            if field.kind == "percents":
+                given = [n.strip() for n in out.replace("%", "").split(",") if n.strip()]
+                steps = sorted({int(n) for n in given if n.isdecimal()})
+                if not all(map(str.isdecimal, given)) or len(steps) < 2 or steps[-1] > 100:
+                    raise SettingsError(f"{field.label}: give at least two numbers from 0 to 100, "
+                                        "with commas between them")
+                return ", ".join(map(str, steps))
             if field.kind in ("str", "background") and not out:
                 raise SettingsError(f"{field.label}: cannot be empty")
             return out

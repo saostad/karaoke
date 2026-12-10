@@ -20,6 +20,15 @@ def test_settings_validate_and_persist(data_dir):
     assert Settings()["asr_beam_size"] == 3
 
 
+def test_singer_steps_are_percentages_from_low_to_high(data_dir):
+    s = Settings()
+    assert s.update({"singer_steps": " 30%, 0,5 , 5,"})["singer_steps"] == "0, 5, 30"
+    for wrong in ("", "10", "0, 101", "-1, 5", "0, loud"):
+        with pytest.raises(SettingsValidationError, match="numbers from 0 to 100"):
+            s.update({"singer_steps": wrong})
+    assert s["singer_steps"] == "0, 5, 30"
+
+
 def test_corrupt_settings_file_falls_back_visibly(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "settings.json").write_text("{not json")

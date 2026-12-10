@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from karaoke import media
+from karaoke.config import FIELDS_BY_KEY
 
 HERE = Path(__file__).resolve().parent
 APP_JS = HERE.parent / "karaoke" / "static" / "app.js"
@@ -106,3 +107,14 @@ def test_english_words_fill_from_the_left_on_every_screen():
 
 def test_a_late_answer_does_not_replace_a_newer_one():
     assert run("typing", typed=[["g", 40], ["go", 1]]) == ["go"]
+
+
+def test_singer_buttons_take_small_steps_when_the_voice_is_low():
+    steps = FIELDS_BY_KEY["singer_steps"].default
+    up = [1, 5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100]
+    assert run("singer", steps=steps, press=[1] * 15, **{"from": 0}) == [*up, 100]
+    down = [*up[-2::-1], 0, 0]
+    assert run("singer", steps=steps, press=[-1] * 15, **{"from": 100}) == down
+    # from a place between two stops, set with the slider
+    assert run("singer", steps=steps, press=[1, -1, -1], **{"from": 12}) == [15, 10, 5]
+    assert run("singer", steps="5, 20", press=[-1, 1, 1, 1], **{"from": 2}) == [2, 5, 20, 20]
