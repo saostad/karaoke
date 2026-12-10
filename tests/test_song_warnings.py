@@ -1,4 +1,5 @@
-"""Song warnings are behind an icon in the Songs list (karaoke/static/app.js), run with node."""
+"""A song in the Songs list (karaoke/static/app.js), run with node: its picture, and its warnings
+behind an icon."""
 
 import json
 import shutil
@@ -20,8 +21,9 @@ const grab = (start, end) => {
 const songRow = new Function([
   grab("const esc =", ");\n"), grab("const fmt =", "\n};\n"), grab("const STEP_LABEL", "};\n"),
   grab("const ICON =", "\n};\n"), grab("const icon =", ";\n"), grab("const warnCount", ";\n"),
-  grab("const foundLine", ";\n"), "const BIG_SCREEN = true;",
-  grab("function songRow(", "\n}\n"), "return songRow;"].join("\n"))();
+  grab("const foundLine", ";\n"), grab("function artHue(", "\n}\n"),
+  grab("function artStyle(", "\n}\n"), grab("const artImg", ";\n"), grab("const songPic", ";\n"),
+  "const BIG_SCREEN = true;", grab("function songRow(", "\n}\n"), "return songRow;"].join("\n"))();
 const { song, open } = JSON.parse(process.argv[2]);
 console.log(songRow(song, open));
 """
@@ -37,6 +39,11 @@ def row(notices, warnings_open=False):
                           json.dumps({"song": song, "open": warnings_open})],
                          capture_output=True, text=True, encoding="utf-8", check=True)
     return out.stdout
+
+
+def test_the_songs_picture_comes_before_its_name():
+    html = row([])
+    assert 0 < html.index('src="/media/abc/thumb.jpg"') < html.index(">Song<")
 
 
 def test_no_icon_without_warnings():

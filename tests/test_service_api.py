@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,25 @@ def test_artwork_is_revalidated_so_a_remade_picture_shows(service, tmp_path):
     thumb = service.song_dir(song["id"]) / "thumb.jpg"
     thumb.write_bytes(thumb.read_bytes() + b"\0")  # remade picture: different size/time
     assert client.get(url, headers={"If-None-Match": etag}).status_code == 200
+
+
+def test_artwork_asked_for_by_two_screens_is_made_once(service, tone_mp3, monkeypatch):
+    song = service.add_file(tone_mp3, enqueue=False)
+    made, results = [], []
+    other = threading.Thread(target=lambda: results.append(service.thumbnail(song["id"])))
+
+    def draw(src, out, at_seconds, width):
+        made.append(out)
+        if len(made) == 1:  # the second screen asks while the first picture is being made
+            other.start()
+            other.join(0.1)
+        out.write_bytes(b"jpeg")
+
+    monkeypatch.setattr(media, "has_picture", lambda src: True)
+    monkeypatch.setattr(media, "thumbnail", draw)
+    first = service.thumbnail(song["id"])
+    other.join(5)
+    assert results == [first] and len(made) == 1
 
 
 def test_artwork_cuts_off_letterbox_bars(tmp_path):

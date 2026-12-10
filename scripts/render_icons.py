@@ -4,7 +4,8 @@
 
 - assets/icon.svg: the app icon (a person singing into a microphone). The smallest sizes use
   a closer crop of it without the music notes, so the face and microphone stay readable.
-- assets/menu-icon.svg: the macOS menu bar icon, one color (macOS picks it).
+- assets/menu-icon.svg: the macOS menu bar icon, a microphone and music notes in one color (macOS
+  picks it).
 - assets/tv-banner.html: the Android TV home-screen banner.
 """
 

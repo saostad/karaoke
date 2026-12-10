@@ -180,6 +180,9 @@ function roomForKeyboard(box, list) {
 const nothingFound = (query) => `No song found for “<span dir="auto">${esc(query.trim())}</span>”. Try part of the title, the singer, or words from the lyrics.`;
 const foundLine = (line) => (line ? `<div class="found small" dir="auto">“${esc(line)}”</div>` : "");
 
+// The picture in front of a song's name, as on the TV.
+const songPic = (s) => `<span class="song-pic" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>`;
+
 // ---------- library ----------
 const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", correct: "Check words", align: "Time words" };
 
@@ -193,6 +196,7 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
   return `<div class="song${last ? " last" : ""}" data-id="${s.id}">
+    ${songPic(s)}
     <div class="info">
       <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
         ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
@@ -516,7 +520,7 @@ async function viewGuest() {
   };
   let alive = true, timer = null;
 
-  const row = (s, right, below = "") => `<div class="song"><div class="info">
+  const row = (s, right, below = "") => `<div class="song">${songPic(s)}<div class="info">
       <div class="title" dir="auto">${esc(s.title)}</div>
       ${s.artist ? `<div class="muted small" dir="auto">${esc(s.artist)}</div>` : ""}${below}</div>${right}</div>`;
   const yours = (s) => (mine.has(s.id) ? `<span class="badge">yours</span>` : "");
@@ -2443,7 +2447,7 @@ async function viewRemote() {
   const list = document.getElementById("rsongs"), find = document.getElementById("rfind");
   const showSongs = (found, query = "") => {
     list.innerHTML = found.filter(({ song }) => song.status === "ready").map(({ song: s, line }) =>
-      `<div class="song"><div class="info"><div class="title" dir="auto">${esc(s.title)}</div><div class="muted small" dir="auto">${esc(s.artist || "")}</div>${foundLine(line)}</div>
+      `<div class="song">${songPic(s)}<div class="info"><div class="title" dir="auto">${esc(s.title)}</div><div class="muted small" dir="auto">${esc(s.artist || "")}</div>${foundLine(line)}</div>
        <button data-id="${s.id}">Play there</button></div>`).join("")
       || `<div class="muted">${query.trim() ? nothingFound(query) : "No ready songs yet."}</div>`;
   };

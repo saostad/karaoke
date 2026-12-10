@@ -49,6 +49,7 @@ class Service:
         self.uploads_dir.mkdir(exist_ok=True)
         self.backgrounds_dir = self.root / "backgrounds"
         self._measuring = threading.Lock()
+        self._drawing = threading.Lock()  # one song picture at a time
         self.pipeline = None  # set by attach_pipeline
         self.exporter = None  # set by export.Exporter
         self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
@@ -265,17 +266,20 @@ class Service:
         src = Path(song["source_path"])
         if not src.exists():
             raise ServiceError("Source file is missing", 404)
-        try:
-            if not media.has_picture(src):
-                raise ServiceError("This song has no artwork", 404)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            # A third of the way in is usually the singer, not a title card.
-            media.thumbnail(src, out, (song.get("duration") or 0) / 3,
-                            self.settings["thumbnail_width"])
-        except MediaError as exc:
-            log.error("could not make song artwork",
-                      extra={"song_id": song_id, "error": str(exc)})
-            raise ServiceError("Could not make artwork for this song", 502) from exc
+        with self._drawing:
+            if out.exists():  # another screen's song list asked for it at the same time
+                return out
+            try:
+                if not media.has_picture(src):
+                    raise ServiceError("This song has no artwork", 404)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                # A third of the way in is usually the singer, not a title card.
+                media.thumbnail(src, out, (song.get("duration") or 0) / 3,
+                                self.settings["thumbnail_width"])
+            except MediaError as exc:
+                log.error("could not make song artwork",
+                          extra={"song_id": song_id, "error": str(exc)})
+                raise ServiceError("Could not make artwork for this song", 502) from exc
         return out
 
     def video_path(self, song: dict[str, Any]) -> Path:
