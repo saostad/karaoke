@@ -1,5 +1,5 @@
 // Runs the player code of karaoke/static/app.js for test_tv_player.py, on simulated time:
-//   node tv_player_sim.js <app.js> frames|song|video <JSON input>
+//   node tv_player_sim.js <app.js> frames|song|video|grid <JSON input>
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const grab = (start, end) => {
@@ -88,4 +88,12 @@ function video() {
   return { jumps, shown: shown / input.seconds, behind: t - pos, rate: v.playbackRate };
 }
 
-Promise.resolve({ frames, song, video }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
+// Presses the D-pad in a grid of rows with input.rows boxes each; returns where each press goes.
+function grid() {
+  const gridStep = new Function(grab("function gridStep(", "\n}\n") + "return gridStep;")();
+  const boxes = input.rows.flatMap((n, r) => Array.from({ length: n }, (_, c) => ({ x: c * 450, y: r * 340 + (c % 2) / 2 })));
+  let at = input.from;
+  return input.press.map((dir) => { const to = gridStep(dir, boxes, at); if (to >= 0) at = to; return to; });
+}
+
+Promise.resolve({ frames, song, video, grid }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));

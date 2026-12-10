@@ -387,7 +387,7 @@ another address, the TV goes back to looking and reconnects by itself.
 
 | Remote button | What it does |
 | --- | --- |
-| D-pad + OK on the song list | Pick a song; it starts playing. **Add a new song** (left of the first song) shows a QR code |
+| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Add a new song** (left of the first song) shows a QR code |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |

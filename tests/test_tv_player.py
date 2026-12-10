@@ -2,6 +2,7 @@
 the video kept with it. A TV has little memory, and jumping in a video takes it long."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -80,3 +81,24 @@ def test_video_catches_up_when_jumping_takes_the_tv_long():
 def test_video_the_tv_is_too_slow_for_still_moves():
     got = run("video", seconds=120, jump=1.4, speed=0.5)
     assert got["shown"] > 0.85
+
+
+# ---------- the song list ---------------------------------------------------------------
+
+def test_the_dpad_walks_through_the_rows_of_songs():
+    """4, 4 and 1 ready songs, then 3 that are being prepared."""
+    rows = [4, 4, 1, 3]
+    assert run("grid", rows=rows, **{"from": 1}, press=["right", "right", "right", "down"]) == \
+        [2, 3, -1, 7]  # stops at the end of a row
+    # A short row is not skipped for a box further down that is right below.
+    assert run("grid", rows=rows, **{"from": 7}, press=["down", "down", "right", "up"]) == \
+        [8, 9, 10, 8]
+    assert run("grid", rows=rows, **{"from": 11}, press=["down", "up", "left", "up", "up", "up"]) \
+        == [-1, 8, -1, 4, 0, -1]
+
+
+def test_english_words_fill_from_the_left_on_every_screen():
+    css = (APP_JS.parent / "style.css").read_text("utf-8")
+    fills = re.findall(r"\.current \.w \{ background: linear-gradient\((.*?), var\(--(?:sung|tv)",
+                       css)
+    assert fills == ["var(--from, to left)"] * 2  # computer and phone; TV

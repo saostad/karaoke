@@ -412,6 +412,9 @@ FIELDS: tuple[Field, ...] = (
           "int", "Then the picture never waits for the network. Larger videos load while they "
           "play; the light part of the progress bar shows how much is ready. 0 = always while "
           "playing.", min=0, max=4000, group="Display"),
+    Field("tv_songs_per_row", "Songs in each row on the TV", 4, "int",
+          "Fewer songs have larger pictures; more fit on the screen at once.",
+          min=3, max=6, group="Display"),
     Field("song_list_refresh_seconds", "Look for new songs every (seconds)", 4.0, "float",
           "How often the TV's song list and the guests' Add a song page show new songs and "
           "progress.", min=1.0, max=60.0, group="Display"),

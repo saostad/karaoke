@@ -177,7 +177,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
         return {"songs": svc.list_songs(), "runtime": pipeline.runtime.status,
-                "refresh_seconds": svc.settings["song_list_refresh_seconds"]}
+                "refresh_seconds": svc.settings["song_list_refresh_seconds"],
+                "tv_songs_per_row": svc.settings["tv_songs_per_row"]}
 
     # AI components (downloaded on demand; see runtime.py) ---------------------------
     @app.get("/api/runtime")

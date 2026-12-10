@@ -1306,6 +1306,24 @@ function spatialMove(dir, selector, root = document) {
   if (best) best.focus();
   return !!best;
 }
+// Which box of a grid the D-pad goes to from box i: boxes are { x, y } of their top left corner,
+// in reading order. Up and down go to the next row, even if it has no box right there (the last
+// row is often short). At an edge: -1.
+function gridStep(dir, boxes, i) {
+  const { x, y } = boxes[i], back = dir === "left" || dir === "up";
+  const sameRow = (b) => Math.abs(b.y - y) <= 1;
+  if (dir === "left" || dir === "right") {
+    const next = i + (back ? -1 : 1);
+    return boxes[next] && sameRow(boxes[next]) ? next : -1;
+  }
+  let best = -1;
+  boxes.forEach((b, k) => {
+    if (sameRow(b) || (b.y < y) !== back) return;
+    const now = boxes[best], rowsApart = now ? Math.abs(b.y - y) - Math.abs(now.y - y) : -2;
+    if (rowsApart < -1 || (rowsApart <= 1 && Math.abs(b.x - x) < Math.abs(now.x - x))) best = k;
+  });
+  return best;
+}
 const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
@@ -1328,16 +1346,20 @@ const ADD_CARD = { id: "add" };  // "Add a new song" in the TV's list (song ids 
 async function viewTvLibrary() {
   $app.innerHTML = `<div class="tvl">
     <div class="tvl-back"><div class="tvl-backimg" id="back0"></div><div class="tvl-backimg" id="back1"></div></div>
-    <header class="tvl-top">
-      <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
-      <div class="tvl-clock" id="tvClock">${clockText()}</div>
-    </header>
-    <section class="tvl-hero" id="hero"></section>
-    <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
+    <div class="tvl-scroll" id="scroller">
+      <div class="tvl-head">
+        <header class="tvl-top">
+          <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
+          <div class="tvl-clock" id="tvClock">${clockText()}</div>
+        </header>
+        <section class="tvl-hero" id="hero"></section>
+      </div>
+      <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
+    </div>
     <div class="tva" id="adder" role="dialog" aria-label="Add a new song" hidden></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
-  const clock = document.getElementById("tvClock");
+  const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
   let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
   const last = sessionGet("lastSung");
   songEnded = false;
@@ -1354,8 +1376,8 @@ async function viewTvLibrary() {
       hero.innerHTML = `
         <div class="tvl-eyebrow">${icon("plus")}From your phone</div>
         <h1 class="tvl-title">${songs.some((x) => x.status === "ready") ? "Add a new song" : "Add your first song"}</h1>
-        <div class="tvl-meta"><span>Scan a code with your phone and paste a YouTube link</span></div>
-        <div class="tvl-hint"><span class="key">OK</span> Show the code</div>`;
+        <div class="tvl-line"><div class="tvl-meta"><span>Scan a code with your phone and paste a YouTube link</span></div>
+        <div class="tvl-hint"><span class="key">OK</span> Show the code</div></div>`;
       document.querySelectorAll(".tvl-backimg").forEach((el) => el.classList.remove("on"));
       return;
     }
@@ -1365,9 +1387,9 @@ async function viewTvLibrary() {
     hero.innerHTML = `
       <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on the server"}</div>
       <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
-      <div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
+      <div class="tvl-line"><div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
       ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
-        : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}`;
+        : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}</div>`;
     // Cross-fade the backdrop to this song's artwork (or its generated colours).
     backLayer ^= 1;
     const next = document.getElementById(`back${backLayer}`), prev = document.getElementById(`back${backLayer ^ 1}`);
@@ -1438,10 +1460,20 @@ async function viewTvLibrary() {
   }
   window.karaokeBack = () => { if (!adding()) return false; closeAdder(); return true; };
 
+  // The rows that fit under the title area don't scroll it away. Further down, the row of the
+  // selected song is in the middle of the screen, between the rows before and after it.
+  function showRow(box, behavior) {
+    const top = box.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    const deep = top + box.offsetHeight > scroller.clientHeight;
+    scroller.parentElement.classList.toggle("deep", deep);
+    scroller.scrollTo({ top: deep ? top - (scroller.clientHeight - box.offsetHeight) / 2 : 0, behavior });
+  }
+
   async function load() {
     try {
-      let seconds;
-      ({ songs, runtime: serverRuntime, refresh_seconds: seconds } = await api("/api/songs"));
+      let seconds, perRow;
+      ({ songs, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api("/api/songs"));
+      if (perRow) rows.style.setProperty("--per-row", perRow);
       if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
     } catch (e) {
       rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the Karaoke server</h2><p>${esc(e.message)} Trying again…</p></div>`;
@@ -1459,15 +1491,17 @@ async function viewTvLibrary() {
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const focusedId = document.activeElement?.dataset?.id || last;
+    // More rows can be below the screen.
+    const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     rows.innerHTML = [
-      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}</h2><div class="tvl-track">${addCard}${ready.map(card).join("")}</div></section>`,
-      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-track">${busy.map(card).join("")}</div></section>` : "",
+      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${count}</span></h2><div class="tvl-grid">${addCard}${ready.map(card).join("")}</div></section>`,
+      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map(card).join("")}</div></section>` : "",
     ].join("");
     // Start on a song, not on "Add a new song" in front of it.
     const target = rows.querySelector(`[data-id="${focusedId}"]`) || (ready.length && rows.querySelector(".tvc:not(.add)")) || rows.querySelector(".tvc");
     heroId = null;
     if (!adding()) target.focus({ preventScroll: true });
-    target.scrollIntoView({ inline: "nearest", block: "nearest" });
+    showRow(target, "auto");
     showHero(byId(target.dataset.id));
   }
 
@@ -1479,10 +1513,10 @@ async function viewTvLibrary() {
     (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
   };
   window.addEventListener("focus", refocus);
-  rows.addEventListener("focusin", (e) => {
+  scroller.addEventListener("focusin", (e) => {
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
-    c.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+    showRow(c, "smooth");
     showHero(byId(c.dataset.id));
   });
   rows.onclick = (e) => {
@@ -1498,7 +1532,12 @@ async function viewTvLibrary() {
       if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
       return;
     }
-    if (DPAD[e.key]) { e.preventDefault(); spatialMove(DPAD[e.key], ".tvc", rows); }
+    if (!DPAD[e.key]) return;
+    e.preventDefault();
+    const cards = [...rows.querySelectorAll(".tvc")], at = cards.indexOf(document.activeElement);
+    if (at < 0) { refocus(); return; }
+    const boxes = cards.map((c) => { const b = c.getBoundingClientRect(); return { x: b.left, y: b.top }; });
+    cards[gridStep(DPAD[e.key], boxes, at)]?.focus({ preventScroll: true });
   };
   document.addEventListener("keydown", onKey);
   const stopListening = listenForSongs();
