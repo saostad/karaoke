@@ -283,7 +283,7 @@ lyrics, countdowns and breaks as in the player. Press **Download** to save it on
 using; it is also in the `Karaoke/videos` folder on the computer that runs Karaoke, and stays there
 if you delete the song.
 
-It takes about 10 seconds per minute of song (1080p, Apple M1 Pro) and 15–20 MB per minute. You can
+It takes about 10 seconds per minute of song (1080p, Apple M1 Pro) and 3 MB (a still picture) to 20 MB per minute. You can
 leave the page or sing another song meanwhile. Size, quality and the brightness of the picture are
 in Settings → Video export.
 
