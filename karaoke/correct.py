@@ -23,9 +23,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .lyrics import Line, Lyrics, Word, normalize_for_alignment
+from .lyrics import Line, Lyrics, Word, bare_word, normalize_for_alignment
 
 _LETTERS = re.compile(r"[^\w]|_")
+_LATIN = re.compile(r"[A-Za-zÀ-ɏ]")
 
 # Letters that sound the same in Persian, and ones close enough to be misheard when sung.
 SAME_SOUND = ("زذضظ", "سثص", "تط", "قغ", "هح", "اعء")
@@ -258,6 +259,7 @@ class Fixed:
 
 _CLEAN = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک"})
 _EDGES = re.compile(r"^[^\w]+|[^\w]+$")
+_EDGES_LATIN = re.compile(r"^[^\w']+|[^\w']+$")
 _STOPS = re.compile(r"[؛;،,.:]+$")  # the speech model ends phrases with these
 _ZWNJ = "\u200c"
 _ONE_LETTER_WORDS = "وی"  # the only ones Persian has; others in lyrics are slips ("أ" for از)
@@ -265,11 +267,23 @@ _ONE_LETTER_WORDS = "وی"  # the only ones Persian has; others in lyrics are sl
 
 def clean_word(text: str) -> str:
     """A lyrics word for the screen: Persian letters, no brackets, commas or dots around it."""
-    return _EDGES.sub("", text.translate(_CLEAN))
+    bare = _EDGES.sub("", text.translate(_CLEAN))
+    return _EDGES_LATIN.sub("", bare_word(text)) if _LATIN.match(bare) else bare
+
+
+def _calm(words: list[str]) -> list[str]:
+    """LYRICS WRITTEN LIKE THIS, in small letters."""
+    text = "".join(words)
+    if sum(c.isupper() for c in text) <= sum(c.islower() for c in text):
+        return words
+    return [re.sub(r"^i\b", "I", w.lower()) for w in words]
 
 
 def _keep_spelling(heard: list[str], lyrics: list[str]) -> bool:
-    """Whether the lyrics only spell the heard words differently, so they stay as heard."""
+    """Whether the lyrics only spell the heard words differently, so they stay as heard.
+    Not in English: there the lyrics know best ("its" and "it's")."""
+    if any(_LATIN.search(w) for w in lyrics):
+        return False
     a, b = ("".join(map(letters_of, ws)) for ws in (heard, lyrics))
     if heard and len(b) == 1 and not b.isascii() and b not in _ONE_LETTER_WORDS:
         return True
@@ -314,6 +328,7 @@ def fix(heard: Lyrics, found: Match, opts: MatchOptions | None = None) -> Fixed:
     opts = opts or MatchOptions()
     h, r = found.heard, found.lyrics
     words = [w for ln in heard.lines for w in ln.words]
+    written_as = _calm([clean_word(w) for w in r.words])
     out: list[_Out] = []
     changes: list[Change] = []
     unmatched = 0
@@ -327,13 +342,12 @@ def fix(heard: Lyrics, found: Match, opts: MatchOptions | None = None) -> Fixed:
                     b.letters <= opts.max_extra_letters:
                 changes.append(Change(old[0].start, " ".join(w.text for w in old), ""))
                 continue
-            new = [(k, t) for k in range(b.r0, b.r1) if (t := clean_word(r.words[k]))] \
-                if known else []
+            new = [(k, t) for k in range(b.r0, b.r1) if (t := written_as[k])] if known else []
             if not new or (old and _keep_spelling([w.text for w in old], [t for _, t in new])):
                 inside = bool(known and new)
                 for k, w in enumerate(old, b.h0):
                     text = _STOPS.sub("", w.text) or w.text if inside else w.text
-                    out.append(_Out(Word(text, w.start, w.end), h.line_of[k]))
+                    out.append(_Out(Word(text, w.start, w.end, w.line_end), h.line_of[k]))
                     if inside:
                         out[-1].lyrics_word = b.r1 - 1 if k == b.h1 - 1 else INSIDE
                         out[-1].first_word = b.r0 if k == b.h0 else INSIDE
@@ -344,15 +358,17 @@ def fix(heard: Lyrics, found: Match, opts: MatchOptions | None = None) -> Fixed:
                 made = _spread([t for _, t in new], old, out[-1].word if out else None)
                 out.extend(_Out(w, where, k, k, r.line_of[k])
                            for w, (k, _) in zip(made, new, strict=True))
-                changes.append(Change(made[0].start, " ".join(w.text for w in old),
-                                      " ".join(t for _, t in new)))
+                was, now = " ".join(w.text for w in old), " ".join(t for _, t in new)
+                if was.lower() != now.lower():
+                    changes.append(Change(made[0].start, was, now))
     for o, nxt in zip(out, [*out[1:], None], strict=True):
         k = o.lyrics_word
         ends = k >= 0 and (k + 1 == len(r.words) or r.line_of[k + 1] != r.line_of[k])
         # ... or the singer goes on with another line before the end of this one.
         left = nxt is not None and OUTSIDE not in (o.lyrics_line, nxt.lyrics_line) and \
             o.lyrics_line != nxt.lyrics_line
-        o.word.line_end = ends or left
+        own = o.lyrics_line == OUTSIDE and o.word.line_end  # where the model heard an end
+        o.word.line_end = ends or left or own
     _rejoin(out)
     passages: dict[int, list[Word]] = {}
     for o in out:

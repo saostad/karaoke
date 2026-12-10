@@ -1,7 +1,7 @@
 [project]
 name = "karaoke"
 version = "0.1.0"
-description = "Local Persian karaoke: separate vocals, transcribe and time lyrics, sing along in the browser."
+description = "Local karaoke for Persian and English songs: separate vocals, transcribe and time lyrics, sing along in the browser."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

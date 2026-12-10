@@ -1,8 +1,7 @@
 """Lyrics transcription. Engines:
-- transformers (default): any Hugging Face Whisper-style model. Default BuzzASR/persian, a
-  Persian Whisper-large-v3 fine-tune that beat Whisper-large-v3 and the Cohere Transcribe
-  Persian fine-tunes on our sung-Persian bake-off. Gives text only; the alignment step
-  times every word.
+- transformers (default): a Hugging Face model, one per language (Settings): for Persian a
+  Whisper fine-tune, for English Qwen3-ASR. Gives text only; the alignment step times every
+  word.
 - mlx (Apple Silicon) / faster-whisper: stock Whisper with its own word timestamps.
 
 Strategy for sung Persian (each part fixed a real failure on test songs):
@@ -13,7 +12,8 @@ Strategy for sung Persian (each part fixed a real failure on test songs):
   containing such a word are retried with the 'Words to suppress' banned, and the result
   with more real words is kept.
 - Whisper's phrase segments become lyric lines (long ones are split evenly). With the
-  transformers engine each passage is one line until alignment splits it at pauses.
+  transformers engine each passage is one line until alignment splits it at pauses. Models
+  that write punctuation also show where the lines end (`phrase_ends`).
 - If a passage's text loops (high zlib compression ratio), it is decoded again with
   repetition guards on. They are off by default because song choruses repeat legitimately.
 
@@ -32,13 +32,16 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .device import is_apple_silicon
-from .lyrics import Line, Lyrics, Word
+from .lyrics import Line, Lyrics, Word, bare_word
 from .vocals import split_long, vocal_regions
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _cache: dict[tuple, object] = {}
 SR = 16000
+# Model types that take a request (sound and language) instead of Whisper's features.
+COHERE, QWEN = "cohere_asr_v2", "qwen3_asr"
+MAX_TOKENS = 448  # per passage, as Whisper's own limit; the fastest rap has about 250 in 30 s
 
 
 @dataclass
@@ -65,6 +68,7 @@ class AsrOptions:
     loop_temperature: float = 0.4
     max_words_per_second: float = 6.0  # more than this cannot have been sung: made-up text
     hf_force_language: bool = True  # tell the model the language instead of letting it guess
+    phrase_lines: bool = False  # a comma or full stop ends a line of the lyrics
     hf_timestamps: bool = True  # timestamp mode: Whisper-style models stay silent on music
     device: str = "cpu"  # torch device from Settings; faster-whisper uses cuda or cpu
 
@@ -91,11 +95,25 @@ def resolve_backend(setting: str) -> str:
     return setting
 
 
-_PUNCT = "،,.!?؟«»\"'…:;()[]"
+_PHRASE_END = re.compile(r"[,.!?;:…][\"”')]*$")
+_FULL_STOP = re.compile(r"[.!?…][\"”')]*$")
+MIN_PHRASE = 3  # words; "Hey, light your heart" is one line
 
 
-def _clean(text: str) -> str:
-    return text.strip().strip(_PUNCT)
+def phrase_ends(tokens: list[str]) -> list[bool]:
+    """Which words end a line of the lyrics, from the punctuation the model wrote: full stops,
+    and commas between phrases of a few words."""
+    stops = [bool(_FULL_STOP.search(t)) for t in tokens]
+    ends = list(stops)
+    begin = 0
+    for i, token in enumerate(tokens):
+        if not ends[i] and _PHRASE_END.search(token):
+            following = next((j for j in range(i + 1, len(tokens))
+                              if _PHRASE_END.search(tokens[j])), len(tokens) - 1)
+            ends[i] = i + 1 - begin >= MIN_PHRASE and following - i >= MIN_PHRASE
+        if ends[i]:
+            begin = i + 1
+    return ends
 
 
 def _suppress_list(opts: AsrOptions) -> list[str]:
@@ -178,7 +196,7 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
                     "words": words, "max_words_per_second": opts.max_words_per_second})
                 continue
             for seg in segs:
-                shifted = [Word(w.text, round(w.start + a, 3), round(w.end + a, 3))
+                shifted = [Word(w.text, round(w.start + a, 3), round(w.end + a, 3), w.line_end)
                            for w in seg]
                 if stats.estimated_timing:
                     lines.append(Line(shifted))  # alignment times and splits it
@@ -196,16 +214,33 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
 
 
 def _hf_model(opts: AsrOptions):
-    import torch
-    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+    return load_model(opts.model_hf, opts.device)
 
-    dtype = torch.float16 if opts.device in ("mps", "cuda") else torch.float32
-    key = ("hf", opts.model_hf, opts.device)
+
+def load_model(model_id: str, device: str):
+    """(processor, model), kept in memory. The word timing uses it too, for models that can do
+    both, so that they are loaded once."""
+    import torch
+    from transformers import (
+        AutoConfig,
+        AutoModelForSpeechSeq2Seq,
+        AutoProcessor,
+        Qwen3ASRForConditionalGeneration,
+    )
+
+    key = ("hf", model_id, device)
     if key not in _cache:
         _cache.clear()
-        proc = AutoProcessor.from_pretrained(opts.model_hf)
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(opts.model_hf, dtype=dtype)
-        _cache[key] = (proc, model.to(opts.device).eval())
+        proc = AutoProcessor.from_pretrained(model_id)
+        model_type = AutoConfig.from_pretrained(model_id).model_type
+        # The newer models are made for bfloat16; as float16 their numbers can get too large.
+        # Most processors are slow with both.
+        gpu = torch.bfloat16 if model_type in (COHERE, QWEN) else torch.float16
+        dtype = gpu if device in ("mps", "cuda") else torch.float32
+        kind = (Qwen3ASRForConditionalGeneration if model_type == QWEN
+                else AutoModelForSpeechSeq2Seq)
+        model = kind.from_pretrained(model_id, dtype=dtype)
+        _cache[key] = (proc, model.to(device).eval())
     return _cache[key]
 
 
@@ -216,6 +251,8 @@ def hf_capabilities(opts: AsrOptions) -> dict[str, bool]:
     tokens or language table; transformers then refuses return_timestamps / language.
     """
     _proc, model = _hf_model(opts)
+    if model.config.model_type in (COHERE, QWEN):  # they need no timestamps to hear singing
+        return {"timestamps": True, "language": True}
     gc = model.generation_config
     return {"timestamps": getattr(gc, "no_timestamps_token_id", None) is not None,
             "language": bool(getattr(gc, "lang_to_id", None))
@@ -224,12 +261,11 @@ def hf_capabilities(opts: AsrOptions) -> dict[str, bool]:
 
 def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
         anti_repeat: bool = False) -> list[list[Word]]:
-    """Hugging Face Whisper-style model. Returns one segment with evenly spread rough times."""
+    """A Hugging Face model. Returns one segment with evenly spread rough times."""
     import torch
 
-    dtype = torch.float16 if opts.device in ("mps", "cuda") else torch.float32
     proc, model = _hf_model(opts)
-    feats = proc(audio, sampling_rate=SR, return_tensors="pt").input_features
+    kind = model.config.model_type
     kwargs: dict = {
         "num_beams": opts.beam_size,
         "repetition_penalty": opts.loop_repetition_penalty if anti_repeat
@@ -237,23 +273,47 @@ def _hf(audio: np.ndarray, opts: AsrOptions, banned: list[str],
         "no_repeat_ngram_size": opts.loop_no_repeat_ngram if anti_repeat
         else opts.no_repeat_ngram,
     }
-    if opts.hf_force_language:  # needs the same config tables as `task`
+    if kind in (COHERE, QWEN):
+        asked = proc.apply_transcription_request(
+            audio=audio, language=opts.language if opts.hf_force_language else None)
+        kwargs["do_sample"] = False
+        if kind == QWEN:  # Cohere's has its own limit
+            kwargs["max_new_tokens"] = MAX_TOKENS
+    elif opts.hf_force_language:  # needs the same config tables as `task`
         kwargs["language"] = opts.language
         kwargs["task"] = "transcribe"
-    if opts.hf_timestamps:
+    if opts.hf_timestamps and kind not in (COHERE, QWEN):
         kwargs["return_timestamps"] = True
     if banned:
         base = list(getattr(model.generation_config, "suppress_tokens", None) or [])
         kwargs["suppress_tokens"] = base + _first_tokens(
             lambda s: proc.tokenizer.encode(s, add_special_tokens=False), banned)
     with torch.inference_mode():
-        ids = model.generate(feats.to(opts.device, dtype=dtype), **kwargs)
-    text = proc.batch_decode(ids, skip_special_tokens=True)[0]
-    tokens = [t for t in (_clean(x) for x in text.split()) if t]
+        if kind == QWEN:
+            asked = asked.to(opts.device, model.dtype)
+            ids = model.generate(**asked, **kwargs)[:, asked["input_ids"].shape[1]:]
+            text = proc.decode(ids, return_format="transcription_only")[0]
+        elif kind == COHERE:
+            asked = asked.to(opts.device, dtype=model.dtype)
+            ids = model.generate(**asked, **kwargs)
+            text = proc.decode(ids, skip_special_tokens=True,
+                               audio_chunk_index=asked["audio_chunk_index"])[0]
+        else:
+            feats = proc(audio, sampling_rate=SR, return_tensors="pt").input_features
+            ids = model.generate(feats.to(opts.device, dtype=model.dtype), **kwargs)
+            text = proc.batch_decode(ids, skip_special_tokens=True)[0]
+    return _spread(text, len(audio) / SR, opts.phrase_lines)
+
+
+def _spread(text: str, seconds: float, phrase_lines: bool) -> list[list[Word]]:
+    """The words of a passage, evenly over its length; the aligner finds their real times."""
+    raw = text.split()
+    ends = phrase_ends(raw) if phrase_lines else [False] * len(raw)
+    tokens = [(w, end) for w, end in zip(map(bare_word, raw), ends, strict=True) if w]
     if not tokens:
         return []
-    step = len(audio) / SR / len(tokens)
-    return [[Word(t, i * step, (i + 1) * step) for i, t in enumerate(tokens)]]
+    step = seconds / len(tokens)
+    return [[Word(w, i * step, (i + 1) * step, end) for i, (w, end) in enumerate(tokens)]]
 
 
 def _mlx(audio: np.ndarray, opts: AsrOptions, banned: list[str],
@@ -276,7 +336,7 @@ def _mlx(audio: np.ndarray, opts: AsrOptions, banned: list[str],
         verbose=None,
         **decode,
     )
-    return [[Word(_clean(w["word"]), float(w["start"]), float(w["end"]))
+    return [[Word(bare_word(w["word"]), float(w["start"]), float(w["end"]))
              for w in seg.get("words", [])] for seg in result.get("segments", [])]
 
 
@@ -308,7 +368,7 @@ def _faster(audio: np.ndarray, opts: AsrOptions, banned: list[str],
         else opts.repetition_penalty,
         no_repeat_ngram_size=opts.loop_no_repeat_ngram if anti_repeat else opts.no_repeat_ngram,
     )
-    return [[Word(_clean(w.word), w.start, w.end) for w in (seg.words or [])]
+    return [[Word(bare_word(w.word), w.start, w.end) for w in (seg.words or [])]
             for seg in segments]
 
 

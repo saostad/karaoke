@@ -151,3 +151,42 @@ def test_model_without_timestamp_or_language_support_falls_back_visibly(monkeypa
                                                     hf_force_language=True))
     assert stats.unsupported_options == ["timestamp mode", "setting the language"]
     assert seen and lyrics.lines
+
+
+def test_punctuation_shows_where_lines_end():
+    def lines(text):
+        (words,), out = tr._spread(text, 10.0, True), [[]]
+        for w in words:
+            out[-1].append(w.text)
+            if w.line_end:
+                out.append([])
+        return [" ".join(x) for x in out if x]
+
+    assert lines("Wait for it, wait for me. Hey, light your heart, oh, I'm goin' home") == \
+        ["Wait for it", "wait for me", "Hey light your heart oh",
+         "I'm goin' home"]
+    (words,) = tr._spread("یک، دو. سه", 3.0, False)
+    assert [(w.text, w.line_end) for w in words] == [("یک", False), ("دو", False), ("سه", False)]
+
+
+def test_a_chorus_is_not_taken_for_a_loop_in_english(monkeypatch):
+    """The guards against loops change words that are sung again and again."""
+    chorus = " ".join(["We don't give a damn what you did"] * 8)
+    stuck = " ".join(["da"] * 400)
+    said, retried = {"text": chorus}, []
+
+    def fake(audio, opts, banned, anti_repeat=False):
+        retried.append(anti_repeat)
+        return tr._spread("da da da" if anti_repeat else said["text"], len(audio) / SR, True)
+
+    monkeypatch.setattr(tr, "_hf", fake)
+    monkeypatch.setattr(tr, "hf_capabilities", lambda opts: {"timestamps": True,
+                                                            "language": True})
+    opts = _opts(backend="transformers", suppress_words="", loop_compression_ratio=8.0,
+                 max_words_per_second=30.0)
+    assert tr.compression_ratio(chorus) > 3.0  # the level for Persian
+    tr.transcribe(_song(), opts)
+    assert not any(retried)
+    said["text"] = stuck
+    lyrics, _, stats = tr.transcribe(_song(), opts)
+    assert stats.loop_retries == 2 and lyrics.lines[0].text == "da da da"

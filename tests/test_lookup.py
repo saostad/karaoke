@@ -266,7 +266,7 @@ def test_the_downloaded_videos_description_is_kept_for_the_check(service, tone_m
 
     class Downloader(FakeYoutube):
         def download(self, url, dest, settings):
-            return Downloaded(tone_mp3, LinkInfo(url, "Bani Adam", "Saadi", 2.0), None, None, [],
+            return Downloaded(tone_mp3, LinkInfo(url, "Bani Adam", "Saadi", 2.0), {}, [],
                               description=SAADI)
 
     service.downloader = Downloader()

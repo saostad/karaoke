@@ -15,6 +15,7 @@ from typing import Any, BinaryIO
 from . import download, export, media, visuals
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
+from .language import LANGUAGES
 from .lyrics import Lyrics, from_lrc, from_plain_text
 from .media import MEDIA_EXTS, MediaError, probe
 from .screens import ScreenOptions
@@ -187,6 +188,27 @@ class Service:
         self.pipeline.enqueue(song["id"], from_step)
         return self._song(song_id)
 
+    def set_language(self, song_id: str, language: Any, source: str = "human") -> dict[str, Any]:
+        """Say which language a song is sung in (None: find out again by listening), and write
+        the words down again in it."""
+        song = self._song(song_id)
+        if language is not None and language not in LANGUAGES:
+            raise ServiceError(f"language must be one of {', '.join(LANGUAGES)}, or null")
+        if source not in SUPPLIED:
+            raise ServiceError(f"source must be one of {', '.join(SUPPLIED)}")
+        if song["status"] in ("queued", "processing"):
+            raise ServiceError("This song is being processed. Try again when it is ready.", 409)
+        before = {k: song[k] for k in ("language", "language_source")}
+        self.db.update_song(song_id, language=language,
+                            language_source=source if language else None)
+        try:
+            # Without the singer's voice there is nothing to listen to yet.
+            heard = (self.song_dir(song_id) / "vocals16k.wav").exists()
+            return self.process(song_id, "transcribe" if heard else "extract")
+        except ServiceError:
+            self.db.update_song(song_id, **before)
+            raise
+
     # reading -------------------------------------------------------------------------
     def _song(self, song_id: str) -> dict[str, Any]:
         song = self.db.song(song_id)
@@ -211,6 +233,7 @@ class Service:
             "reference": self._reference(song_id),
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
             "background_now": self.background_of(song),
+            "languages": {code: x.name for code, x in LANGUAGES.items()},
         }
 
     def thumbnail(self, song_id: str) -> Path:
@@ -651,7 +674,7 @@ class Service:
             shutil.rmtree(trash, onexc=lambda _fn, path, _exc: left.append(path))
         src = Path(song["source_path"])
         if src.parent in (self.uploads_dir, self.downloads_dir):  # only delete files we own
-            own = [src]
+            own = [src, *(download.subtitles_file(src, code) for code in LANGUAGES)]
             if song.get("lyrics_path") and Path(song["lyrics_path"]).parent == src.parent:
                 own.append(Path(song["lyrics_path"]))
             for path in own:

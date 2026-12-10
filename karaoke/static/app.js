@@ -221,7 +221,7 @@ async function viewLibrary() {
       <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
       ${PHONE_APP ? "<strong>Send music or video files</strong> from this phone: tap to choose."
         : "<strong>Drop music or video files here</strong>, or tap to choose."}<br>
-      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}Persian songs are transcribed automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
+      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}The words of Persian and English songs are written down automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
@@ -1516,6 +1516,9 @@ function provenance(lyr) {
   return `${who}${lyr.model ? ` · ${lyr.model}` : ""}${lyr.note ? ` · ${lyr.note}` : ""} · v${lyr.version}`;
 }
 
+// Which way a line is read, and filled in: Persian from the right.
+function lineDir(line) { return line.words.some((w) => /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(w.text)) ? "rtl" : "ltr"; }
+
 // Countdown before singing starts again: lines that follow a pause in the singing of at
 // least minGap seconds (the intro counts) get "3, 2, 1" in the current line's place.
 function breakCues(lines, minGap) {
@@ -1767,7 +1770,7 @@ async function viewPlayer(id) {
   lyricsEl.innerHTML = "";
 
   const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line" data-key="${i}">&nbsp;</div>`
-    : `<div class="lyric-line ${cls}" data-key="${i}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
+    : `<div class="lyric-line ${cls}" data-key="${i}" dir="${lineDir(lines[i])}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
   // gone: the line at idx was sung and has left the screen (it keeps its place, invisible).
   // A line from before such a break doesn't come back above the line after it.
   function renderLines(idx, count, gone) {
@@ -2068,8 +2071,8 @@ function wordCheckCard(song) {
       <div>✓ Words checked with lyrics from ${ref.provider === "web" && /^https:/.test(ref.url) ? `<a href="${esc(ref.url)}" target="_blank" rel="noopener noreferrer">${esc(from)}</a>` : `<b>${esc(from)}</b>`}${ref.provider === "lrclib" && song_ ? ` (<span dir="auto">${esc(song_)}</span>)` : ""}
         · ${Math.round(d.match * 100)}% match · ${d.changes.length} ${d.changes.length === 1 ? "place" : "places"} fixed</div>
       ${d.changes.length ? `<details><summary>Show what changed</summary><table class="changes">
-        <tr><th>At</th><th class="fa">The AI heard</th><th class="fa">The lyrics say</th></tr>
-        ${d.changes.map((c) => `<tr><td>${c.at == null ? "" : fmt(c.at)}</td><td dir="rtl">${esc(c.heard) || "<span class='muted'>(missed)</span>"}</td><td dir="rtl">${esc(c.fixed) || "<span class='muted'>(removed)</span>"}</td></tr>`).join("")}
+        <tr><th>At</th><th>The AI heard</th><th>The lyrics say</th></tr>
+        ${d.changes.map((c) => `<tr><td>${c.at == null ? "" : fmt(c.at)}</td><td dir="auto">${esc(c.heard) || "<span class='muted'>(missed)</span>"}</td><td dir="auto">${esc(c.fixed) || "<span class='muted'>(removed)</span>"}</td></tr>`).join("")}
       </table></details>` : ""}
       <div class="row"><button id="online">Look online again</button>
         <span class="muted small">To undo, choose <b>Use</b> next to an earlier version under History.</span></div></div>`;
@@ -2089,8 +2092,11 @@ async function viewEditor(id) {
     You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
     ${song.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}
     ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
+    <div class="row lang-row"><label for="lang">Sung in</label>
+      <select id="lang"><option value="">${song.language ? "Find out again" : "Not known yet"}</option>${Object.entries(song.languages).map(([c, n]) => `<option value="${c}" ${c === song.language ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+      <span class="muted small">${esc({ ai: "Recognized by listening.", human: "Chosen by you.", agent: "Chosen by an agent.", setting: "Chosen for all songs in Settings.", lyrics: "Recognized from the lyrics." }[song.language_source] || "")} Choosing another language writes the words down again.</span></div>
     ${song.lyrics ? wordCheckCard(song) : ""}
-    <textarea id="txt" spellcheck="false" dir="rtl">${esc(text)}</textarea>
+    <textarea id="txt" spellcheck="false" dir="auto">${esc(text)}</textarea>
     <div class="row" style="margin-top:10px">
       <button class="primary" id="save" title="Use exactly this text">Save &amp; re-time</button>
       ${song.lyrics ? `<button id="fix" title="Keep what was sung; use this text only to correct misheard words">Fix words from this text</button>` : ""}
@@ -2114,6 +2120,15 @@ async function viewEditor(id) {
       if (e.status === 409 && json.expected_version) toast("These lyrics were changed elsewhere. Reload the page to see the latest version.", "err");
       else report(e, failed);
     }
+  };
+  document.getElementById("lang").onchange = async (ev) => {
+    const name = ev.target.selectedOptions[0].textContent, code = ev.target.value || null;
+    if (song.lyrics && !confirm(`${code ? `Write the words down again in ${name}?` : "Find out the language again and write the words down again?"} The lyrics you have now stay in the history below.`)) { ev.target.value = song.language || ""; return; }
+    try {
+      await api(`/api/songs/${id}/language`, { method: "PUT", json: { language: code } });
+      toast("Writing the words down again…", "ok");
+      location.hash = "#/";
+    } catch (e) { ev.target.value = song.language || ""; report(e, "Could not change the language"); }
   };
   document.getElementById("online")?.addEventListener("click", () =>
     start("check-words", {}, "Looking for the real lyrics…", "Could not check the words"));

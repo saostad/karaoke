@@ -1,5 +1,4 @@
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -24,7 +23,7 @@ def test_corrupt_settings_file_falls_back_visibly(data_dir):
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "settings.json").write_text("{not json")
     s = Settings()
-    assert s["asr_language"] == "fa"
+    assert s["language"] == "auto"
     assert s.load_warnings  # surfaced on the Settings page
 
 
@@ -88,7 +87,8 @@ def test_api_roundtrip(service, tone_mp3):
     r = client.put(f"/api/songs/{sid}/lyrics", content=b"nope",
                    headers={"content-type": "application/json"})
     assert r.status_code == 400
-    assert json.loads(client.get("/api/agent/playbook").text)["language"] == "fa"
+    languages = client.get("/api/agent/playbook").json()["languages"]
+    assert languages["en"] == {"name": "English", "transcription_prompt": "The lyrics of a song."}
     assert client.get("/").status_code == 200
 
 

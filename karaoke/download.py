@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .language import LANGUAGES
+
 log = logging.getLogger(__name__)
 
 _URL = re.compile(r"https?://\S+", re.I)
@@ -44,8 +46,7 @@ class Lookup:
 class Downloaded:
     media: Path
     info: LinkInfo
-    subtitles: Path | None  # .lrc made from uploaded subtitles, if any
-    subtitle_lang: str | None
+    subtitles: dict[str, Path]  # language: .lrc made from uploaded subtitles
     warnings: list[str]
     description: str = ""  # the video's; some artists put the lyrics there
 
@@ -199,7 +200,6 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
     else:  # mp4 + m4a merges without re-encoding and plays in every browser
         fmt = (f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/"
                f"b[height<={h}]/b")
-    lang = settings["asr_language"]
     opts = _base_opts(settings, logger) | {
         "format": fmt, "merge_output_format": "mp4",
         # The sharpest allowed; of those, H.264 (see media.plays_everywhere).
@@ -207,7 +207,8 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
         "outtmpl": str(dest_dir / "%(id)s.%(ext)s"),
         "writesubtitles": bool(settings["youtube_use_subtitles"]),
         "writeautomaticsub": False,  # auto captions of singing are not lyrics
-        "subtitleslangs": [lang, f"{lang}-.*"], "subtitlesformat": "vtt/best",
+        "subtitleslangs": [x for code in LANGUAGES for x in (code, f"{code}-.*")],
+        "subtitlesformat": "vtt/best",
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = _run(lambda: ydl.extract_info(url, download=True), "Download failed")
@@ -217,9 +218,11 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
     media = Path(reqs[0]["filepath"]) if reqs and reqs[0].get("filepath") else None
     if media is None or not media.is_file():
         raise LinkError("Download failed: the downloaded file is missing")
-    subs_path, subs_lang = None, None
+    subtitles: dict[str, Path] = {}
+    for code in LANGUAGES:  # of an earlier download
+        subtitles_file(media, code).unlink(missing_ok=True)
     for sub_lang, sub in (info.get("requested_subtitles") or {}).items():
-        path = Path(sub.get("filepath") or "")
+        path, code = Path(sub.get("filepath") or ""), sub_lang.split("-")[0]
         if not path.is_file():
             continue
         if sub.get("ext") != "vtt":
@@ -227,16 +230,17 @@ def download(url: str, dest_dir: Path, settings) -> Downloaded:
                            "transcribing instead")
             continue
         lrc = vtt_to_lrc(path.read_text("utf-8", errors="replace"))
-        if lrc.strip():
-            subs_path = media.with_suffix(".lrc")
-            subs_path.write_text(lrc, "utf-8")
-            subs_lang = sub_lang
+        if lrc.strip() and code not in subtitles:
+            subtitles[code] = subtitles_file(media, code)
+            subtitles[code].write_text(lrc, "utf-8")
         path.unlink(missing_ok=True)
-        if subs_path:
-            break
-    return Downloaded(media=media, info=_link_info(info), subtitles=subs_path,
-                      subtitle_lang=subs_lang, warnings=logger.warnings,
-                      description=str(info.get("description") or ""))
+    return Downloaded(media=media, info=_link_info(info), subtitles=subtitles,
+                      warnings=logger.warnings, description=str(info.get("description") or ""))
+
+
+def subtitles_file(media: Path, language: str) -> Path:
+    """Where `download` puts a video's own subtitles in a language, as .lrc lyrics."""
+    return media.with_suffix(f".{language}.lrc")
 
 
 _CUE = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{3})\s*-->")

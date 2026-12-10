@@ -124,3 +124,28 @@ def test_a_line_cut_by_a_pause_stays_together(first, second):
 def test_brackets_and_arabic_letters_in_the_lyrics_are_cleaned():
     out = run(heard("چو عزوی به درد آورد روزگار"), "(چو عضوي به درد آورد روزگار)، [x2]")
     assert shown(out) == ["چو عضوی به درد آورد روزگار"]
+
+
+# ---------- English ---------------------------------------------------------------------
+
+ROSES = """O my Luve is like a red, red rose
+That's newly sprung in June;
+'Til a' the seas gang dry, my dear,
+I'm singin' still (my dear)"""
+
+
+def test_english_words_are_written_as_in_the_lyrics():
+    """Apostrophes and capitals too; only other words count as a change."""
+    out = run(heard("Oh my love is like a red red rose thats newly strung in june",
+                    "Till all the seas gang dry My dear I'm singing still my dear"), ROSES)
+    assert shown(out) == ["O my Luve is like a red red rose", "That's newly sprung in June",
+                          "'Til a' the seas gang dry my dear", "I'm singin' still my dear"]
+    changed = [(c.heard, c.fixed) for c in out.changes]
+    assert ("strung", "sprung") in changed and ("singing", "singin'") in changed
+    assert ("thats", "That's") in changed
+    assert not any("june" in old for old, _ in changed)
+
+
+def test_lyrics_in_capitals_are_not_shouted():
+    out = run(heard("that's newly strung in june", "i'm singing still my dear"), ROSES.upper())
+    assert shown(out) == ["that's newly sprung in june", "I'm singin' still my dear"]

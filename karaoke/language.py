@@ -1,0 +1,142 @@
+"""Which language a song is sung in, and what Karaoke uses for each language.
+
+A speech model knows about 100 languages, but how well it writes down singing differs a lot
+between them, so each language has its own model for the words and for their timing. Adding one:
+test models on songs with known lyrics, add a row to LANGUAGES and its settings (config.py).
+
+`detect` listens to the isolated voice. A title says little: Persian songs often have English
+titles.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from .lyrics import Lyrics
+
+if TYPE_CHECKING:  # the settings need LANGUAGES, and the menu bar icon should stay small
+    import numpy as np
+
+log = logging.getLogger(__name__)
+SR = 16000
+
+
+@dataclass(frozen=True)
+class Language:
+    code: str  # as in Whisper (ISO 639-1)
+    name: str
+    letters: re.Pattern  # what its words are written with
+    phrase_lines: bool  # its model writes punctuation that shows where the lines end
+    # Keys of its settings:
+    asr_model: str
+    align_model: str
+    prompt: str
+    suppress_words: str
+    loop_ratio: str
+    max_words_per_second: str
+
+
+ARABIC = re.compile(r"[؀-ۿ]")
+LATIN = re.compile(r"[A-Za-zÀ-ɏ]")
+LANGUAGES = {x.code: x for x in (
+    Language("fa", "Persian", ARABIC, False, "asr_model_hf", "align_model",
+             "asr_initial_prompt", "asr_suppress_words", "asr_loop_compression_ratio",
+             "asr_max_words_per_second"),
+    Language("en", "English", LATIN, True, "asr_model_en", "align_model_en",
+             "asr_initial_prompt_en", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
+             "asr_max_words_per_second_en"),
+)}
+
+
+# What "auto" means for English: the best one needs 9 GB of memory without a graphics card.
+BEST, SMALL = "CohereLabs/cohere-transcribe-2.0", "CohereLabs/cohere-transcribe-2.0-nano"
+
+
+def model(setting: str, device: str) -> str:
+    """The model that a model setting stands for on this device ("cpu" or a graphics card)."""
+    return setting if setting != "auto" else SMALL if device == "cpu" else BEST
+
+
+def of_text(text: str, likely: str | None = None) -> str | None:
+    """The language whose letters a text is written with: `likely` if it can be that one, None
+    if it can be several or none."""
+    count = {code: len(lang.letters.findall(text)) for code, lang in LANGUAGES.items()}
+    most = max(count.values())
+    fits = [code for code, n in count.items() if n and n == most]
+    return likely if likely in fits else fits[0] if len(fits) == 1 else None
+
+
+def of_lyrics(lyrics: Lyrics, likely: str | None) -> str:
+    """The language to time the words of these lyrics in."""
+    return of_text(lyrics.plain_text(), likely) or likely or next(iter(LANGUAGES))
+
+
+@dataclass
+class Detected:
+    code: str  # one that Karaoke can do
+    confidence: float  # how sure the model is of it, 0..1
+    heard: str  # the likeliest of all languages, maybe one Karaoke can't do
+    heard_name: str
+    heard_confidence: float
+    certain: bool  # it is the likeliest of all, and twice as likely as the next one it can do
+    model: str
+    all: dict[str, float] = field(default_factory=dict)  # the likeliest few
+
+
+def detect(audio16k: np.ndarray, model_id: str, device: str, vad_threshold: float,
+           vad_min_gap: float, chunk_seconds: float) -> Detected | None:
+    """Ask a Whisper model which language each sung passage is in, and take the average: single
+    passages (a held note, "la la la") are often wrong. None: there is no singing."""
+    import numpy as np
+
+    from .vocals import split_long, vocal_regions
+
+    regions = vocal_regions(audio16k, SR, vad_threshold, vad_min_gap)
+    chunks = split_long(audio16k, SR, regions, chunk_seconds)
+    if not chunks:
+        return None
+    codes, names, chances = _ask(audio16k, chunks, model_id, device)
+    seconds = np.array([b - a for a, b in chunks])
+    mean = (chances * seconds[:, None]).sum(axis=0) / seconds.sum()
+    by_code = {c: float(p) for c, p in zip(codes, mean, strict=True)}
+    ranked = sorted(by_code, key=lambda c: -by_code[c])
+    best, second = sorted(LANGUAGES, key=lambda c: -by_code.get(c, 0.0))[:2]
+    certain = ranked[0] == best and by_code[best] >= 2 * by_code.get(second, 0.0)
+    found = Detected(best, round(by_code.get(best, 0.0), 2), ranked[0], names[ranked[0]],
+                     round(by_code[ranked[0]], 2), certain, model_id,
+                     {c: round(by_code[c], 2) for c in ranked[:3]})
+    log.info("language detected", extra={"language": found.code, "likeliest": found.all,
+                                         "passages": len(chunks)})
+    return found
+
+
+def _ask(audio: np.ndarray, chunks: list[tuple[float, float]], model_id: str, device: str
+         ) -> tuple[list[str], dict[str, str], np.ndarray]:
+    """Language codes, their names, and the chance of each per passage. The model is not kept:
+    it is needed once per song, and loads in a second or two."""
+    import numpy as np
+    import torch
+    from transformers import WhisperForConditionalGeneration, WhisperProcessor
+    from transformers.models.whisper.tokenization_whisper import LANGUAGES as NAMES
+
+    dtype = torch.float16 if device in ("mps", "cuda") else torch.float32
+    processor = WhisperProcessor.from_pretrained(model_id)
+    model = WhisperForConditionalGeneration.from_pretrained(model_id, dtype=dtype)
+    model = model.to(device).eval()
+    config = model.generation_config
+    table = {k.strip("<|>"): v for k, v in (getattr(config, "lang_to_id", None) or {}).items()}
+    if not table:
+        raise ValueError(f"{model_id} can't tell languages apart")
+    tokens = torch.tensor(list(table.values()))
+    start = torch.tensor([[config.decoder_start_token_id]], device=device)
+    rows = []
+    with torch.inference_mode():
+        for a, b in chunks:
+            heard = processor(audio[int(a * SR):int(b * SR)], sampling_rate=SR,
+                              return_tensors="pt").input_features.to(device, dtype)
+            logits = model(heard, decoder_input_ids=start).logits[0, -1].float().cpu()
+            rows.append(torch.softmax(logits[tokens], dim=-1).numpy())
+    return list(table), {c: NAMES.get(c, c).title() for c in table}, np.array(rows)

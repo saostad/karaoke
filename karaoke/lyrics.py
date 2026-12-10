@@ -29,6 +29,23 @@ def normalize_for_alignment(text: str) -> str:
     return text
 
 
+_PUNCT = "،,.!?؟«»\"'…:;()[]“”‘’"
+_LATIN = re.compile(r"[A-Za-zÀ-ɏ]")
+
+
+def bare_word(text: str) -> str:
+    """A word without the punctuation around it. The apostrophes of 'cause and lovin' stay."""
+    text = text.strip()
+    bare = text.strip(_PUNCT)
+    if not bare or not _LATIN.match(bare):
+        return bare
+    at = text.index(bare)
+    before, after = text[:at][-1:] in "'’" and at > 0, text[at + len(bare):][:1] in ("'", "’")
+    if before != after:  # both: 'quoted'
+        bare = f"{"'" * before}{bare}{"'" * after}"
+    return bare.replace("’", "'")
+
+
 # Data model -----------------------------------------------------------------------------
 
 

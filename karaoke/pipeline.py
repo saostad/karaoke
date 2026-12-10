@@ -22,18 +22,20 @@ import numpy as np
 import soundfile as sf
 
 from . import align as align_mod
-from . import correct, download, lookup, media, memory, separate, transcribe
+from . import correct, download, language, lookup, media, memory, separate, transcribe
 from .db import STEP_NAMES, VersionConflict
 from .device import torch_device
 from .lyrics import Lyrics, from_lrc, from_plain_text, split_for_display
 from .service import SUPPLIED, Service
-from .websites import Web, site_of
+from .websites import Web, site_of, sites_for
 
 log = logging.getLogger(__name__)
 STEPS = STEP_NAMES
 # Lyrics from a website ("web") are named after the site.
 REFERENCE_LABEL = {"lrclib": "LRCLIB", "video": "the video's description",
                    "human": "you", "agent": "an agent"}
+NO_SINGING = ("No singing was recognized. Check the audio, or add the lyrics as text in the "
+              "editor.")
 ESTIMATED = "estimated timing"  # lyrics note: word times spread evenly, alignment pending
 
 
@@ -359,8 +361,6 @@ class Pipeline:
         fields = {"source_path": str(got.media), "has_video": int(info.has_video),
                   "duration": info.duration, "title": got.info.title or song["title"],
                   "artist": got.info.artist or song["artist"]}
-        if got.subtitles:
-            fields["lyrics_path"] = str(got.subtitles)
         if got.description.strip():
             self.db.save_reference(song["id"], "video", got.description, fields["title"],
                                    fields["artist"] or "", song["source_url"])
@@ -370,11 +370,8 @@ class Pipeline:
             log.warning("download finished with a warning",
                         extra={"fallback": True, "song_id": song["id"], "warning": w})
             self._add_notice(song["id"], f"YouTube download warning: {w}")
-        detail = {"file": got.media.name, "video": info.has_video,
-                  "subtitles": got.subtitle_lang, "warnings": got.warnings}
-        if got.subtitles:
-            detail["reason"] = f"Lyrics from the video's {got.subtitle_lang} subtitles"
-        return detail
+        return {"file": got.media.name, "video": info.has_video,
+                "subtitles": sorted(got.subtitles), "warnings": got.warnings}
 
     def _step_extract(self, ctx) -> dict:
         src = Path(ctx["song"]["source_path"])
@@ -408,16 +405,61 @@ class Pipeline:
         ctx["vocals16k"] = v16.astype(np.float32)
         return {"model": separate.model_label(opts)}
 
+    def _language(self, ctx, text: str | None) -> tuple[language.Language, dict]:
+        """The language the song is sung in, and how that is known (for the step's details).
+        text: the song's lyrics, if they came with it."""
+        song, s = ctx["song"], self.svc.settings
+        detail: dict = {}
+        if song["language_source"] in SUPPLIED:
+            code, source = song["language"], song["language_source"]
+        elif s["language"] != "auto":
+            code, source = s["language"], "setting"
+        elif text and (by_letters := language.of_text(text)):
+            code, source = by_letters, "lyrics"
+        else:
+            found = language.detect(self._vocals16k(ctx), s["language_model"],
+                                    torch_device(s["device"]), s["vad_threshold"],
+                                    s["vad_min_gap"], s["asr_chunk_seconds"])
+            if found is None:
+                raise StepError(NO_SINGING)
+            code, source = found.code, "ai"
+            detail = {"language_model": found.model, "language_confidence": found.confidence,
+                      "languages_heard": found.all}
+            name = language.LANGUAGES[code].name
+            can = " and ".join(x.name for x in language.LANGUAGES.values())
+            if found.heard != code and found.heard_confidence >= s["language_min_confidence"]:
+                raise StepError(f"This song seems to be in {found.heard_name}. Karaoke can write "
+                                f"down {can} songs so far. If it is one of these, choose the "
+                                "language on the song's ✎ Lyrics page.")
+            if not found.certain:
+                log.warning("language not certain, using the likeliest", extra={
+                    "fallback": True, "song_id": song["id"], "language": code,
+                    "likeliest": found.all})
+                self._add_notice(song["id"], f"The language was hard to tell, so this song was "
+                                 f"taken for {name}. If that is wrong, choose the language on "
+                                 "this page (✎ Lyrics).")
+        self.db.update_song(song["id"], language=code, language_source=source)
+        ctx["song"] = self.db.song(song["id"])
+        return language.LANGUAGES[code], {"language": code, "language_source": source} | detail
+
     def _step_transcribe(self, ctx) -> dict:
         song = ctx["song"]
         s = self.svc.settings
-        lyr_path = song.get("lyrics_path")
+        lyr_path, text = song.get("lyrics_path"), None
         if lyr_path:
             p = Path(lyr_path)
             try:
                 text = p.read_text("utf-8-sig")
             except OSError as exc:
                 raise StepError(f"Could not read lyrics file {p.name}") from exc
+        lang, about = self._language(ctx, text)
+        if text and p.parent == self.svc.downloads_dir and language.of_text(text) != lang.code:
+            lyr_path = text = None  # subtitles in another language, from before 0.1.27
+        if not lyr_path:  # subtitles in the language that is sung; others are translations
+            p = download.subtitles_file(Path(song["source_path"]), lang.code)
+            if song["source_url"] and s["youtube_use_subtitles"] and p.is_file():
+                lyr_path, text = p, p.read_text("utf-8")
+        if text is not None:
             lyrics = from_lrc(text) if p.suffix.lower() == ".lrc" else from_plain_text(text)
             if not lyrics.lines:
                 raise StepError(f"Lyrics file {p.name} is empty")
@@ -426,39 +468,41 @@ class Pipeline:
             self.db.save_lyrics(song["id"], lyrics.to_dict(), "file", None,
                                 f"from {label}", None)
             return {"_status": "skipped", "reason": f"Using lyrics from {label}",
-                    "lines": len(lyrics.lines)}
+                    "lines": len(lyrics.lines)} | about
+        device = torch_device(s["device"])
         opts = transcribe.AsrOptions(
-            backend=s["asr_backend"], model_hf=s["asr_model_hf"], model_mlx=s["asr_model_mlx"],
-            model_faster=s["asr_model_faster"], compute_type=s["asr_compute_type"],
-            language=s["asr_language"], beam_size=s["asr_beam_size"],
+            backend=s["asr_backend"], model_hf=language.model(s[lang.asr_model], device),
+            model_mlx=s["asr_model_mlx"], model_faster=s["asr_model_faster"],
+            compute_type=s["asr_compute_type"],
+            language=lang.code, beam_size=s["asr_beam_size"],
             condition_on_previous=s["asr_condition_on_previous"],
-            initial_prompt=s["asr_initial_prompt"],
-            suppress_words=s["asr_suppress_words"],
+            initial_prompt=s[lang.prompt],
+            suppress_words=s[lang.suppress_words],
             max_words_per_line=s["max_words_per_line"],
             vad_threshold=s["vad_threshold"], vad_min_gap=s["vad_min_gap"],
             chunk_seconds=s["asr_chunk_seconds"],
             repetition_penalty=s["asr_repetition_penalty"],
             no_repeat_ngram=s["asr_no_repeat_ngram"],
-            loop_compression_ratio=s["asr_loop_compression_ratio"],
+            loop_compression_ratio=s[lang.loop_ratio],
             loop_repetition_penalty=s["asr_loop_repetition_penalty"],
             loop_no_repeat_ngram=s["asr_loop_no_repeat_ngram"],
             loop_temperature=s["asr_loop_temperature"],
-            max_words_per_second=s["asr_max_words_per_second"],
+            max_words_per_second=s[lang.max_words_per_second],
             hf_force_language=s["asr_hf_force_language"],
-            hf_timestamps=s["asr_hf_timestamps"],
-            device=torch_device(s["device"]),
+            hf_timestamps=s["asr_hf_timestamps"], phrase_lines=lang.phrase_lines,
+            device=device,
         )
         lyrics, model_id, stats = transcribe.transcribe(self._vocals16k(ctx), opts)
         if not lyrics.lines:
-            raise StepError("No singing was recognized. Check the audio, or add the lyrics "
-                            "as text in the editor.")
+            raise StepError(NO_SINGING)
         if stats.empty_chunks:
             where = ", ".join(f"{int(a // 60)}:{int(a % 60):02d}" for a, _ in stats.empty_chunks)
             log.warning("some sung passages produced no text",
                         extra={"fallback": True, "song_id": song["id"],
                                "passages": stats.empty_chunks})
-            self._add_notice(song["id"], f"{len(stats.empty_chunks)} sung passage(s) could not "
-                             f"be transcribed (at {where}). Add those lines in the lyrics editor.")
+            self._add_notice(song["id"], f"No words were heard in {len(stats.empty_chunks)} sung "
+                             f"passage(s) (at {where}). If there are any, add them in the lyrics "
+                             "editor.")
         if stats.unsupported_options:
             self._add_notice(song["id"], f"{opts.model_hf} does not support "
                              f"{' or '.join(stats.unsupported_options)}, so it was used "
@@ -480,7 +524,7 @@ class Pipeline:
                 "passages": stats.chunks, "retried_passages": stats.retried_chunks,
                 "loop_retries": stats.loop_retries,
                 "empty_passages": stats.empty_chunks,
-                "made_up_passages": stats.implausible_chunks}
+                "made_up_passages": stats.implausible_chunks} | about
 
     def _step_correct(self, ctx) -> dict:
         """Fix misheard words with the song's real lyrics. Never fails the song: without
@@ -507,7 +551,7 @@ class Pipeline:
             match=correct.MatchOptions(min_line_score=s["words_check_min_line"],
                                        max_added_words=s["words_check_added_words"],
                                        max_extra_letters=s["words_check_extra_letters"]),
-            sites=tuple(filter(None, s["words_check_sites"].split(", "))),
+            sites=sites_for(s["words_check_sites"], song["language"]),
             max_pages=s["words_check_pages"],
             pages_per_search=s["words_check_pages_per_search"],
             min_alike=s["words_check_alike"],
@@ -616,18 +660,24 @@ class Pipeline:
             return {"_status": "skipped", "reason": "Alignment is turned off in Settings"}
         try:
             device = torch_device(s["device"])
-            em = align_mod.compute_emissions(self._vocals16k(ctx), s["align_model"], device,
-                                             s["align_chunk_seconds"])
+            # By its letters: someone may have typed the lyrics because the language was wrong.
+            lang = language.LANGUAGES[language.of_lyrics(lyrics, ctx["song"]["language"])]
+            em = align_mod.compute_emissions(
+                self._vocals16k(ctx), language.model(s[lang.align_model], device), device,
+                s["align_chunk_seconds"])
             dropped: list = []
             heard_by_ai = current["source"] == "whisper" or (
                 fixed and self.svc.words_from(song_id) == "whisper")
-            if heard_by_ai and s["align_min_heard"] > 0:
+            if heard_by_ai and em.transcribes and s["align_min_heard"] > 0:
                 # Only machine transcriptions: never remove lines a person or a file provided.
                 lyrics, dropped = align_mod.drop_unheard(em, lyrics, s["align_min_heard"])
                 if not lyrics.lines:
                     raise StepError("None of the transcribed lines could be heard in the "
                                     "vocals. Add the lyrics in the lyrics editor.")
-            aligned, stats = align_mod.align(em, lyrics, s["align_min_score"])
+            aligned, stats = align_mod.align(
+                em, lyrics, s["align_min_score"],
+                # Checking the words can move some to the next passage (correct._rejoin).
+                align_mod.PASSAGE_PAD_S if estimated and not fixed else align_mod.WINDOW_PAD_S)
         except Exception as exc:
             if isinstance(exc, StepError) or not lyrics.timed:
                 raise

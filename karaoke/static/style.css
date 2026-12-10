@@ -142,7 +142,7 @@ body.guest main { max-width: 560px; }
    pushing the controls off the bottom of the screen. */
 .lyrics { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden;
   display: flex; flex-direction: column; justify-content: center;
-  align-items: center; gap: 2.2vh; padding: 0 4vw; direction: rtl; font-family: var(--fa);
+  align-items: center; gap: 2.2vh; padding: 0 4vw; font-family: var(--fa);
   text-align: center; }
 .lyric-line { font-size: clamp(20px, 3.4vw, 40px); color: color-mix(in srgb, var(--text) 45%, transparent);
   transition: font-size .25s, color .25s; line-height: 1.7; }
@@ -157,7 +157,8 @@ body.guest main { max-width: 560px; }
 .lyric-line[data-leaving] { margin: 0; pointer-events: none; }
 .lyric-line[data-leaving] * { animation: none; }
 .w { --p: 0; display: inline-block; padding: 0 .12em; }
-.current .w { background: linear-gradient(to left, var(--sung) calc(var(--p) * 100%),
+.lyric-line[dir=ltr] .w { --from: to right; padding: 0 .02em; }
+.current .w { background: linear-gradient(var(--from, to left), var(--sung) calc(var(--p) * 100%),
   var(--text) calc(var(--p) * 100%)); -webkit-background-clip: text; background-clip: text;
   color: transparent; }
 /* countdown before singing starts again (in the current line's place) */
@@ -221,15 +222,15 @@ body.guest main { max-width: 560px; }
 .overlay .card { text-align: center; max-width: 420px; }
 
 /* ----- editor ----- */
-.editor textarea { min-height: 50vh; direction: rtl; font-family: var(--fa); font-size: 18px;
+.lang-row { margin: 10px 0; }
+.editor textarea { min-height: 50vh; font-family: var(--fa); font-size: 18px;
   line-height: 1.9; }
 .wordcheck { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
 .wordcheck summary { cursor: pointer; color: var(--accent); }
 table.changes { width: 100%; border-collapse: collapse; margin-top: 8px; }
 table.changes th { text-align: start; font-size: 13px; color: var(--muted); }
-table.changes th.fa { text-align: right; }
 table.changes td, table.changes th { padding: 4px 8px; border-bottom: 1px solid var(--line); }
-table.changes td[dir] { font-family: var(--fa); font-size: 17px; text-align: right; }
+table.changes td[dir] { font-family: var(--fa); font-size: 17px; text-align: start; }
 table.history { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.history td, table.history th { text-align: left; padding: 6px; border-bottom: 1px solid var(--line); }
 

@@ -28,6 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
 from .export import Exporter
+from .language import LANGUAGES
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
@@ -262,6 +263,15 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         data = await body(req)
         return svc.process(song_id, data.get("from_step", "extract"))
 
+    @app.put("/api/songs/{song_id}/language")
+    async def put_language(song_id: str, req: Request):
+        """Body: {language: code or null (find out by listening), source?}. Writes the words
+        down again."""
+        data = await body(req)
+        if "language" not in data:
+            raise ServiceError("'language' is required")
+        return svc.set_language(song_id, data["language"], data.get("source", "human"))
+
     @app.put("/api/songs/{song_id}/lyrics")
     async def put_lyrics(song_id: str, req: Request):
         """Save lyrics. Body: {text | lines, source, model?, expected_version?, realign?}.
@@ -379,11 +389,13 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def playbook():
         """Instructions for external agents; the transcription prompt comes from Settings."""
         return {
-            "transcription_prompt": svc.settings["asr_initial_prompt"],
-            "language": svc.settings["asr_language"],
+            "languages": {code: {"name": x.name, "transcription_prompt": svc.settings[x.prompt]}
+                          for code, x in LANGUAGES.items()},
             "steps": ["POST /api/songs/url {url} to add a YouTube video or playlist",
                       "GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
                       "GET /media/{id}/vocals.mp3 for isolated vocals",
+                      "PUT /api/songs/{id}/language {language: code, source: 'agent'} if the "
+                      "song's language is wrong; it is written down again",
                       "POST /api/songs/{id}/check-words with the song's real lyrics as text, "
                       "source='agent' and model, to fix misheard words and keep the timing "
                       "(best when the 'correct' step found no lyrics online)",

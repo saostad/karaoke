@@ -1,11 +1,20 @@
 import numpy as np
 import pytest
 
-from karaoke.align import Emissions, align, drop_unheard, heard_ratio, viterbi, word_tokens
+from karaoke.align import (
+    Edges,
+    Emissions,
+    align,
+    drop_unheard,
+    heard_ratio,
+    viterbi,
+    word_tokens,
+)
 from karaoke.lyrics import (
     Line,
     Lyrics,
     Word,
+    bare_word,
     from_lrc,
     from_plain_text,
     resplit_at_pauses,
@@ -51,6 +60,11 @@ def _emissions(path: list[int], vocab_size: int, frame_sec=0.02) -> np.ndarray:
     em = np.full((len(path), vocab_size), -10.0, dtype=np.float32)
     em[np.arange(len(path)), path] = -0.01
     return em
+
+
+def test_word_tokens_finds_latin_letters_in_any_form():
+    assert word_tokens("É’s", {"E": 1, "'": 2, "S": 3}) == [1, 2, 3]
+    assert word_tokens("ÉS", {"é": 1, "e": 2, "s": 3}) == [1, 3]
 
 
 def test_viterbi_finds_token_frames():
@@ -138,3 +152,65 @@ def test_drop_unheard_removes_only_lines_below_the_threshold():
     kept, dropped = drop_unheard(em, lyrics, min_heard=0.25)
     assert [ln.text for ln in kept.lines] == ["اب پ"]
     assert dropped == [(1.0, "تتتت تتت", 0.0)]
+
+
+# ---------- models that know pieces of words, and where words start and end (Cohere) ----
+
+def test_viterbi_hears_equal_words_apart():
+    """"ooh ooh": two equal tokens need a blank between them, or they are one long one."""
+    em = _emissions([1, 1, 1, 1, 0, 0], 2)
+    em[5] = [-0.05, -3.0]  # a faint second one, not half of the long first one
+    assert viterbi(em, [1, 1], 0) == [(0, 3), (5, 5)]
+    assert viterbi(em[:2], [1, 1], 0) is None
+
+
+PIECES = {"<blank>": 0, "wait": 1, "ing": 2}
+
+
+def _pieces(path, edges=None) -> Emissions:
+    return Emissions(_emissions(path, 3), 0.08, PIECES, blank_id=0, delim_id=None, model_id="c",
+                     encode=lambda w: {"waiting": [1, 2], "wait": [1]}.get(w, []), edges=edges)
+
+
+def test_fast_words_get_half_frames():
+    out, stats = align(_pieces([1, 2, 1]), Lyrics([_line("waiting waiting", 0.0, 0.24)]), -20, 0)
+    a, b = out.lines[0].words
+    assert stats.kept_lines == [] and 0 <= a.start < b.start < 0.24
+
+
+def _edges(starts: list[float], ends: list[float], seconds: float) -> Edges:
+    scores = np.full((int(seconds * 100) + 1, 2), -8.0)
+    for column, times in enumerate((starts, ends)):
+        for t in times:
+            scores[round(t * 100), column] = -0.1
+    return Edges(scores, 0.01, window=20, penalty=0.05, shortest=6)
+
+
+def test_words_start_and_end_where_the_model_hears_it():
+    path = [0] * 10 + [1] * 3 + [0] * 10 + [1] * 3 + [0] * 10  # words at 0.8 s and 1.84 s
+    # 0.97 s is as likely as 0.87 s, but further from the word; 0.55 s is too far
+    edges = _edges([0.55, 0.87, 0.97, 1.78], [1.11, 2.02], len(path) * 0.08)
+    out, _ = align(_pieces(path, edges), Lyrics([_line("wait wait", 0.5, 2.5)]), -20)
+    assert [(w.start, w.end) for w in out.lines[0].words] == [(0.87, 1.11), (1.78, 2.02)]
+
+
+def test_words_keep_their_order_when_their_edges_are_close():
+    path = [0, 1, 0, 1, 0, 0]
+    edges = _edges([0.10, 0.24], [0.11, 0.26], len(path) * 0.08)
+    out, _ = align(_pieces(path, edges), Lyrics([_line("wait wait", 0.0, 0.48)]), -20, 0)
+    a, b = out.lines[0].words
+    assert a.start + 0.06 <= a.end <= b.start and b.start + 0.06 <= b.end
+
+
+def test_scores_of_a_model_that_only_places_words_are_not_used():
+    path = [0] * 5 + [1] * 2 + [0] * 5
+    em = _pieces(path, _edges([0.4], [0.6], len(path) * 0.08))
+    em.logprobs -= 40  # what Cohere's timing layer gives for words that are right
+    out, stats = align(em, Lyrics([_line("wait", 0.0, 0.96)]), min_score=-4)
+    assert not em.transcribes and stats.kept_lines == [] and out.lines[0].start == 0.4
+
+
+def test_bare_words_keep_the_apostrophes_that_belong_to_them():
+    words = "'Cause lovin', 'hello' “Hey,” doin’) I’m (ooh) ... «سلام»".split()
+    assert [bare_word(w) for w in words] == \
+        ["'Cause", "lovin'", "hello", "Hey", "doin'", "I'm", "ooh", "", "سلام"]

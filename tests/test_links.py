@@ -1,6 +1,7 @@
 """Adding songs by YouTube link. yt-dlp is replaced by a fake that behaves like the real
 module's lookup/download (same return types, same LinkError on bad links)."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -17,8 +18,8 @@ VIDEO = "https://www.youtube.com/watch?v=3KxV52Ih0YM"
 class FakeDownloader:
     LinkError = LinkError
 
-    def __init__(self, media: Path, subtitles: str | None = None):
-        self.media, self.subtitles = media, subtitles
+    def __init__(self, media: Path, subtitles: dict[str, str] | None = None):
+        self.media, self.subtitles = media, subtitles or {}
         self.lookups: list[str] = []
         self.downloads: list[str] = []
 
@@ -39,12 +40,11 @@ class FakeDownloader:
         dest_dir.mkdir(parents=True, exist_ok=True)
         media = dest_dir / "3KxV52Ih0YM.mp3"
         shutil.copy(self.media, media)
-        subs = None
-        if self.subtitles:
-            subs = media.with_suffix(".lrc")
-            subs.write_text(self.subtitles, "utf-8")
+        subs = {code: download.subtitles_file(media, code) for code in self.subtitles}
+        for code, path in subs.items():
+            path.write_text(self.subtitles[code], "utf-8")
         return Downloaded(media=media, info=LinkInfo(url, "Bia Benevisim", "Mahasti", 2.0),
-                          subtitles=subs, subtitle_lang="fa" if subs else None,
+                          subtitles=subs,
                           warnings=["Some formats may be missing"])
 
 
@@ -116,29 +116,77 @@ def test_reprocessing_a_link_song_without_its_file_downloads_again(service, fake
     assert service.pipeline.calls[-1] == (song["id"], "download")
 
 
-def test_download_step_stores_file_subtitles_and_notices(service, tone_mp3):
+def test_download_step_stores_file_subtitles_and_notices(service, tone_mp3, monkeypatch):
+    from karaoke import language
+    from karaoke.language import Detected
     from karaoke.pipeline import Pipeline
 
-    service.downloader = FakeDownloader(tone_mp3, subtitles="[00:01.00]بیا بنویسیم\n")
+    monkeypatch.setattr(language, "detect", lambda *_a: Detected("fa", 0.9, "fa", "Persian", 0.9,
+                                                                 True, "m"))
+    service.downloader = FakeDownloader(tone_mp3, {"en": "[00:01.00]Come, let's write\n",
+                                                   "fa": "[00:01.00]بیا بنویسیم\n"})
     song = service.add_url(VIDEO, enqueue=False)["songs"][0]
     pipe = Pipeline(service)
-    ctx = {"song": service.db.song(song["id"]), "dir": service.song_dir(song["id"])}
+    ctx = {"song": service.db.song(song["id"]), "dir": service.song_dir(song["id"]),
+           "vocals16k": None}
     detail = pipe._step_download(ctx)
     stored = service.db.song(song["id"])
     assert Path(stored["source_path"]).is_file()
     assert stored["source_path"].startswith(str(service.downloads_dir))
     assert stored["duration"] == pytest.approx(2.0, abs=0.1)
-    assert stored["lyrics_path"].endswith(".lrc")
-    assert detail["subtitles"] == "fa"
+    assert detail["subtitles"] == ["en", "fa"]
     assert ctx["song"]["source_path"] == stored["source_path"]  # next step reads the file
     assert any("Some formats may be missing" in n for n in stored["notices"])
-    # the subtitle lyrics are used instead of transcribing, labelled by where they came from
+    # the subtitles in the sung language are used instead of transcribing (the others are a
+    # translation), labelled by where they came from
     out = pipe._step_transcribe(ctx)
     assert out["_status"] == "skipped"
-    assert service.get_song(song["id"])["lyrics"]["note"] == "from the video's subtitles"
+    lyrics = service.get_song(song["id"])["lyrics"]
+    assert lyrics["note"] == "from the video's subtitles"
+    assert lyrics["data"]["lines"][0]["words"][0]["text"] == "بیا"
     service.delete_song(song["id"])  # downloaded files are owned by the app
     assert not Path(stored["source_path"]).exists()
-    assert not Path(stored["lyrics_path"]).exists()
+    assert not list(service.downloads_dir.glob("*.lrc"))
+
+
+def test_download_keeps_the_subtitles_of_every_language(tmp_path, monkeypatch, data_dir):
+    import yt_dlp
+
+    from karaoke.config import Settings
+
+    class YoutubeDL:  # writes the files yt-dlp would, named as it names them
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download):
+            media = tmp_path / "abc.mp4"
+            media.write_bytes(b"")
+            subs = {}
+            for lang in ("en-US", "en", "fa"):
+                wanted = any(re.fullmatch(x, lang) for x in self.opts["subtitleslangs"])
+                assert wanted, f"{lang} is not asked for"
+                path = tmp_path / f"abc.{lang}.vtt"
+                path.write_text(f"WEBVTT\n\n00:01.000 --> 00:02.000\n{lang} words\n", "utf-8")
+                subs[lang] = {"ext": "vtt", "filepath": str(path)}
+            return {"id": "abc", "title": "T", "webpage_url": url, "duration": 2,
+                    "requested_downloads": [{"filepath": str(media)}],
+                    "requested_subtitles": subs}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", YoutubeDL)
+    old = tmp_path / "abc.fa.lrc"
+    old.write_text("[00:01.00]old\n", "utf-8")
+    got = download.download(VIDEO, tmp_path, Settings())
+    assert {k: p.name for k, p in got.subtitles.items()} == {"en": "abc.en.lrc",
+                                                             "fa": "abc.fa.lrc"}
+    assert got.subtitles["en"].read_text("utf-8") == "[00:01.00]en-US words\n"
+    assert old.read_text("utf-8") == "[00:01.00]fa words\n"
+    assert not list(tmp_path.glob("*.vtt"))
 
 
 def test_vtt_to_lrc_drops_tags_labels_and_repeats():

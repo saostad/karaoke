@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS songs (
     lyrics_version INTEGER NOT NULL DEFAULT 0,
     notices TEXT NOT NULL DEFAULT '[]',      -- JSON list of fallback/degraded-path notices
     background TEXT,                         -- behind the lyrics; NULL: the one for all songs
+    language TEXT,                           -- sung in (language.LANGUAGES); NULL: not known yet
+    language_source TEXT,                    -- ai | human | agent | setting | lyrics
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -106,6 +108,12 @@ class DB:
             c.execute("ALTER TABLE songs ADD COLUMN source_url TEXT")
         if "background" not in cols:
             c.execute("ALTER TABLE songs ADD COLUMN background TEXT")
+        if "language" not in cols:
+            c.execute("ALTER TABLE songs ADD COLUMN language TEXT")
+            c.execute("ALTER TABLE songs ADD COLUMN language_source TEXT")
+            # Until then, every song was taken for Persian.
+            c.execute("UPDATE songs SET language='fa', language_source='setting'"
+                      " WHERE lyrics_version > 0")
         if "background" not in {r["name"] for r in c.execute("PRAGMA table_info(exports)")}:
             c.execute("ALTER TABLE exports ADD COLUMN background TEXT")
             c.execute("ALTER TABLE exports ADD COLUMN brightness REAL")

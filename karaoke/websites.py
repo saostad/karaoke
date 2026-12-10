@@ -50,6 +50,7 @@ class Site:
     song: str = ""  # pattern of the addresses of song pages in the answer
     guess: tuple[str, ...] = ()  # addresses with {artist} and {title}, as in a web address
     finds_lines: bool = False  # its search also looks inside the lyrics
+    languages: tuple[str, ...] = ("fa",)  # of its songs; () = all
 
 
 _NAME = r"[^\"'\\?#\s<>/]+"
@@ -61,12 +62,19 @@ SITES = {s.name: s for s in (
     Site("rozmusic.com", "https://rozmusic.com/?s={q}", rf"https://rozmusic\.com/{_NAME}\.html"),
     Site("ganja2music.com", "https://www.ganja2music.com/?s={q}",
          rf"https://www\.ganja2music\.com/\d+/{_NAME}/"),
-    Site("genius.com", guess=("https://genius.com/{artist}-{title}-lyrics",)),
+    Site("genius.com", guess=("https://genius.com/{artist}-{title}-lyrics",), languages=()),
     Site("lyricstranslate.com", guess=(
         "https://lyricstranslate.com/en/{artist}-{title}-lyrics.html",
-        "https://lyricstranslate.com/en/{artist}-{title}-lyrics")),
+        "https://lyricstranslate.com/en/{artist}-{title}-lyrics"), languages=()),
     Site("navahang.com", guess=("https://www.navahang.com/mp3/{artist}-{title}/",)),
 )}
+
+
+def sites_for(names: str, language: str | None) -> tuple[str, ...]:
+    """Of these sites (the setting), those that have songs in a language."""
+    wanted = [n for n in names.split(", ") if n]
+    return tuple(n for n in wanted if not language or not SITES[n].languages
+                 or language in SITES[n].languages)
 
 
 def site_of(url: str) -> str:

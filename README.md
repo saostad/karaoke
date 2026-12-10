@@ -2,9 +2,11 @@
 
 # Karaoke
 
-A local karaoke maker for Persian songs. Paste a YouTube link (or give it your music or video
-files) and press **Make karaoke**. It downloads the song, removes the singer's voice, writes down the lyrics, fixes
-misheard words with the song's real lyrics, times every word, and shows them on screen as the song plays: the current word fills in yellow, right to left.
+A local karaoke maker for Persian and English songs. Paste a YouTube link (or give it your music or video
+files) and press **Make karaoke**. It downloads the song, removes the singer's voice, finds out the
+language, writes down the lyrics, fixes words with the song's real lyrics, times every
+word, and shows them on screen as the song plays: the current word fills in yellow, in the
+direction it is read.
 
 Everything runs on your own computer, and your songs never leave it. The network is used to
 download the songs you link and the AI models (once), and to look up each song's lyrics: its
@@ -20,11 +22,47 @@ of this off.
 | 0. Download | For links: downloads the video or audio, plus the uploader's lyrics subtitles if there are any | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2026.12.06 with its bundled Deno JavaScript runtime (YouTube requires one) |
 | 1. Read | Opens the audio or video file | ffmpeg |
 | 2. Split vocals | Separates the singer from the music | [mlx-audio-separator](https://github.com/ssmall256/mlx-audio-separator) 0.1.20 (BS-RoFormer on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
-| 3. Transcribe | Writes down the Persian lyrics from the sung parts of the singer-only track | [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
+| 3. Transcribe | Finds out the language, then writes down the lyrics from the sung parts of the singer-only track | Language: [openai/whisper-small](https://huggingface.co/openai/whisper-small). English: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), or its small version (nano) without a graphics card. Persian: [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
 | 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database; lyrics websites |
-| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | wav2vec2 Persian CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
+| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | English: Cohere Transcribe 2, the same model. Persian: wav2vec2 CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
-### Transcription accuracy (measured 2026-12-08)
+### Languages
+
+The app listens to the singer of each song to find out the language: the title says little, since
+Persian songs often have English ones. It was right for all of 9 Persian and 20 English test songs
+(2026-12-09). If it is ever wrong, choose the language on the song's **✎ Lyrics** page; if all your
+songs are in one language, choose that in Settings → Transcription. A song in another language
+stops with a message that says which one it seems to be. You can still type or paste its lyrics.
+
+### English: models compared (measured 2026-12-09)
+
+The 20 English songs of [Jam-ALT](https://huggingface.co/datasets/jamendolyrics/jam-alt), voices
+split by the app. Wrong, missing and extra words, before they are checked with the real lyrics
+(over a third are sounds like "ooh", or "doing" for "doin'"):
+
+| Model | Word errors | Time per song (M1 Pro) |
+| --- | --- | --- |
+| **[CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)** (December 2026) | **19.9%** | 10 s |
+| [Qwen/Qwen3-ASR-1.7B-hf](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) | 20.8% | 28 s |
+| [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) | 22.3% | 4 s (19 s without the GPU) |
+| openai/whisper-large-v3-turbo | 23.0% | 13 s |
+| openai/whisper-large-v3 | 23.1% | |
+
+How far the start of each word is from where it is sung, with the right words
+([JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics), 5681 words):
+
+| Model | Middle value | Average | Within 0.3 s |
+| --- | --- | --- | --- |
+| **CohereLabs/cohere-transcribe-2.0** | **0.04 s** | **0.09 s** | 97% |
+| [mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc) | 0.06 s | 0.10 s | **98%** |
+| facebook/wav2vec2-large-960h-lv60-self (older search) | 0.07 s | 0.18 s | 90% |
+| jonatasgrosman/wav2vec2-large-xlsr-53-english (older search) | 0.06 s | 0.25 s | 85% |
+
+Cohere's model does both jobs, so it is downloaded once. The last two were measured before the
+search for words was improved. Not tested: models too large for a home computer (ishiki-asr-1.0,
+Nemotron-3.5-Transcribe-30B) and Sylla-600M (GPL).
+
+### Persian: transcription accuracy (measured 2026-12-08)
 
 9 Persian songs with correct lyrics from [LRCLIB](https://lrclib.net), vocals split by the app.
 Character error rate (lower is better):
@@ -69,7 +107,8 @@ A search result is never trusted by its title: lyrics are used only if they matc
 
 | | |
 | --- | --- |
-| Match of the right lyrics / of other songs' lyrics (9 test songs) | 0.83–0.96 / 0.04 at most |
+| Match of the right lyrics / of other songs' lyrics (9 Persian songs) | 0.83–0.96 / 0.04 at most |
+| The same for 20 English songs | 0.64–0.99 / 0.15 at most |
 | Letters wrong, as heard → fixed, compared with LRCLIB's lyrics (9 test songs) | 12.8% → 4.9% (what is left is mostly lines the model didn't hear at all) |
 | Words where LRCLIB differs from the lyrics in the video's description (22 songs) | 2.3%, many of them only spelling |
 | Songs found by a Persian-only title (37 well-known songs LRCLIB has) | 35 |
@@ -80,7 +119,7 @@ finds nothing, the titles of other uploads on YouTube are tried.
 
 When LRCLIB doesn't have the song, lyrics websites are searched (`karaoke/websites.py`), with the
 Persian title and singer that most YouTube uploads agree on, then the Latin ones, then a few
-pieces of what was heard. The first pages found are opened and compared with what was heard, and
+pieces of what was heard (for English songs, only genius.com and lyricstranslate.com). The first pages found are opened and compared with what was heard, and
 only the part that was sung is kept:
 
 | Website | How a song is found |
@@ -173,7 +212,7 @@ What downloads, and when (measured 2026-12-08 on an M1 Pro, empty caches):
 | --- | --- | --- |
 | First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none); a progress window (Windows) or notification (macOS, Linux) shows meanwhile | about 130 MB; the app opens about 15 s after the double-click |
 | First song | The AI components, built for this computer: Apple GPU (MLX) on a Mac with Apple Silicon, NVIDIA GPU (CUDA 13.2 PyTorch) on a Windows PC that has one with a current driver, otherwise CPU | 389 MB on a Mac (30 s); over 2 GB for the NVIDIA build. Progress shows on the Songs page and the TV |
-| First use of each model | The AI models (vocal separation, transcription, word timing) | about 5 GB in total |
+| First use of each model | The AI models (vocal separation, language, transcription, word timing) | about 5 GB for Persian songs and 5 GB more for English ones (1 GB without a graphics card) |
 
 On a computer without a GPU, vocals are split with htdemucs (about 3 to 4 minutes for a
 5-minute song on a recent 8-thread CPU) instead of BS-RoFormer (about 9 minutes; still
@@ -220,8 +259,8 @@ ffmpeg comes from the system if installed, otherwise from the imageio-ffmpeg pac
   When the song is ready the player opens by itself, so you can just paste and wait. A
   playlist link adds every song in it (up to 25; videos longer than 15 minutes, such as hour-long
   mixes, are skipped with a message; both limits are in Settings → YouTube links).
-  If the video has uploaded Persian subtitles, they are used as the lyrics instead of
-  transcribing. On an M1, expect a few minutes from link to singing.
+  If the video has uploaded subtitles in the language of the song, they are used as the lyrics
+  instead of transcribing. On an M1, expect a few minutes from link to singing.
 - **Drag and drop** files onto the Songs page, or
 - Copy a whole folder of songs into `~/Karaoke/inbox` and press **Scan inbox folder**, or
 - From Terminal: `uv run karaoke add ~/Downloads/persian-songs/` or
@@ -439,7 +478,8 @@ The UI, the CLI and external agents use the same service and the same HTTP API
 `{"url": "..."}` adds a YouTube video or playlist. An agent can transcribe a song itself
 and save it with `PUT /api/songs/{id}/lyrics` using `source: "agent"`, its `model`, and the
 `expected_version` it read. A stale version gets `409` instead of overwriting a human edit.
-`GET /api/agent/playbook` returns the same transcription guidance text the in-app Whisper uses.
+`GET /api/agent/playbook` returns the same transcription guidance text the in-app Whisper uses,
+for each language.
 Every lyrics version stores who produced it (Whisper, aligner, you, agent, lyrics file) and
 the model ID; the player and editor show it.
 
