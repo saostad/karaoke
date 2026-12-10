@@ -266,6 +266,17 @@ ffmpeg comes from the system if installed, otherwise from the imageio-ffmpeg pac
 - From Terminal: `uv run karaoke add ~/Downloads/persian-songs/` or
   `uv run karaoke add "https://www.youtube.com/watch?v=..."` (processes and prints the result).
 
+### Finding songs
+
+Type in **Find a song** above the list (computer, phone, and the phone's Remote page), or choose
+**Search** at the top of the TV's song list. It looks for:
+
+- the **title and the singer**, in either alphabet and any spelling: غربت, Ghorbat and Qorbat find the
+  same song (`karaoke/search.py` compares how words sound);
+- **words that are sung**, from the fourth letter on (Settings → Display). The line is shown.
+
+### Files and videos
+
 Audio (`.mp3 .m4a .wav .flac .ogg .opus`) and video (`.mp4 .mkv .webm .mov`) both work.
 For videos, the video plays dimmed behind the lyrics. Links download the music video (up to
 720p) by default; choose audio only in Settings → YouTube links for faster downloads.
@@ -361,9 +372,10 @@ itself on the same Wi-Fi (allow it to find nearby devices when Android asks). Th
 - **Send a YouTube song**: in the YouTube app tap **Share → Karaoke** (under More if it isn't
   listed), or copy the link and paste it in the app. The server downloads it and makes the karaoke.
 - **Send music or video files** that are on the phone.
-- **Control the big screen**: open Karaoke on the computer or the TV, then **Remote** in the app
-  picks songs, plays, pauses, skips, and sets the singer volume and sync.
-- **Sing on the phone**: open any ready song.
+- **Play a song on the TV**: open Karaoke on the TV, then tap **📺 On TV** next to the song on the
+  phone. **Remote** pauses, skips, and sets the singer volume, sync and background. If Karaoke isn't
+  open on the TV but on the computer, the song plays there.
+- **Sing on the phone**: tap **▶ Sing here**.
 
 Without the app, the same pages work in the phone's browser: press **📱 Use your phone** on the
 Songs page and scan the QR code. If the computer is on two networks (Wi-Fi and a cable), the box
@@ -387,11 +399,11 @@ another address, the TV goes back to looking and reconnects by itself.
 
 | Remote button | What it does |
 | --- | --- |
-| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Add a new song** (left of the first song) shows a QR code |
+| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** is above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |
-| Back | Close the control bar, then back to the song list |
+| Back | Close the control bar, then back to the song list; far down in the list, up to the first song |
 
 **Guests can add songs from the TV:** choose **Add a new song** in the song list and scan the QR
 code with a phone on the same network. It opens a page on the server (`/add`) to paste a YouTube

@@ -91,15 +91,20 @@ class Remote:
     """Tiny pub/sub so a phone can control the player on the computer or TV screen."""
 
     def __init__(self) -> None:
-        # queue -> whether it is a screen that plays songs (not a remote that only watches)
-        self.subscribers: dict[asyncio.Queue, bool] = {}
+        # queue -> which screen it is: "tv", "1" (a computer or phone with the player or, on
+        # the Karaoke computer, the song list), or "" (a remote that only watches)
+        self.subscribers: dict[asyncio.Queue, str] = {}
         self.last_state: dict[str, Any] = {}
 
     def publish(self, message: dict[str, Any]) -> int:
-        """Send to everyone; returns how many screens got it."""
-        for q in list(self.subscribers):
+        """Send to everyone; returns how many screens got it. A song to play goes to the TV if
+        Karaoke is open there, and not to the computer too: it would be heard twice."""
+        to = list(self.subscribers.items())
+        if message.get("action") == "play_song" and "tv" in self.subscribers.values():
+            to = [(q, screen) for q, screen in to if screen == "tv"]
+        for q, _ in to:
             q.put_nowait(message)
-        return sum(self.subscribers.values())
+        return sum(bool(screen) for _, screen in to)
 
 
 def create_app(service: Service | None = None, start_pipeline: bool = True,
@@ -173,10 +178,13 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     # songs ---------------------------------------------------------------------------
     @app.get("/api/songs")
-    def list_songs():
+    def list_songs(q: str = ""):
+        """q: also search, by title, singer or lyrics; found = [{id, line}], the best first."""
+        songs = svc.list_songs()
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
-        return {"songs": svc.list_songs(), "runtime": pipeline.runtime.status,
+        return {"songs": songs, "found": svc.search(q, songs) if q.strip() else None,
+                "runtime": pipeline.runtime.status,
                 "refresh_seconds": svc.settings["song_list_refresh_seconds"],
                 "tv_songs_per_row": svc.settings["tv_songs_per_row"]}
 
@@ -393,7 +401,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             "languages": {code: {"name": x.name, "transcription_prompt": svc.settings[x.prompt]}
                           for code, x in LANGUAGES.items()},
             "steps": ["POST /api/songs/url {url} to add a YouTube video or playlist",
-                      "GET /api/songs to find songs", "GET /api/songs/{id} for steps & lyrics",
+                      "GET /api/songs to list songs, ?q= to find them by title, singer or lyrics",
+                      "GET /api/songs/{id} for steps & lyrics",
                       "GET /media/{id}/vocals.mp3 for isolated vocals",
                       "PUT /api/songs/{id}/language {language: code, source: 'agent'} if the "
                       "song's language is wrong; it is written down again",
@@ -462,14 +471,14 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         data = await body(req)
         if data.get("action") == "state":  # player reporting its state for remotes
             remote.last_state = data
-        return {"delivered": remote.publish(data)}
+        return {"delivered": remote.publish(data), "tv": "tv" in remote.subscribers.values()}
 
     @app.get("/api/remote/state")
     def remote_state():
         return remote.last_state
 
     @app.get("/api/remote/events")
-    async def remote_events(req: Request, screen: bool = False):
+    async def remote_events(req: Request, screen: str = ""):
         q: asyncio.Queue = asyncio.Queue()
         remote.subscribers[q] = screen
 

@@ -1,5 +1,5 @@
 // Runs the player code of karaoke/static/app.js for test_tv_player.py, on simulated time:
-//   node tv_player_sim.js <app.js> frames|song|video|grid <JSON input>
+//   node tv_player_sim.js <app.js> frames|song|video|grid|typing <JSON input>
 const fs = require("fs");
 const src = fs.readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const grab = (start, end) => {
@@ -96,4 +96,15 @@ function grid() {
   return input.press.map((dir) => { const to = gridStep(dir, boxes, at); if (to >= 0) at = to; return to; });
 }
 
-Promise.resolve({ frames, song, video, grid }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
+// Types each [query, ms until its answer] of input.typed, 10 ms apart; returns what was shown.
+async function typing() {
+  const shown = [], api = (url) => new Promise((r) => setTimeout(() => r({ songs: [], found: [], url }), answers.shift()));
+  const answers = input.typed.map(([, ms]) => ms);
+  const searcher = new Function("api", grab("const songsUrl", ";\n") + grab("function foundSongs(", "\n}\n") + grab("function searcher(", "\n}\n") + "return searcher;")(api);
+  const ask = searcher((_found, query) => shown.push(query), () => shown.push("failed"));
+  for (const [query] of input.typed) { ask(query, 0); await new Promise((r) => setTimeout(r, 10)); }
+  await new Promise((r) => setTimeout(r, 60));
+  return shown;
+}
+
+Promise.resolve({ frames, song, video, grid, typing }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));

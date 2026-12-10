@@ -102,3 +102,7 @@ def test_english_words_fill_from_the_left_on_every_screen():
     fills = re.findall(r"\.current \.w \{ background: linear-gradient\((.*?), var\(--(?:sung|tv)",
                        css)
     assert fills == ["var(--from, to left)"] * 2  # computer and phone; TV
+
+
+def test_a_late_answer_does_not_replace_a_newer_one():
+    assert run("typing", typed=[["g", 40], ["go", 1]]) == ["go"]

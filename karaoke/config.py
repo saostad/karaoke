@@ -415,6 +415,9 @@ FIELDS: tuple[Field, ...] = (
     Field("tv_songs_per_row", "Songs in each row on the TV", 4, "int",
           "Fewer songs have larger pictures; more fit on the screen at once.",
           min=3, max=6, group="Display"),
+    Field("search_lyrics_from", "Search the lyrics from (letters)", 4, "int",
+          "When you have typed this many letters, the search also finds songs by the words that "
+          "are sung in them. 0 = only titles and singers.", min=0, max=20, group="Display"),
     Field("song_list_refresh_seconds", "Look for new songs every (seconds)", 4.0, "float",
           "How often the TV's song list and the guests' Add a song page show new songs and "
           "progress.", min=1.0, max=60.0, group="Display"),

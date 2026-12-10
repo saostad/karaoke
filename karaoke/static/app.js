@@ -127,13 +127,58 @@ function listenForSongs() {
   const update = () => {
     es?.close(); es = null;
     if (document.hidden) return;
-    es = new EventSource("/api/remote/events?screen=1");
+    es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
     es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "play_song") playSong(m.id); };
   };
   document.addEventListener("visibilitychange", update);
   update();
   return () => { document.removeEventListener("visibilitychange", update); es?.close(); };
 }
+
+// Asks the screen to play a song: the TV if Karaoke is open there, else the computer.
+async function playOnScreen(id) {
+  try {
+    const r = await api("/api/remote", { json: { action: "play_song", id } });
+    if (r.delivered) toast(r.tv ? "Playing on the TV. Remote (above) controls it." : "Playing on the computer. Remote (above) controls it.", "ok");
+    else toast("Karaoke isn't open on the TV. Open the Karaoke app there, then tap again.", "err");
+  } catch (e) { report(e, "Could not play it on the TV"); }
+}
+
+// ---------- search ----------
+const songsUrl = (query) => (query.trim() ? `/api/songs?q=${encodeURIComponent(query)}` : "/api/songs");
+// The songs to show for an answer of songsUrl: [{ song, line }], the best first. line: the line
+// of the lyrics the song was found by.
+function foundSongs({ songs, found }) {
+  if (!found) return songs.map((song) => ({ song, line: null }));
+  const byId = new Map(songs.map((s) => [s.id, s]));
+  return found.map((f) => ({ song: byId.get(f.id), line: f.line }));
+}
+// Search while typing: waits for a short pause, and drops answers that come after a newer one.
+function searcher(show, failed) {
+  let turn = 0, timer = null;
+  const ask = (query, wait = 150) => {
+    const mine = ++turn;
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try {
+        const res = await api(songsUrl(query));
+        if (mine === turn) show(foundSongs(res), query);
+      } catch (e) { if (mine === turn) failed(e); }
+    }, wait);
+  };
+  ask.stop = () => { turn++; clearTimeout(timer); };
+  return ask;
+}
+const searchBox = (id) => `<div class="finder"><input type="search" id="${id}" placeholder="Find a song: title, singer or lyrics" aria-label="Find a song by title, singer or lyrics" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" dir="auto"></div>`;
+// On a phone the search box moves to the top, or the keyboard would cover the songs found.
+function roomForKeyboard(box, list) {
+  box.onkeydown = (e) => { if (e.key === "Enter") box.blur(); };  // puts the keyboard away
+  if (!matchMedia("(hover: none)").matches) return;
+  box.onfocus = () => { list.style.minHeight = "100vh"; box.parentElement.scrollIntoView({ block: "start", behavior: "smooth" }); };
+  box.onblur = () => { if (!box.value) list.style.minHeight = ""; };
+}
+const nothingFound = (query) => `No song found for “<span dir="auto">${esc(query.trim())}</span>”. Try part of the title, the singer, or words from the lyrics.`;
+const foundLine = (line) => (line ? `<div class="found small" dir="auto">“${esc(line)}”</div>` : "");
 
 // ---------- library ----------
 const STEP_LABEL = { download: "Download", extract: "Read", separate: "Split vocals", transcribe: "Transcribe", correct: "Check words", align: "Time words" };
@@ -143,7 +188,7 @@ const warnCount = (s) => `${s.notices.length} warning${s.notices.length === 1 ? 
 // Warnings (fallbacks, passages that could not be heard...) are behind the icon next to the
 // song's name, for whoever looks after the songs (computer, phone). Not on the player, where
 // nothing may cover the stage, and not on the TV, which is for people who just want to sing.
-function songRow(s, warningsOpen = false, last = false) {
+function songRow(s, warningsOpen = false, last = false, line = null) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
@@ -152,12 +197,14 @@ function songRow(s, warningsOpen = false, last = false) {
       <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
         ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
       <div class="muted small" dir="auto">${[s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "video" : ""].filter(Boolean).map(esc).join(" · ")}</div>
+      ${foundLine(line)}
       ${s.steps ? `<div class="steps">${steps}</div>` : ""}
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
       <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
     </div>
     <span class="badge ${s.status}">${esc(s.status)}</span>
-    ${playable ? `<a class="btn primary" href="#/play/${s.id}">▶ Sing</a>` :
+    ${playable && !BIG_SCREEN ? `<button data-act="tv" title="Play on the TV">📺 On TV</button>` : ""}
+    ${playable ? `<a class="btn primary" href="#/play/${s.id}" ${BIG_SCREEN ? "" : `title="Sing on this device"`}>▶ Sing${BIG_SCREEN ? "" : " here"}</a>` :
       `<button data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
     <a class="btn" href="#/edit/${s.id}" title="Edit lyrics">✎</a>
     <button class="danger" data-act="delete" title="Remove">✕</button>
@@ -225,6 +272,7 @@ async function viewLibrary() {
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
+    ${searchBox("find")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
   const songsEl = document.getElementById("songs");
@@ -234,10 +282,17 @@ async function viewLibrary() {
   songEnded = false;
   const last = sessionGet("lastSung");
   const warningsOpen = new Set();  // song ids; the list is redrawn every few seconds
+  const find = document.getElementById("find");
+  let turn = 0, typing = null;
+  find.oninput = () => { clearTimeout(typing); typing = setTimeout(refresh, 150); };
+  roomForKeyboard(find, songsEl);
 
   async function refresh() {
+    clearTimeout(timer);
+    const asked = ++turn, query = find.value;
     try {
-      const { songs, runtime } = await api("/api/songs");
+      const res = await api(songsUrl(query)), { songs, runtime } = res;
+      if (asked !== turn || !alive) return;  // typed on meanwhile
       aiBox.innerHTML = aiCard(runtime);
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
       const waiting = sessionGet("openWhenReady");
@@ -250,7 +305,9 @@ async function viewLibrary() {
           return;
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
-      const html = songs.length ? lastFirst(songs, last).map((s) => songRow(s, warningsOpen.has(s.id), s.id === last)).join("") :
+      const list = res.found ? foundSongs(res) : lastFirst(songs, last).map((song) => ({ song, line: null }));
+      const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
+        res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
       if (ended) {  // a song just ended: Enter sings it again
@@ -261,19 +318,21 @@ async function viewLibrary() {
       }
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
+      if (asked !== turn) return;
       if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }  // the app looks for it
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(refresh, 5000);
     }
   }
   const stopListening = listenForSongs();
-  cleanup = () => { alive = false; clearTimeout(timer); stopListening(); };
+  cleanup = () => { alive = false; clearTimeout(timer); clearTimeout(typing); stopListening(); };
   refresh();
 
   songsEl.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-act]");
     if (!btn) return;
     const id = btn.closest(".song").dataset.id;
+    if (btn.dataset.act === "tv") { playOnScreen(id); return; }
     if (btn.dataset.act === "warnings") {
       const open = !warningsOpen.has(id);
       if (open) warningsOpen.add(id); else warningsOpen.delete(id);
@@ -1255,6 +1314,7 @@ const ICON = {
   list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
   mic: "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
   minus: "M19 13H5v-2h14v2z",
+  search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
@@ -1324,6 +1384,12 @@ function gridStep(dir, boxes, i) {
   });
   return best;
 }
+// The same for elements on the screen, in any order: the one to go to from el, or undefined.
+function gridNext(dir, els, el) {
+  const boxes = els.map((e) => ({ e, x: e.offsetLeft, y: e.offsetTop }))  // not moved by the focus effect
+    .sort((a, b) => (Math.abs(a.y - b.y) > 1 ? a.y - b.y : a.x - b.x));
+  return boxes[gridStep(dir, boxes, boxes.findIndex((b) => b.e === el))]?.e;
+}
 const DPAD = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" };
 
 const STEP_DOING = { download: "Downloading", extract: "Reading", separate: "Removing the voice",
@@ -1342,6 +1408,9 @@ function preparing(song) {
     text: running ? `${STEP_DOING[running.name] || running.name}…` : "Waiting in line…" };
 }
 
+// The TV's on-screen keyboard. Either one finds Persian songs (karaoke/search.py).
+const TV_KEYS = { en: "abcdefghijklmnopqrstuvwxyz1234567890", fa: "ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی" };
+
 const ADD_CARD = { id: "add" };  // "Add a new song" in the TV's list (song ids are longer)
 async function viewTvLibrary() {
   $app.innerHTML = `<div class="tvl">
@@ -1350,13 +1419,15 @@ async function viewTvLibrary() {
       <div class="tvl-head">
         <header class="tvl-top">
           <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
-          <div class="tvl-clock" id="tvClock">${clockText()}</div>
+          <div class="tvl-right"><button class="tvl-find" id="tvFind">${icon("search")}Search</button>
+            <div class="tvl-clock" id="tvClock">${clockText()}</div></div>
         </header>
         <section class="tvl-hero" id="hero"></section>
       </div>
       <div class="tvl-rows" id="rows"><div class="tvl-empty"><div class="tv-spinner"></div></div></div>
     </div>
     <div class="tva" id="adder" role="dialog" aria-label="Add a new song" hidden></div>
+    <div class="tvs" id="finder" role="dialog" aria-label="Find a song" hidden></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
@@ -1398,7 +1469,7 @@ async function viewTvLibrary() {
     next.classList.add("on"); prev.classList.remove("on");
   }
 
-  function card(song) {
+  function card(song, line = null) {
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
     return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
@@ -1408,7 +1479,7 @@ async function viewTvLibrary() {
           : `<span class="tvc-busy"><span>${esc(prep.text)}</span><span class="bar"><i style="width:${prep.pct}%"></i></span></span>`}
       </div>
       <div class="tvc-title" dir="auto">${esc(song.title)}</div>
-      <div class="tvc-sub" dir="auto">${esc(song.artist || "")}</div>
+      <div class="tvc-sub" dir="auto">${line ? `“${esc(line)}”` : esc(song.artist || "")}</div>
     </button>`;
   }
 
@@ -1458,7 +1529,85 @@ async function viewTvLibrary() {
       + (fresh.length > 3 ? `<div><span>and ${fresh.length - 3} more</span></div>` : "");
     if (el.innerHTML !== html) el.innerHTML = html;
   }
-  window.karaokeBack = () => { if (!adding()) return false; closeAdder(); return true; };
+
+  // "Search": letters on the left, the songs found on the right.
+  const finder = document.getElementById("finder"), findBtn = document.getElementById("tvFind");
+  const finding = () => !finder.hidden;
+  let query = "", found = [], lastKeyEl = null;
+  const ask = searcher((list) => {
+    found = list.filter(({ song }) => song.status !== "error");
+    showFound(found.length ? `<div class="tvl-grid">${found.map(({ song, line }) => card(song, line)).join("")}</div>`
+      : `<div class="tvs-note">${nothingFound(query)}</div>`);
+  }, (e) => { console.error("[karaoke] search failed", e); showFound(`<div class="tvs-note err">Can't search: ${esc(e.message)}</div>`); });
+  function showFound(html) {
+    const box = document.getElementById("tvsFound");
+    if (!box) return;
+    const inside = box.contains(document.activeElement);
+    box.innerHTML = html; box.scrollTop = 0;
+    if (inside) refocus();
+  }
+  function setQuery(text) {
+    query = text;
+    document.getElementById("tvsQuery").innerHTML = query ? `<span dir="auto">${esc(query).replace(/ /g, "&nbsp;")}</span>` : `<em>Title, singer or lyrics</em>`;
+    if (query.trim()) ask(query);
+    else { ask.stop(); found = []; showFound(`<div class="tvs-note">The songs you find show up here.<br>You can also type words that are sung in the song.</div>`); }
+  }
+  function showKeys(lang) {
+    const other = lang === "fa" ? "en" : "fa";
+    localStorageSet("tvKeys", lang);
+    document.getElementById("tvsKeys").innerHTML = `<div class="tvs-keys" dir="${lang === "fa" ? "rtl" : "ltr"}">${[...TV_KEYS[lang]].map((k) => `<button class="tvk" data-k="${k}">${k}</button>`).join("")}</div>
+      <div class="tvs-keys"><button class="tvk wide" data-do="space">space</button><button class="tvk wide" data-do="delete">⌫ delete</button><button class="tvk wide" data-do="${other}" lang="${other}">${other === "fa" ? "فارسی" : "English"}</button></div>`;
+  }
+  function openFinder() {
+    finder.innerHTML = `<div class="tvs-side"><h1>${icon("search")}Find a song</h1><div class="tvs-query" id="tvsQuery"></div><div id="tvsKeys"></div></div>
+      <div class="tvs-found" id="tvsFound"></div>`;
+    finder.hidden = false;
+    showKeys(localStorageGet("tvKeys", "en") === "fa" ? "fa" : "en");
+    setQuery("");
+    lastKeyEl = null;
+    refocus();
+  }
+  function closeFinder() { ask.stop(); finder.hidden = true; finder.innerHTML = ""; findBtn.focus({ preventScroll: true }); }
+  findBtn.onclick = openFinder;
+  finder.onclick = (e) => {
+    const k = e.target.closest(".tvk"), c = e.target.closest(".tvc");
+    if (c) sing(found.find(({ song }) => song.id === c.dataset.id)?.song);
+    else if (k?.dataset.k) setQuery(query + k.dataset.k);
+    else if (k?.dataset.do === "space") { if (query && !query.endsWith(" ")) setQuery(`${query} `); }
+    else if (k?.dataset.do === "delete") setQuery([...query].slice(0, -1).join(""));
+    else if (k) { const lang = k.dataset.do; showKeys(lang); finder.querySelector(`[data-do=${lang === "fa" ? "en" : "fa"}]`).focus(); }
+  };
+  finder.addEventListener("focusin", (e) => {
+    if (e.target.matches(".tvk")) lastKeyEl = e.target;
+    else if (e.target.matches(".tvc")) e.target.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
+  function finderKey(e) {
+    const dir = DPAD[e.key], el = document.activeElement;
+    if (dir) {
+      e.preventDefault();
+      const keys = [...finder.querySelectorAll(".tvk")], cards = [...finder.querySelectorAll(".tvc")];
+      const from = keys.includes(el) ? keys : cards.includes(el) ? cards : null;
+      if (!from) { refocus(); return; }
+      let to = gridNext(dir, from, el);
+      if (!to && from === keys && dir === "right") {  // over to the songs, the nearest one on the screen
+        const y = el.getBoundingClientRect().top;
+        const off = (c) => { const b = c.getBoundingClientRect(); return Math.abs(b.top - y) + b.left; };
+        [to] = cards.sort((a, b) => off(a) - off(b));
+      } else if (!to && from === cards && dir === "left") to = lastKeyEl?.isConnected ? lastKeyEl : keys[0];
+      to?.focus({ preventScroll: true });
+    } else if (e.key === "Escape") closeFinder();
+    else if (e.key === "Backspace") { e.preventDefault(); setQuery([...query].slice(0, -1).join("")); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); setQuery(query + e.key); }  // a real keyboard
+  }
+
+  // Back: closes what is open; far down in the list, goes up to the first song.
+  window.karaokeBack = () => {
+    if (adding()) closeAdder();
+    else if (finding()) closeFinder();
+    else if (scroller.parentElement.classList.contains("deep")) (rows.querySelector(".tvc:not(.add)") || rows.querySelector(".tvc")).focus({ preventScroll: true });
+    else return false;
+    return true;
+  };
 
   // The rows that fit under the title area don't scroll it away. Further down, the row of the
   // selected song is in the middle of the screen, between the rows before and after it.
@@ -1490,17 +1639,18 @@ async function viewTvLibrary() {
     const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
-    const focusedId = document.activeElement?.dataset?.id || last;
+    const onFindBtn = document.activeElement === findBtn;
+    const focusedId = (rows.contains(document.activeElement) && document.activeElement.dataset.id) || heroId || last;
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     rows.innerHTML = [
-      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${count}</span></h2><div class="tvl-grid">${addCard}${ready.map(card).join("")}</div></section>`,
-      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map(card).join("")}</div></section>` : "",
+      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${count}</span></h2><div class="tvl-grid">${addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
+      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map((x) => card(x)).join("")}</div></section>` : "",
     ].join("");
     // Start on a song, not on "Add a new song" in front of it.
     const target = rows.querySelector(`[data-id="${focusedId}"]`) || (ready.length && rows.querySelector(".tvc:not(.add)")) || rows.querySelector(".tvc");
     heroId = null;
-    if (!adding()) target.focus({ preventScroll: true });
+    if (!adding() && !finding() && !onFindBtn) target.focus({ preventScroll: true });
     showRow(target, "auto");
     showHero(byId(target.dataset.id));
   }
@@ -1509,11 +1659,16 @@ async function viewTvLibrary() {
   // container instead (Android WebView moves focus to the first focusable element).
   const refocus = () => {
     if (adding()) { document.getElementById("tvaDone").focus(); return; }
-    if (document.activeElement?.closest?.(".tvc")) return;
+    if (finding()) {
+      if (!document.activeElement?.closest?.(".tvk, .tvs .tvc")) (lastKeyEl?.isConnected ? lastKeyEl : finder.querySelector(".tvk")).focus();
+      return;
+    }
+    if (document.activeElement?.closest?.(".tvl-rows .tvc, .tvl-find")) return;
     (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
   };
   window.addEventListener("focus", refocus);
   scroller.addEventListener("focusin", (e) => {
+    if (e.target === findBtn) return;
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
     showRow(c, "smooth");
@@ -1523,26 +1678,32 @@ async function viewTvLibrary() {
     const c = e.target.closest(".tvc");
     if (!c) return;
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
-    const song = byId(c.dataset.id);
-    if (song?.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
-    location.hash = `#/play/${song.id}`;
+    sing(byId(c.dataset.id));
   };
+  function sing(song) {
+    if (!song) return;
+    if (song.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
+    location.hash = `#/play/${song.id}`;
+  }
   const onKey = (e) => {
     if (adding()) {  // Done is the only button
       if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
       return;
     }
-    if (!DPAD[e.key]) return;
+    if (finding()) { finderKey(e); return; }
+    if (e.key === "BrowserSearch" || e.key === "/") { e.preventDefault(); openFinder(); return; }
+    const dir = DPAD[e.key], el = document.activeElement;
+    if (!dir) return;
     e.preventDefault();
-    const cards = [...rows.querySelectorAll(".tvc")], at = cards.indexOf(document.activeElement);
-    if (at < 0) { refocus(); return; }
-    const boxes = cards.map((c) => { const b = c.getBoundingClientRect(); return { x: b.left, y: b.top }; });
-    cards[gridStep(DPAD[e.key], boxes, at)]?.focus({ preventScroll: true });
+    if (el === findBtn) { if (dir === "down" || dir === "left") (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true }); return; }
+    if (!rows.contains(el)) { refocus(); return; }
+    const to = gridNext(dir, [...rows.querySelectorAll(".tvc")], el) || (dir === "up" ? findBtn : null);
+    to?.focus({ preventScroll: true });
   };
   document.addEventListener("keydown", onKey);
   const stopListening = listenForSongs();
   cleanup = () => {
-    alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening();
+    alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening(); ask.stop();
     document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
   };
   const loop = async () => { await load(); if (alive) timer = setTimeout(loop, listRefreshMs); };
@@ -2078,7 +2239,7 @@ async function viewPlayer(id) {
       .catch((e) => { if (force) console.warn("[karaoke] remote state not sent", e); });
   }
   stateTimer = setInterval(() => sendState(), 1500);
-  es = new EventSource("/api/remote/events?screen=1");
+  es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
   es.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.action === "toggle") toggle();
@@ -2270,7 +2431,7 @@ async function viewRemote() {
     </div>
     <label class="ctl-group">🎤 Singer voice <input type="range" id="rv" min="0" max="100" value="15" style="flex:1"></label>
     <div id="rback" hidden><h2>Background</h2><div class="card bg-picker"></div></div>
-    <h2>Play on big screen</h2><div class="songs" id="rsongs"></div>`;
+    <h2>Play on big screen</h2>${searchBox("rfind")}<div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
     if (!r.delivered) toast("No screen is listening. Open Karaoke on the computer or the TV first.", "err");
   }).catch((e) => report(e, "Remote command failed"));
@@ -2278,13 +2439,19 @@ async function viewRemote() {
     restart: { action: "restart" }, early: { action: "offset", by: -100 }, late: { action: "offset", by: 100 } };
   document.querySelectorAll(".remote-big button").forEach((b) => (b.onclick = () => send(acts[b.dataset.a])));
   document.getElementById("rv").onchange = (e) => send({ action: "vocals", value: e.target.value / 100 });
-  const { songs } = await api("/api/songs");
-  document.getElementById("rsongs").innerHTML = songs.filter((s) => s.status === "ready").map((s) =>
-    `<div class="song"><div class="info"><div class="title" dir="auto">${esc(s.title)}</div><div class="muted small" dir="auto">${esc(s.artist || "")}</div></div>
-     <button data-id="${s.id}">Play there</button></div>`).join("") || `<div class="muted">No ready songs yet.</div>`;
-  document.getElementById("rsongs").onclick = (e) => {
-    const b = e.target.closest("button[data-id]"); if (b) send({ action: "play_song", id: b.dataset.id });
+  const all = await api("/api/songs"), { songs } = all;
+  const list = document.getElementById("rsongs"), find = document.getElementById("rfind");
+  const showSongs = (found, query = "") => {
+    list.innerHTML = found.filter(({ song }) => song.status === "ready").map(({ song: s, line }) =>
+      `<div class="song"><div class="info"><div class="title" dir="auto">${esc(s.title)}</div><div class="muted small" dir="auto">${esc(s.artist || "")}</div>${foundLine(line)}</div>
+       <button data-id="${s.id}">Play there</button></div>`).join("")
+      || `<div class="muted">${query.trim() ? nothingFound(query) : "No ready songs yet."}</div>`;
   };
+  showSongs(foundSongs(all));
+  const ask = searcher(showSongs, (e) => report(e, "Could not search"));
+  find.oninput = () => ask(find.value);
+  roomForKeyboard(find, list);
+  list.onclick = (e) => { const b = e.target.closest("button[data-id]"); if (b) playOnScreen(b.dataset.id); };
   const now = document.getElementById("now"), rback = document.getElementById("rback");
   let picker = null, picked = null;  // for the song on the big screen
   const showPicker = (id) => {
@@ -2302,7 +2469,7 @@ async function viewRemote() {
   const es = new EventSource("/api/remote/events");
   es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "state") show(m); else if (m.action === "background") picker?.load(); };
   es.onerror = () => console.warn("[karaoke] remote event stream reconnecting");
-  cleanup = () => { es.close(); picker?.close(); };
+  cleanup = () => { es.close(); picker?.close(); ask.stop(); };
 }
 
 route();

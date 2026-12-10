@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import download, export, media, visuals
+from . import download, export, media, search, visuals
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
 from .language import LANGUAGES
@@ -51,6 +51,7 @@ class Service:
         self._measuring = threading.Lock()
         self.pipeline = None  # set by attach_pipeline
         self.exporter = None  # set by export.Exporter
+        self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
         self.downloader = download  # swappable in tests (lookup/download)
 
     def attach_pipeline(self, pipeline) -> None:
@@ -221,6 +222,25 @@ class Service:
         return [s | {"steps": self.db.steps(s["id"])}
                 if s["status"] in ("queued", "processing", "error") else s
                 for s in self.db.songs()]
+
+    def search(self, query: str, songs: list[dict[str, Any]] | None = None
+               ) -> list[dict[str, Any]]:
+        """Songs by title, singer or lyrics, the best first: [{id, line}]. line: the line of the
+        lyrics it was found by, if it was."""
+        songs = self.db.songs() if songs is None else songs
+
+        def lines_of(song: dict[str, Any]) -> list[search.LyricsLine]:
+            known = self._searchable.get(song["id"])
+            if known is None or known[0] != song["lyrics_version"]:  # reading them takes a while
+                lyr = self.db.lyrics(song["id"])
+                known = (song["lyrics_version"], search.lyrics_lines(lyr["data"]) if lyr else [])
+                self._searchable[song["id"]] = known
+            return known[1]
+
+        found = search.search(query, songs, lines_of, self.settings["search_lyrics_from"])
+        for gone in self._searchable.keys() - {s["id"] for s in songs}:
+            self._searchable.pop(gone, None)
+        return [{"id": f.id, "line": f.line} for f in found]
 
     def get_song(self, song_id: str) -> dict[str, Any]:
         song = self._song(song_id)

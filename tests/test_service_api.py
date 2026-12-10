@@ -258,11 +258,17 @@ def test_remote_counts_only_screens():
 
     remote = Remote()
     watching, screen = asyncio.Queue(), asyncio.Queue()
-    remote.subscribers[watching] = False  # a phone's Remote page
+    remote.subscribers[watching] = ""  # a phone's Remote page
     assert remote.publish({"action": "toggle"}) == 0  # so the phone says no screen is there
-    remote.subscribers[screen] = True
+    remote.subscribers[screen] = "1"
     assert remote.publish({"action": "play_song", "id": "x"}) == 1
     assert (watching.qsize(), screen.qsize()) == (2, 1)
+    # With the TV open too, the song plays there, and not a second time on the computer.
+    tv = asyncio.Queue()
+    remote.subscribers[tv] = "tv"
+    assert remote.publish({"action": "play_song", "id": "x"}) == 1
+    assert (screen.qsize(), tv.qsize()) == (1, 1)
+    assert remote.publish({"action": "toggle"}) == 2  # buttons work for both
 
 
 def test_browsers_check_for_new_pages_after_an_update(service):

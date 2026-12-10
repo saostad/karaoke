@@ -20,6 +20,7 @@ const grab = (start, end) => {
 const songRow = new Function([
   grab("const esc =", ");\n"), grab("const fmt =", "\n};\n"), grab("const STEP_LABEL", "};\n"),
   grab("const ICON =", "\n};\n"), grab("const icon =", ";\n"), grab("const warnCount", ";\n"),
+  grab("const foundLine", ";\n"), "const BIG_SCREEN = true;",
   grab("function songRow(", "\n}\n"), "return songRow;"].join("\n"))();
 const { song, open } = JSON.parse(process.argv[2]);
 console.log(songRow(song, open));
