@@ -1,9 +1,9 @@
 """What the player shows at each moment of a song, written as subtitles for a video.
 
 The rules are the player's (app.js: breakCues, countdownAt, lineShowTimes, lineClearTimes and
-renderLines), so an exported video shows the same lines, countdowns and breaks at the same
-times; tests compare the two. Every screen is one ASS subtitle event holding all its lines, so
-libass (in ffmpeg) wraps and centers them like the browser does.
+renderLines, glideLines), so an exported video shows the same lines, countdowns and breaks at
+the same times; tests compare the two. Every screen is one ASS subtitle event holding all its
+lines, so libass (in ffmpeg) wraps and centers them like the browser does.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 from .lyrics import Line, Lyrics
 
@@ -23,6 +24,8 @@ COUNT, DOTS, LABEL, TITLE, ARTIST = 128, 60, 30, 46, 34
 # Vazirmatn 33.003: (usWinAscent + usWinDescent) / unitsPerEm.
 EM = (2200 + 1300) / 2048
 TEXT, SUNG, MUTED = "&HFEEEF3&", "&H47E0FD&", "&HC89CA9&"  # style.css --text, --sung, --muted (BGR)
+GONE = "&HFF&"
+EASE = 0.6  # libass: below 1 starts fast and slows down
 DIM, DIMMER, OFF = "&H50&", "&H80&", "&HC0&"  # how transparent: next line, others, unlit dots
 LRM = "\u200e"  # invisible; the dots go from left to right
 FADE_MS = 600  # a sung line leaving the screen (style.css .gone)
@@ -39,6 +42,7 @@ class ScreenOptions:
     clear_after: float
     countdown: int  # 0: none
     countdown_min_gap: float
+    scroll: float = 0.0  # seconds the lines take to their next place; 0: at once
 
 
 @dataclass(frozen=True)
@@ -129,7 +133,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 # libass fills a word from left to right, except in text turned by 180 degrees. Turning it
 # around all three axes puts it back where it was, and the words fill from right to left.
 _FILL_FROM_RIGHT = r"\frx180\fry180\frz180"
-_PLACEHOLDER = r"\h"  # an empty line that keeps its height, so the others don't move
 
 
 def ass(lyrics: Lyrics, opts: ScreenOptions, duration: float, offset: float = 0.0,
@@ -142,45 +145,131 @@ def ass(lyrics: Lyrics, opts: ScreenOptions, duration: float, offset: float = 0.
         if artist:
             name += rf"\N{{\fs{_size(ARTIST)}\c{MUTED}}}{_safe(artist)}"
         out.append(_event(0.0, min(title_seconds, duration), "Title", name))
+    before: list[Row] = []
     for s in line.screens(-offset, duration - offset):
-        out.append(_event(s.start + offset, s.end + offset, "Lyrics", _screen(line, s)))
+        rows = _rows(line, s)
+        out.append(_event(s.start + offset, s.end + offset, "Lyrics",
+                          _screen(line, s, before, rows)))
+        before = rows
     return "".join(out)
 
 
-def _screen(tl: Timeline, s: Screen) -> str:
-    """The text of one screen: previous, current (or the countdown), next, next but one."""
-    current = s.line if not s.count else None
-    sung = s.line - 1 if not s.count else s.line
-    rows = [_line(tl, sung, PAST, _leaving(tl, s, sung, DIMMER))]
+@dataclass(frozen=True)
+class Row:
+    """One line of a screen."""
+
+    key: int | str  # the number of the lyrics line, or which part of the countdown
+    text: str
+    size: int  # CSS pixels
+    color: str = TEXT
+    bold: bool = False
+    alpha: str = "&H00&"  # how transparent when the screen appears
+    fade_at: float | None = None  # seconds into the screen when it leaves before a break
+    sung: bool = False  # `text` has karaoke tags
+
+    @property
+    def at_end(self) -> str:
+        return GONE if self.fade_at is not None else self.alpha
+
+
+def _rows(tl: Timeline, s: Screen) -> list[Row]:
+    """Previous, current (or the countdown), next, next but one."""
+    def line(i: int, size: int, alpha: str, fade_at: float | None = None) -> Row:
+        there = 0 <= i < len(tl.lines)
+        return Row(i, _safe(tl.lines[i].text) if there else r"\h", size,  # empty: keeps its place
+                   alpha=alpha if there else GONE, fade_at=fade_at)
+
+    after = [line(s.line + 1, NEXT, DIM), line(s.line + 2, NEXT, DIMMER)]
     if s.count:
-        n = tl.opts.countdown
-        dots = "".join(rf"{{\alpha{'&H00&' if k < s.count else OFF}}}•" for k in range(n))
-        rows += [rf"{{{_font(COUNT, bold=True)}{_color(SUNG)}\alpha&HFF&\t(0,150,\alpha&H00&)}}"
-                 f"{s.count}",
-                 rf"{{{_font(DOTS)}{_color(SUNG)}\fsp14}}" + LRM + dots + r"{\fsp0}",
-                 rf"{{{_font(LABEL)}{_color(MUTED)}\alpha&H00&\fsp6}}GET READY{{\fsp0}}"]
-    elif current is not None and current >= 0:
-        rows.append(_sung_words(tl, s, _leaving(tl, s, current, "&H00&")))
+        dots = "".join(rf"{{\1a{'&H00&' if k < s.count else OFF}}}•"
+                       for k in range(tl.opts.countdown))
+        return [line(s.line, PAST, *_leaving(tl, s, s.line, DIMMER)),
+                Row("count", str(s.count), COUNT, SUNG, bold=True),
+                Row("dots", LRM + dots, DOTS, SUNG),
+                Row("label", "GET READY", LABEL, MUTED), *after]
+    rows = [line(s.line - 1, PAST, *_leaving(tl, s, s.line - 1, DIMMER))]
+    if s.line < 0:
+        return [*rows, line(-1, CURRENT, GONE), *after]
+    alpha, fade_at = _leaving(tl, s, s.line, "&H00&")
+    return [*rows, Row(s.line, _words(tl, s), CURRENT, SUNG, True, alpha, fade_at, sung=True),
+            *after]
+
+
+def _screen(tl: Timeline, s: Screen, before: list[Row], rows: list[Row]) -> str:
+    """The text of one screen. Lines of the screen before it start at the place and size they
+    had there: libass centers the lines anew for every picture, so growing and shrinking them
+    moves all of them, like scrolling. Lines that come or go start or end with no height."""
+    ms = round(min(tl.opts.scroll, s.end - s.start) * 1000) if before else 0
+    old, new = {r.key: r for r in before}, {r.key: r for r in rows}
+    if not ms or not old.keys() & new.keys():
+        merged = [(r, r) for r in rows]
     else:
-        rows.append(_line(tl, -1, CURRENT, ""))
-    rows += [_line(tl, s.line + 1, NEXT, rf"\alpha{DIM}"),
-             _line(tl, s.line + 2, NEXT, rf"\alpha{DIMMER}")]
-    gap = rf"\N{{\k0\fs{GAP}}}\h\N"  # \k0 ends the karaoke of the line above
-    shown = s.line if s.line >= 0 else 0
+        merged = _merge(before, rows)
+
+    def gap(n: int, screen: int) -> int:
+        """The space under row n: only if the screen (0: old, 1: new) has it and one below."""
+        return GAP if merged[n][screen] and any(m[screen] for m in merged[n + 1:]) else 0
+
+    out = [_row(*merged[0], ms)]
+    for n, (a, b) in enumerate(merged[1:]):
+        out.append(rf"\N{{\k0{_glide(ms, gap(n, 0), gap(n, 1))}}}\h\N")
+        out.append(_row(a, b, ms))
+    shown = min(max(s.line, 0), len(tl.lines) - 1)
     right = bool(_RTL.search(tl.lines[shown].text))
-    return (f"{{{_FILL_FROM_RIGHT}}}" if right else "") + gap.join(rows)
+    return (f"{{{_FILL_FROM_RIGHT}}}" if right else "") + "".join(out)
 
 
-def _line(tl: Timeline, i: int, size: int, look: str) -> str:
-    text = _safe(tl.lines[i].text) if 0 <= i < len(tl.lines) else _PLACEHOLDER
-    return rf"{{{_font(size)}{_color(TEXT)}{look}}}{text}"
+def _merge(before: list[Row], rows: list[Row]) -> list[tuple[Row | None, Row | None]]:
+    """Both screens' rows in one order, as (old, new); None where a screen doesn't have it."""
+    a, b = [r.key for r in before], [r.key for r in rows]
+    out: list[tuple[Row | None, Row | None]] = []
+    for _, i, i2, j, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if a[i:i2] == b[j:j2]:
+            out += zip(before[i:i2], rows[j:j2], strict=True)
+        else:
+            out += [(r, None) for r in before[i:i2]] + [(None, r) for r in rows[j:j2]]
+    return out
 
 
-def _sung_words(tl: Timeline, s: Screen, look: str) -> str:
-    out = [rf"{{{_font(CURRENT, bold=True)}\1c{SUNG}\2c{TEXT}{look}}}"]
+def _row(a: Row | None, b: Row | None, ms: int) -> str:
+    r = b or a
+    font = rf"\fnVazirmatn {'ExtraBold' if r.bold else 'SemiBold'}"
+    size = _glide(ms, a.size if a else 0, b.size if b else 0)
+    if b and b.key == "count" and (a is None or a is b or a.text != b.text):
+        light = rf"\alpha{GONE}\t(0,150,\alpha&H00&)"  # each number appears softly
+    else:
+        light = _change(ms, r"\alpha", a.at_end if a else GONE, b.alpha if b else GONE)
+    if b and b.fade_at is not None:
+        at = round(b.fade_at * 1000)
+        light += rf"\t({at},{at + FADE_MS},\alpha{GONE})"
+    if b and b.sung:
+        color = rf"\1c{SUNG}\2c{TEXT}"
+        text = b.text
+    else:
+        color = _change(ms, r"\1c", a.color if a else r.color, r.color) + rf"\2c{r.color}"
+        text = r.text if b else _plain(r.text)  # leaving: fades as a whole
+    spacing = {"dots": r"\fsp14", "label": r"\fsp6"}.get(r.key, r"\fsp0")
+    return rf"{{{font}{size}{color}{light}{spacing}}}{text}"
+
+
+def _glide(ms: int, a: int, b: int) -> str:
+    """Font size from a to b. libass takes 0 for the style's own size, so 1 is the smallest."""
+    return _change(ms, r"\fs", *(str(max(1, _size(x))) for x in (a, b)))
+
+
+def _change(ms: int, tag: str, a: str, b: str) -> str:
+    return f"{tag}{b}" if a == b or not ms else rf"{tag}{a}\t(0,{ms},{EASE},{tag}{b})"
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"\{[^}]*\}", "", text)
+
+
+def _words(tl: Timeline, s: Screen) -> str:
+    """The current line with each word's time, which it fills in."""
+    out = []
     at = s.start  # how far the karaoke clock has run
-    words = tl.lines[s.line].words
-    for w in words:
+    for w in tl.lines[s.line].words:
         start = max(w.start if w.start is not None else at, at)
         end = max(w.end if w.end is not None else start, start)
         since = [_cs(t - s.start) for t in (at, start, end)]
@@ -190,30 +279,19 @@ def _sung_words(tl: Timeline, s: Screen, look: str) -> str:
     return "".join(out).rstrip()
 
 
-def _leaving(tl: Timeline, s: Screen, i: int, alpha: str) -> str:
-    """How a sung line looks: there, fading out before a break, or gone. The line before the
-    current one leaves with it, and doesn't come back after a break."""
+def _leaving(tl: Timeline, s: Screen, i: int, alpha: str) -> tuple[str, float | None]:
+    """How a sung line looks, as (alpha, fade_at): there, fading out before a break, or gone.
+    The line before the current one leaves with it, and doesn't come back after a break."""
     if i < 0:
-        return ""
+        return GONE, None
     clear = tl.clear[s.line]
     if s.start >= clear or (i < s.line and tl.clear[i] < math.inf):
-        return r"\alpha&HFF&"
-    if clear < s.end:
-        ms = round((clear - s.start) * 1000)
-        return rf"\alpha{alpha}\t({ms},{ms + FADE_MS},\alpha&HFF&)"
-    return rf"\alpha{alpha}"
-
-
-def _font(size: int, bold: bool = False) -> str:
-    return rf"\fnVazirmatn {'ExtraBold' if bold else 'SemiBold'}\fs{_size(size)}"
+        return GONE, None
+    return alpha, clear - s.start if clear < s.end else None
 
 
 def _size(css_px: float) -> int:
     return round(css_px * EM)
-
-
-def _color(color: str) -> str:
-    return rf"\1c{color}\2c{color}"
 
 
 def _cs(seconds: float) -> int:

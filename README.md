@@ -375,6 +375,10 @@ Every tunable (models, language, alignment confidence, line length, …) is on t
 page, with a description and default for each. They are stored in `~/Karaoke/settings.json`.
 Set `KARAOKE_DATA_DIR` to keep the library somewhere else.
 
+When a line is finished, it glides up and the next one grows into its place, in the player and in
+exported videos. Settings → Display → **Scroll to the next line in (ms)** sets how fast (0 = at once).
+If the computer is set to reduce motion, the lines only fade.
+
 After the intro and after every long instrumental part, the player counts down 3, 2, 1 where
 the lyrics are, with the next line right under it, so the singers are ready (on the computer
 and the TV). Turn it off or tune it under Settings → Display: **Count down before singing

@@ -1372,6 +1372,62 @@ function lineClearTimes(lines, minGap, hold) {
   });
 }
 
+// How the lines on screen get from one place to the next when the song goes on: the sung line
+// shrinks and moves up, the next one grows into its place. before/after: what is on screen,
+// { key: { y, size, light } }: the middle, the font size, and how visible it is (0..1).
+// Returns the start of each line's move: `up` for those in `after`, `out` (where they go) for
+// those that leave. Only moving, scaling and fading, so a TV's graphics chip can do it.
+function lineMoves(before, after) {
+  const keys = Object.keys(after), common = keys.filter((k) => before[k]);
+  const up = {}, out = {};
+  // A jump in the song: nothing to follow, so the new lines only fade in.
+  if (!common.length) { for (const k of keys) up[k] = { dy: 0, scale: 1, light: 0 }; return { up, out }; }
+  // Lines that come and go move as far as their neighbours do.
+  const by = common.reduce((sum, k) => sum + before[k].y - after[k].y, 0) / common.length;
+  for (const k of keys) {
+    const a = after[k], b = before[k];
+    up[k] = b ? { dy: b.y - a.y, scale: b.size / a.size, light: a.light ? Math.min(1, b.light / a.light) : 1 }
+      : { dy: by, scale: 1, light: 0 };
+  }
+  for (const k of Object.keys(before)) if (!after[k] && before[k].light) out[k] = { dy: -by };
+  return { up, out };
+}
+
+// Draws the lines anew with `draw` and lets them glide there for `ms`.
+function glideLines(box, ms, draw) {
+  const look = () => Object.fromEntries([...box.children].filter((el) => el.dataset.key && !el.dataset.leaving).map((el) => {
+    const r = el.getBoundingClientRect(), css = getComputedStyle(el);
+    const faint = css.color.match(/(?:\/|rgba\(.*,)\s*([\d.]+)\)$/);  // "rgb(1 2 3 / .5)", "rgba(1, 2, 3, .5)"
+    const opacity = Number(css.opacity);
+    return [el.dataset.key, { el, y: r.top + r.height / 2, size: parseFloat(css.fontSize), light: opacity * (faint ? Number(faint[1]) : 1),
+      opacity, transform: css.transform, at: [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight] }];
+  }));
+  const before = ms && box.animate ? look() : {};
+  draw();
+  if (!Object.keys(before).length) return;
+  const after = look(), { up, out } = lineMoves(before, after);
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;  // the computer's setting: only fade
+  const move = (dy, scale) => (still ? "none" : `translateY(${dy.toFixed(1)}px) scale(${scale.toFixed(4)})`);
+  const go = (el, from, to) => el.animate([from, to], { duration: ms, easing: "cubic-bezier(.3, 0, .2, 1)" });
+  const middle = ({ at: [, top, , height] }) => top + height / 2;
+  // The old drawing of a line, laid over the new one and fading: a line that leaves, and the
+  // yellow of the one that was just sung.
+  const fadeOut = (b, dy, scale) => {
+    const [left, top, width] = b.at;
+    b.el.dataset.leaving = "1";
+    Object.assign(b.el.style, { position: "absolute", left: `${left}px`, top: `${top}px`, width: `${width + 1}px` });
+    box.append(b.el);
+    b.el.style.opacity = 0;  // when the animation is over, until it is removed
+    go(b.el, { opacity: b.opacity, transform: b.transform }, { opacity: 0, transform: move(dy, scale) }).onfinish = () => b.el.remove();
+  };
+  for (const [k, m] of Object.entries(up)) {
+    const a = after[k], b = before[k], sung = b?.el.classList.contains("current") && !a.el.classList.contains("current");
+    if (m.dy || m.scale !== 1 || m.light !== 1) go(a.el, { opacity: (sung ? 0 : m.light) * a.opacity, transform: move(m.dy, m.scale) }, { opacity: a.opacity, transform: "none" });
+    if (sung && b.light) fadeOut(b, middle(a) - middle(b), a.size / b.size);
+  }
+  for (const [k, m] of Object.entries(out)) fadeOut(before[k], m.dy, 1);
+}
+
 const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don't tell)
 
 async function viewPlayer(id) {
@@ -1510,8 +1566,8 @@ async function viewPlayer(id) {
   playBtn.disabled = false;
   lyricsEl.innerHTML = "";
 
-  const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line">&nbsp;</div>`
-    : `<div class="lyric-line ${cls}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
+  const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line" data-key="${i}">&nbsp;</div>`
+    : `<div class="lyric-line ${cls}" data-key="${i}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
   // gone: the line at idx was sung and has left the screen (it keeps its place, invisible).
   // A line from before such a break doesn't come back above the line after it.
   function renderLines(idx, count, gone) {
@@ -1519,7 +1575,7 @@ async function viewPlayer(id) {
     if (count) {  // countdown in the current line's place, the line to sing right under it
       const dots = Array.from({ length: countFrom }, (_, k) => `<i class="${k < count ? "on" : ""}"></i>`).join("");
       lyricsEl.innerHTML = sung(idx)
-        + `<div class="lyric-line cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span><span class="cd-label">Get ready</span></div>`
+        + `<div class="lyric-line cd" data-key="cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span><span class="cd-label">Get ready</span></div>`
         + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
       wordEls = [];
       return;
@@ -1546,7 +1602,7 @@ async function viewPlayer(id) {
     const idx = lineIndexAt(lt);
     const count = countFrom ? countdownAt(lines, cues, lt, countFrom)?.n || 0 : 0;
     const key = `${idx}:${count}`, gone = lt >= clearAt[idx];  // before the first line: false
-    if (key !== shownKey || (shownGone && !gone)) renderLines(idx, count, gone);
+    if (key !== shownKey || (shownGone && !gone)) glideLines(lyricsEl, cfg.line_scroll_ms, () => renderLines(idx, count, gone));
     else if (gone && !shownGone) {  // same elements, so they fade out
       lyricsEl.querySelectorAll(".current, .past").forEach((el) => el.classList.add("gone"));
     }

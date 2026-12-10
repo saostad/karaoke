@@ -340,6 +340,10 @@ FIELDS: tuple[Field, ...] = (
           "How long before a line starts it becomes the current line, once the line above "
           "has been sung to its last word (a line is never cut off early).", min=0.0, max=10.0,
           group="Display"),
+    Field("line_scroll_ms", "Scroll to the next line in (ms)", 400, "int",
+          "When a line is finished, it glides up and the next one grows into its place. 0 "
+          "changes the lines at once. Also used in exported videos.", min=0, max=1500,
+          group="Display"),
     Field("lyrics_clear_gap", "Clear sung lyrics in breaks of at least (s)", 5.0, "float",
           "When nothing is sung for at least this long after a line (or it was the last line), "
           "the line fades from the screen instead of staying until the next one. 0 keeps it.",

@@ -148,6 +148,8 @@ body.guest main { max-width: 560px; }
 :fullscreen .lyric-line.current { font-size: clamp(28px, 5.6vw, 120px); }
 :fullscreen .lyric-line.past { font-size: clamp(16px, 2.6vw, 50px); }
 .lyric-line.gone { opacity: 0; transition: opacity .6s; }  /* sung, and a break follows */
+.lyric-line[data-leaving] { margin: 0; pointer-events: none; }
+.lyric-line[data-leaving] * { animation: none; }
 .w { --p: 0; display: inline-block; padding: 0 .12em; }
 .current .w { background: linear-gradient(to left, var(--sung) calc(var(--p) * 100%),
   var(--text) calc(var(--p) * 100%)); -webkit-background-clip: text; background-clip: text;

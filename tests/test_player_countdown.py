@@ -106,3 +106,54 @@ def test_short_pauses_keep_the_line():
 def test_lines_are_never_cleared_when_turned_off_or_without_an_end_time():
     assert run(LINES, [], clear_gap=0)["clear"] == [None] * 4
     assert run([line(1.0, None), line(20.0, 22.0)], [])["clear"] == [None, 24.0]
+
+
+# ---------- gliding to the next line ----------------------------------------------------
+
+MOVES = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
+const at = src.indexOf("function lineMoves(");
+const f = new Function(`${src.slice(at, src.indexOf("\n}\n", at) + 2)}; return lineMoves;`)();
+console.log(JSON.stringify(f(...JSON.parse(process.argv[2]))));
+"""
+
+
+def moves(before, after):
+    """Rows as (key, y, size, light)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the player's JavaScript")
+    arg = json.dumps([{k: {"y": y, "size": size, "light": light} for k, y, size, light in rows}
+                      for rows in (before, after)])
+    out = subprocess.run([node, "-e", MOVES, str(APP_JS), arg], capture_output=True, text=True,
+                         check=True)
+    got = json.loads(out.stdout)
+    return got["up"], got["out"]
+
+
+BEFORE = [("3", 100, 50, 0.4), ("4", 200, 100, 1), ("5", 300, 60, 0.4), ("6", 400, 60, 0.2)]
+AFTER = [("4", 100, 50, 0.4), ("5", 200, 100, 1), ("6", 300, 60, 0.4), ("7", 400, 60, 0.2)]
+
+
+def test_every_line_starts_where_it_was_and_the_first_one_leaves_upwards():
+    up, out = moves(BEFORE, AFTER)
+    assert up["5"] == {"dy": 100, "scale": 0.6, "light": 0.4}  # grows into the big place
+    assert up["4"] == {"dy": 100, "scale": 2, "light": 1}  # shrinks
+    assert up["7"] == {"dy": 100, "scale": 1, "light": 0}  # comes from below
+    assert out == {"3": {"dy": -100}}
+    up, out = moves(AFTER, BEFORE)  # back in the song: the other way
+    assert up["3"] == {"dy": -100, "scale": 1, "light": 0} and out == {"7": {"dy": 100}}
+
+
+def test_nothing_moves_while_the_countdown_counts():
+    rows = [("0", 100, 50, 0), ("cd", 200, 128, 1), ("1", 320, 60, 0.4)]
+    up, out = moves(rows, rows)
+    assert out == {} and all(m["dy"] == 0 and m["scale"] == 1 for m in up.values())
+    assert up["cd"]["light"] == up["1"]["light"] == 1
+
+
+def test_a_jump_in_the_song_only_fades_and_a_line_that_is_gone_stays_gone():
+    up, out = moves(BEFORE, [("20", 200, 100, 1), ("21", 300, 60, 0.4)])
+    assert out == {} and up["20"] == {"dy": 0, "scale": 1, "light": 0}
+    gone = [("3", 100, 50, 0), *BEFORE[1:]]
+    assert moves(gone, AFTER)[1] == {}

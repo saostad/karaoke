@@ -441,7 +441,8 @@ class Service:
                 lead_in=s["lead_in_seconds"], clear_gap=s["lyrics_clear_gap"],
                 clear_after=s["lyrics_clear_after"],
                 countdown=s["countdown_seconds"] if s["countdown_enabled"] else 0,
-                countdown_min_gap=s["countdown_min_gap"]))
+                countdown_min_gap=s["countdown_min_gap"],
+                scroll=s["line_scroll_ms"] / 1000))
         folder = Path(s["export_dir"]).expanduser()
         folder.mkdir(parents=True, exist_ok=True)
         name = " - ".join(filter(None, (song["artist"], song["title"])))

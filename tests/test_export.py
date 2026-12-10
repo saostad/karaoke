@@ -4,6 +4,7 @@ ffmpeg makes, and the jobs (export.py, service, API)."""
 import json
 import math
 import random
+import re
 import shutil
 import subprocess
 import threading
@@ -17,7 +18,7 @@ from PIL import Image
 
 from karaoke import export, media, server
 from karaoke.lyrics import Line, Lyrics, Word
-from karaoke.screens import ScreenOptions, Timeline, ass
+from karaoke.screens import CURRENT, EM, NEXT, PAST, ScreenOptions, Timeline, ass
 from karaoke.service import ServiceError
 
 APP_JS = Path(__file__).resolve().parent.parent / "karaoke" / "static" / "app.js"
@@ -104,6 +105,27 @@ def test_the_sync_setting_moves_the_lyrics_and_not_their_speed():
     # 3 s earlier: the song starts in the middle of the line, with the first word sung.
     rows = ass(Lyrics([line("یک دو", 2, 4)]), LOOK, 9.0, -3.0)
     assert r"{\kf0}یک {\kf100}دو" in rows
+
+
+def test_lines_glide_from_where_they_were():
+    lines = Lyrics([line("یک دو", 1, 2), line("سه چهار", 2, 3), line("پنج شش", 3, 4)])
+    glide = ScreenOptions(1.5, 5.0, 2.0, 0, 6.0, scroll=0.4)
+
+    def rows(opts):
+        """(from, to) font size of every line with words, when the second one becomes current."""
+        (text,) = [r for r in ass(lines, opts, 9.0).splitlines() if r"\kf50}سه" in r]
+        parts = [p for p in text.split(r"\N") if r"\h" not in p]
+        sizes = [re.findall(r"\\fs(\d+)", p) for p in parts]
+        return [(int(s[0]), int(s[-1])) for s in sizes]
+
+    big, small, past = (round(px * EM) for px in (CURRENT, NEXT, PAST))
+    assert rows(glide) == [(big, past), (small, big), (small, small)]
+    assert rows(LOOK) == [(past, past), (big, big), (small, small)]  # 0: at once
+    body = ass(lines, glide, 9.0).split("[Events]")[1]
+    assert r"\fs0" not in body  # libass would show those lines at full size
+    # A screen shorter than the glide: it is over when the next one starts from there.
+    quick = Lyrics([line("یک", 1, 1.1), line("دو", 1.1, 1.2), line("سه", 1.2, 2)])
+    assert r"\t(0,100,0.6,\fs" in ass(quick, glide, 3.0)
 
 
 # ---------- the file ------------------------------------------------------------------
