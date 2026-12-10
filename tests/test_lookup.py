@@ -21,8 +21,8 @@ from karaoke.service import ServiceError
 
 OPTS = lookup.LookupOptions(min_match=0.4, good_match=0.75, max_searches=12, youtube_results=8,
                             youtube_length=0.15, timeout=15.0, match=MatchOptions(),
-                            sites=(), max_pages=20, pages_per_search=3, heard_lines=3,
-                            heard_words=4, pause=1.0)
+                            sites=(), max_pages=20, pages_per_search=3, min_alike=0.5,
+                            heard_lines=3, heard_words=4, pause=1.0)
 MISHEARD = heard("بنی آدم اعزای یکدیگرند که در آفرینش ز یک گوهرن", "چو عضوی به درد آورد روزگار")
 
 

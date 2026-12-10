@@ -15,7 +15,7 @@ from karaoke.config import LYRICS_SITES, SettingsValidationError
 from karaoke.correct import MatchOptions
 from karaoke.download import LinkInfo
 from karaoke.lyrics import Lyrics
-from karaoke.websites import SITES, USER_AGENT, NotThere, Web, page_text
+from karaoke.websites import SITES, USER_AGENT, NotThere, Robots, Web, page_text
 
 MISHEARD = heard("بنی آدم اعزای یکدیگرند که در آفرینش ز یک گوهرن", "چو عضوی به درد آورد روزگار")
 MENU = "خانه\nخوانندگان\nآهنگ های جدید\nتماس با ما"
@@ -24,7 +24,8 @@ MENU = "خانه\nخوانندگان\nآهنگ های جدید\nتماس با م
 def options(**changes):
     base = dict(min_match=0.4, good_match=0.75, max_searches=12, youtube_results=8,
                 youtube_length=0.15, timeout=15.0, match=MatchOptions(), sites=LYRICS_SITES,
-                max_pages=20, pages_per_search=3, heard_lines=3, heard_words=4, pause=1.0)
+                max_pages=20, pages_per_search=3, min_alike=0.5, heard_lines=3,
+                heard_words=4, pause=1.0)
     return lookup.LookupOptions(**(base | changes))
 
 
@@ -60,16 +61,14 @@ class FakeWeb:
             raise urllib.error.HTTPError(req.full_url, status, "no", Message(), io.BytesIO())
         if status:
             return Response("<p>Are you a person?</p>", status)
-        if "search" in url.path:
-            (q,) = urllib.parse.parse_qs(url.query)["q"]
+        if url.query:
+            ((q,),) = urllib.parse.parse_qs(url.query).values()
             self.searches.append((url.netloc, q))
             hits = [p for p, text in self.pages.items() if urllib.parse.urlsplit(p).netloc ==
                     url.netloc and all(w in f"{p} {text} {self.names.get(p, '')}".lower()
                                        for w in q.lower().split())]
-            if url.netloc == "genius.com":
-                return Response(str([{"url": p} for p in hits]).replace("'", '"'))
-            links = "".join(f'<a href="{urllib.parse.urlsplit(p).path}">…</a>' for p in hits)
-            return Response(f'<a href="/artists">خوانندگان</a>{links}')
+            links = "".join(f'<a href="{p}">…</a>' for p in hits)
+            return Response(f'<a href="https://{url.netloc}/contact-us/">تماس با ما</a>{links}')
         if req.full_url not in self.pages:
             raise urllib.error.HTTPError(req.full_url, 404, "no", Message(), io.BytesIO())
         menu, lyrics = (t.replace("\n", "<br>") for t in (MENU, self.pages[req.full_url]))
@@ -105,7 +104,7 @@ def test_the_lyrics_are_cut_out_of_the_page():
 
 
 def test_the_persian_title_comes_from_what_other_uploads_agree_on():
-    page = "https://www.appahangx.com/song/75"
+    page = "https://biamusic.ir/music/golestan-saadi/"
     web = FakeWeb({page: SAADI}, names={page: "گلستان سعدی"})
     uploads = [LinkInfo("a", "Golestan [Live in Sydney]", "Saadi", 300.0),
                LinkInfo("b", "Golestan | سعدی - گلستان (اجرای خصوصی)", "Saadi", 500.0),
@@ -113,7 +112,7 @@ def test_the_persian_title_comes_from_what_other_uploads_agree_on():
                LinkInfo("d", "Boostan | سعدی - بوستان", "Saadi", 200.0)]
     found, _ = find(web, lookup.Song("Golestan [Official Video]", "Saadi", 200.0), uploads)
     assert found.reference.url == page
-    assert ("www.appahangx.com", "سعدی گلستان") in web.searches
+    assert ("biamusic.ir", "سعدی گلستان") in web.searches
 
 
 def test_a_site_whose_search_is_closed_is_asked_for_the_songs_own_address():
@@ -122,13 +121,17 @@ def test_a_site_whose_search_is_closed_is_asked_for_the_songs_own_address():
     found, _ = find(web, lookup.Song("Bani Adam (Official Video)", "Saadi"))
     assert found.reference.url == page
     assert "lyricstranslate.com" not in {host for host, _ in web.searches}
+    uploads = [LinkInfo("a", "Bani Aadam | سعدی - بنی آدم", "Saadi", 200.0)]
+    other_spelling = FakeWeb({"https://genius.com/saadi-bani-aadam-lyrics": SAADI})
+    found, _ = find(other_spelling, lookup.Song("Bani Adam | بنی آدم", "Saadi"), uploads)
+    assert found is not None
 
 
 def test_a_song_with_an_unknown_title_is_found_by_the_words_heard():
-    web = FakeWeb({"https://genius.com/Hafez-ghazal-1-lyrics": HAFEZ,
-                   "https://genius.com/Saadi-golestan-lyrics": SAADI})
+    web = FakeWeb({"https://iranian.fi/song/hafez-ghazal-1": HAFEZ,
+                   "https://iranian.fi/song/saadi-golestan": SAADI})
     found, _ = find(web, lookup.Song("Video 0042"))
-    assert found.reference.url == "https://genius.com/Saadi-golestan-lyrics"
+    assert found.reference.url == "https://iranian.fi/song/saadi-golestan"
     found, search = find(FakeWeb(web.pages), lookup.Song("Video 0042"), heard_lines=0)
     assert found is None
     sung = " ".join(ln.text for ln in MISHEARD.lines)
@@ -147,9 +150,9 @@ def test_another_song_with_the_same_title_is_not_used():
     (TimeoutError("slow"), "iranian.fi could not be reached"),
 ])
 def test_a_site_that_refuses_is_left_alone_and_the_others_go_on(caplog, status, why):
-    web = FakeWeb({"https://genius.com/Saadi-golestan-lyrics": SAADI},
+    web = FakeWeb({"https://matnmusic.com/saadi-bani-adam/": SAADI},
                   refuse={"iranian.fi": status})
-    found, search = find(web, lookup.Song("Video 0042"))
+    found, search = find(web, lookup.Song("Bani Adam", "Saadi"))
     assert found is not None and search.problems == [why]
     assert sum("iranian.fi" in u for u in web.opened) == 1
     assert any(getattr(r, "fallback", False) and r.site == "iranian.fi" for r in caplog.records)
@@ -163,6 +166,28 @@ def test_robots_txt_is_followed():
     assert search.problems == ["iranian.fi can't be searched by apps any more"]
     with pytest.raises(NotThere):
         web.client().page(SITES["iranian.fi"], "https://iranian.fi/song/saadi-bani-adam")
+
+
+@pytest.mark.parametrize(("rules", "path", "allowed"), [
+    ("User-agent: *\nAllow: /\nDisallow: /search", "/search?q=x", False),  # the longest decides
+    ("User-agent: *\nDisallow: /api/*\nDisallow: /search?*", "/api/search?q=x", False),
+    ("User-agent: *\nDisallow: /api$", "/api/x", True),
+    ("User-agent: *\nDisallow: /*?s=", "/?s=x", False),
+    ("User-agent: *\nDisallow:", "/?s=x", True),
+    ("User-agent: A\nUser-agent: *\nDisallow: /a # all\n\nUser-agent: B\nDisallow: /", "/b", True),
+    ("User-agent: *\nDisallow: /\nUser-agent: karaoke\nDisallow: /x", "/b", True),
+    ("User-agent: *\nDisallow: /متن", "/%D9%85%D8%AA%D9%86/1", False),
+    ("", "/anything", True),
+])
+def test_reading_robots_txt(rules, path, allowed):
+    assert Robots(rules).allows(f"https://example.com{path}") is allowed
+
+
+def test_menus_and_other_songs_are_not_opened():
+    other = "https://matnmusic.com/hafez-yousef-gomgashte/"
+    web = FakeWeb({other: HAFEZ}, names={other: "saadi bani adam"})
+    find(web, lookup.Song("Bani Adam", "Saadi"), sites=("matnmusic.com",))
+    assert web.searches and all("?s=" in u for u in web.opened)
 
 
 def test_pages_are_limited_and_requests_to_one_site_spaced_out():

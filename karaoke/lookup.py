@@ -43,6 +43,7 @@ from .websites import (
     Site,
     SiteFailed,
     Web,
+    alike,
     cut_out,
     same_script,
     slug,
@@ -222,6 +223,7 @@ class LookupOptions:
     sites: tuple[str, ...]  # names in websites.SITES
     max_pages: int  # on the websites, per song
     pages_per_search: int
+    min_alike: float  # a page's address with the title and singer, 0..1
     heard_lines: int  # pieces of the transcription to search for
     heard_words: int  # words in each
     pause: float  # seconds between requests to the same website
@@ -348,14 +350,18 @@ class _Hunt:
         """Title and singer as search words: (Persian, Latin); "" when not known."""
         title, who = self.song.title, self.song.artist or ""
         latin, persian = title_parts(title)
-        known = {p.lower() for p in (*latin, *persian)} - {who.lower()}
-        # Uploads of this song, live and covers too; not the singer's other songs.
-        same = [v.title for v in self.videos()
-                if known & {p.lower() for part in title_parts(v.title) for p in part}
-                - {p.lower() for part in title_parts(who) for p in part}]
+        same = self._same_song()
         own = " ".join(dict.fromkeys(" ".join([*title_parts(who)[0], *latin]).split()))
         return (" ".join(persian) if len(persian) > 1 else agreed_words([title, *same], True),
                 own if latin else agreed_words(same, False))
+
+    def _same_song(self) -> list[str]:
+        """Titles of uploads of this song, live and covers too; not the singer's other songs."""
+        def names(text: str) -> set[str]:
+            return {p.lower() for part in title_parts(text) for p in part}
+
+        ours = names(self.song.title) - names(self.song.artist or "")
+        return [v.title for v in self.videos() if ours & names(v.title)]
 
     def ask_websites(self, web: Web) -> None:
         sites = [SITES[name] for name in self.opts.sites]
@@ -383,13 +389,19 @@ class _Hunt:
                 self.compare(Reference(same_script(text, self.heard), "web", "", "", url),
                              cut=True)
 
-        def ask(words: str, which: Callable[[Site], Any]) -> None:
+        def by_name(urls: list[str]) -> list[str]:
+            """Most like the title first; no menus, and few of the singer's other songs."""
+            like = {u: max(alike(u, n) for n in (persian, latin) if n) for u in urls}
+            return sorted((u for u in urls if like[u] >= self.opts.min_alike),
+                          key=lambda u: -like[u])
+
+        def ask(words: str, which: Callable[[Site], Any], pick=by_name) -> None:
             for site in [s for s in sites if which(s)]:
                 if self.good() or pages >= self.opts.max_pages:
                     return
                 self._note(site, words)
                 try:
-                    read(site, web.search(site, words, latin)[:self.opts.pages_per_search])
+                    read(site, pick(web.search(site, words))[:self.opts.pages_per_search])
                 except NotThere:
                     log.error("lyrics website can't be searched; going on without it",
                               extra={"fallback": True, "site": site.name})
@@ -411,7 +423,7 @@ class _Hunt:
             except SiteFailed as exc:
                 failed(site, exc)
         for words in heard_lines(self.heard, self.opts.heard_lines, self.opts.heard_words):
-            ask(words, lambda s: s.finds_lines)
+            ask(words, lambda s: s.finds_lines, pick=list)  # whatever they are called
 
     def _note(self, site: Site, words: str = "") -> None:
         if site.name not in self.done.sites:
@@ -420,7 +432,9 @@ class _Hunt:
             self.done.queries.append(words)
 
     def _guesses(self, site: Site) -> list[str]:
+        """Likely addresses, also with the spellings of the title that other uploads use."""
         who = slug(" ".join(title_parts(self.song.artist or "")[0]))
-        titles = [slug(p) for p in title_parts(self.song.title)[0]]
-        return [g.format(artist=who, title=t) for t in titles if who and t and t != who
+        names = [p for t in (self.song.title, *self._same_song()) for p in title_parts(t)[0]]
+        titles = [t for t in dict.fromkeys(map(slug, names)) if t and t != who]
+        return [g.format(artist=who, title=t) for t in titles[:self.opts.pages_per_search] if who
                 for g in site.guess]

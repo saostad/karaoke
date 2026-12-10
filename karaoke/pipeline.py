@@ -510,6 +510,7 @@ class Pipeline:
             sites=tuple(filter(None, s["words_check_sites"].split(", "))),
             max_pages=s["words_check_pages"],
             pages_per_search=s["words_check_pages_per_search"],
+            min_alike=s["words_check_alike"],
             heard_lines=s["words_check_heard_lines"], heard_words=s["words_check_heard_words"],
             pause=s["words_check_pause"])
         refs = {r["provider"]: r for r in self.db.references(song_id)}

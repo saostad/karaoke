@@ -30,8 +30,9 @@ class Field:
     group: str = "General"
 
 
-LYRICS_SITES = ("iranian.fi", "genius.com", "appahangx.com", "lyricstranslate.com",
-                "navahang.com")  # how each is read: websites.SITES
+# How each is read: websites.SITES.
+LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
+                "genius.com", "lyricstranslate.com", "navahang.com")
 
 FIELDS: tuple[Field, ...] = (
     # Library
@@ -260,11 +261,14 @@ FIELDS: tuple[Field, ...] = (
           "Most songs need 1 to 4. 0 turns the websites off.", min=0, max=100,
           group="Word check"),
     Field("words_check_pages_per_search", "Pages to open per website search", 3, "int",
-          "The first results of each search, those most like the title first.", min=1, max=20,
+          "The results of each search that look most like the title.", min=1, max=20,
           group="Word check"),
+    Field("words_check_alike", "Only pages whose address looks like the title", 0.5, "float",
+          "How much of the page's address must be like the singer and title (0.5 = 50%). Lower "
+          "opens more pages of other songs.", min=0.0, max=1.0, group="Word check"),
     Field("words_check_heard_lines", "Pieces of the heard words to search for", 3, "int",
           "When the title finds nothing, short pieces of what the AI heard are searched for on "
-          "the websites that can search inside lyrics. 0 never sends any heard words.",
+          "iranian.fi, which can search inside lyrics. 0 never sends any heard words.",
           min=0, max=10, group="Word check"),
     Field("words_check_heard_words", "Words in each of these pieces", 4, "int",
           "Fewer words find more songs; more words find the right one more surely, if none of "

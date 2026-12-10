@@ -10,8 +10,8 @@ Everything runs on your own computer, and your songs never leave it. The network
 download the songs you link and the AI models (once), and to look up each song's lyrics: its
 title and artist are sent as search words to [LRCLIB](https://lrclib.net) and, if needed,
 YouTube and a few lyrics websites. If the title finds nothing, up to three short pieces of the
-words the AI heard are sent to two of those websites. Settings → Word check turns any of this
-off.
+words the AI heard are sent to one of those websites, iranian.fi. Settings → Word check turns any
+of this off.
 
 ## How it works
 
@@ -85,20 +85,21 @@ only the part that was sung is kept:
 
 | Website | How a song is found |
 | --- | --- |
-| [iranian.fi](https://iranian.fi), [genius.com](https://genius.com) | Its search: title, singer and words in the lyrics |
-| [appahangx.com](https://www.appahangx.com) | Its search: title and singer |
-| [lyricstranslate.com](https://lyricstranslate.com), [navahang.com](https://www.navahang.com) | The song's likely address, from the singer and title in Latin letters |
+| [iranian.fi](https://iranian.fi) | Its search: title, singer and words in the lyrics |
+| [matnmusic.com](https://matnmusic.com), [biamusic.ir](https://biamusic.ir), [rozmusic.com](https://rozmusic.com), [ganja2music.com](https://www.ganja2music.com) | Their search: title and singer |
+| [genius.com](https://genius.com), [lyricstranslate.com](https://lyricstranslate.com), [navahang.com](https://www.navahang.com) | The song's likely address, from the singer and title in Latin letters |
 
 The app says who it is, follows each site's `robots.txt`, waits a second between requests, and
-stops asking a site that refuses. Search engines are not used: Google-like ones either don't
-allow programs or ask them to prove they are a person. Measured 2026-12-09 without LRCLIB's help:
+stops asking a site that refuses. Search engines are not used: the ones tried (Yahoo, Bing, Brave,
+Mojeek, DuckDuckGo) don't allow programs or ask them to prove they are a person. Measured
+2026-12-09 without LRCLIB's help:
 
 | | |
 | --- | --- |
-| Songs found (the 9 test songs, all of which LRCLIB has) | 6, matching 0.86–0.96; no wrong song used |
+| Songs found (the 9 test songs, all of which LRCLIB has) | 8, matching 0.86–0.96; no wrong song used |
 | Songs found that LRCLIB doesn't have (2 tried) | 2, matching 0.88 and 0.91 |
-| Letters wrong, as heard → fixed, compared with LRCLIB's lyrics (those 6 songs) | 10.2% → 4.6% (3.0% when fixed with LRCLIB's own) |
-| Time to find a song / to give up | 5–20 s / about 50 s |
+| Letters wrong, as heard → fixed, compared with LRCLIB's lyrics (those 8 songs) | 11.3% → 5.0% (3.5% when fixed with LRCLIB's own) |
+| Time to find a song | 5–70 s |
 
 The song's **✎ Lyrics** page shows where the lyrics came from and every place that was fixed. If
 none were found, paste them there and press **Fix words from this text**. To undo, press **Use**

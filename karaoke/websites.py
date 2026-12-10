@@ -18,7 +18,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.robotparser
 from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -53,12 +52,16 @@ class Site:
     finds_lines: bool = False  # its search also looks inside the lyrics
 
 
+_NAME = r"[^\"'\\?#\s<>/]+"
+
 SITES = {s.name: s for s in (
-    Site("iranian.fi", "https://iranian.fi/search?q={q}", r"/song/[^\"'\\?#\s<>]+",
-         finds_lines=True),
-    Site("genius.com", "https://genius.com/api/search/multi?q={q}",
-         r"https://genius\.com/[^\"'\\?#\s<>]+-lyrics", finds_lines=True),
-    Site("appahangx.com", "https://www.appahangx.com/search?q={q}", r"/song/\d+"),
+    Site("iranian.fi", "https://iranian.fi/search?q={q}", rf"/song/{_NAME}", finds_lines=True),
+    Site("matnmusic.com", "https://matnmusic.com/?s={q}", rf"https://matnmusic\.com/{_NAME}/"),
+    Site("biamusic.ir", "https://biamusic.ir/?s={q}", rf"https://biamusic\.ir/music/{_NAME}/"),
+    Site("rozmusic.com", "https://rozmusic.com/?s={q}", rf"https://rozmusic\.com/{_NAME}\.html"),
+    Site("ganja2music.com", "https://www.ganja2music.com/?s={q}",
+         rf"https://www\.ganja2music\.com/\d+/{_NAME}/"),
+    Site("genius.com", guess=("https://genius.com/{artist}-{title}-lyrics",)),
     Site("lyricstranslate.com", guess=(
         "https://lyricstranslate.com/en/{artist}-{title}-lyrics.html",
         "https://lyricstranslate.com/en/{artist}-{title}-lyrics")),
@@ -71,12 +74,57 @@ def site_of(url: str) -> str:
 
 
 def slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("'", "")).strip("-")
+    return re.sub(r"[\W_]+", "-", name.lower().replace("'", "").replace("\u200c", "-")).strip("-")
 
 
-def _alike(url: str, name: str) -> float:
-    last = slug(url.rstrip("/").rsplit("/", 1)[-1]).removesuffix("-lyrics")
-    return SequenceMatcher(None, last, name, autojunk=False).ratio() if name else 0.0
+_EXTRAS = re.compile(r"-(lyrics|download|html)$|^(دانلود-)?(متن-)?(آهنگ-)?")
+
+
+def alike(url: str, name: str) -> float:
+    """How much a page's address looks like a song's name, 0..1."""
+    last = urllib.parse.unquote(url).rstrip("/").rsplit("/", 1)[-1]
+    return SequenceMatcher(None, _EXTRAS.sub("", slug(last)), slug(name), autojunk=False).ratio()
+
+
+class Robots:
+    """A site's robots.txt, read as RFC 9309 says: the rules for this app by name, or else for
+    everyone; the longest rule that fits decides, and "allow" wins a tie. Python's own reader
+    does this only since late 2026: older ones ignore wildcards and take the first rule."""
+
+    def __init__(self, text: str):
+        groups: dict[str, list[tuple[str, bool]]] = {}
+        names: list[str] = []
+        in_rules = False
+        for raw in text.lstrip("\ufeff").splitlines():
+            key, _, value = raw.partition("#")[0].partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if key == "user-agent":
+                if in_rules:
+                    names, in_rules = [], False
+                names.append(value.lower())
+                groups.setdefault(value.lower(), [])
+            elif key in ("allow", "disallow"):
+                in_rules = True
+                if value:
+                    for name in names:
+                        groups[name].append((value, key == "allow"))
+        self.rules = groups.get(ROBOT_NAME.lower(), groups.get("*", []))
+
+    def allows(self, url: str) -> bool:
+        parts = urllib.parse.urlsplit(url)
+        path = _same_form(f"{parts.path or '/'}{f'?{parts.query}' if parts.query else ''}")
+        best = (-1, True)
+        for rule, allow in self.rules:
+            end = rule.endswith("$")
+            pattern = ".*".join(map(re.escape, _same_form(rule.removesuffix("$")).split("*")))
+            if re.match(pattern + ("$" if end else ""), path):
+                best = max(best, (len(rule), allow))
+        return best[1]
+
+
+def _same_form(path: str) -> str:
+    """Percent-encoding is optional in robots.txt; write both sides the same way."""
+    return urllib.parse.quote(urllib.parse.unquote(path), safe="/?&=*$:@!',;+()~")
 
 
 class Web:
@@ -87,16 +135,15 @@ class Web:
                  sleep: Callable[[float], None] = time.sleep):
         self.timeout, self.pause = timeout, pause
         self._open, self._sleep = opener, sleep
-        self._rules: dict[str, urllib.robotparser.RobotFileParser] = {}
+        self._rules: dict[str, Robots] = {}
         self._asked: set[str] = set()  # hosts
 
-    def search(self, site: Site, words: str, name: str = "") -> list[str]:
-        """Addresses of the song pages the site finds, those most like `name` (the singer and
-        title in Latin letters, as most addresses have them) first."""
+    def search(self, site: Site, words: str) -> list[str]:
+        """Addresses of the song pages the site finds, in its order."""
         url = site.search.format(q=urllib.parse.quote(words))
         text = self._get(site, url)
         found = (urllib.parse.urljoin(url, html.unescape(m)) for m in re.findall(site.song, text))
-        return sorted(dict.fromkeys(found), key=lambda u: -_alike(u, slug(name)))
+        return list(dict.fromkeys(urllib.parse.quote(u, safe="/:%?&=~+,;@!$'()*") for u in found))
 
     def page(self, site: Site, url: str) -> str:
         """The text of a page, one line per line on screen."""
@@ -111,13 +158,12 @@ class Web:
         parts = urllib.parse.urlsplit(url)
         host = parts.netloc
         if host not in self._rules:
-            rules = urllib.robotparser.RobotFileParser()
             try:
-                rules.parse(self._fetch(site, f"{parts.scheme}://{host}/robots.txt").splitlines())
+                text = self._fetch(site, f"{parts.scheme}://{host}/robots.txt")
             except NotThere:  # no rules: everything is allowed
-                rules.parse([])
-            self._rules[host] = rules
-        ok = self._rules[host].can_fetch(ROBOT_NAME, url)
+                text = ""
+            self._rules[host] = Robots(text)
+        ok = self._rules[host].allows(url)
         if not ok:
             log.warning("the site's robots.txt doesn't allow this page; leaving it out",
                         extra={"fallback": True, "site": site.name, "url": url})
