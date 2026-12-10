@@ -278,17 +278,36 @@ press **Earlier**. It works in Chrome and Edge on the computer that runs Karaoke
 **Open Karaoke**). Chrome asks for the microphone, because it shows sound outputs only to pages
 that may use it; Karaoke doesn't listen.
 
+### Background
+
+The **Background** button (the picture icon at the bottom right of the player) changes what is behind
+the lyrics:
+
+- **Original**: the song's own video, or its cover.
+- **Waves, Bars, Ring, Stars**: animations that move with the music you hear, also with the singer if
+  **🎤 Singer** is up.
+- **Plain**, or **Add your own**: a picture (JPEG, PNG, WebP) or something that moves (a GIF or a video).
+  Videos repeat without sound; of one longer than a minute the first minute is used.
+
+The choice is for this song; **Use for all songs** makes it the one for every song. On the TV, the last
+button of the control bar goes to the next background. The phone's **Remote** page can change it too. How
+bright it is, how strongly the animations move and how detailed they are is in Settings → Background.
+
+How it works: the server measures how loud each pitch range is, once per song, for the music and the
+voice (`karaoke/visuals.py`). The player draws from that on the graphics chip
+(`karaoke/static/visuals.js`), so it stays light on a TV, and exported videos get the same pictures.
+
 ### Save a song as a video
 
-Set **🎤 Singer** and **Sync** the way you like them, press **⤓ Save as video** at the bottom right of
+Set **🎤 Singer**, **Sync** and the **Background** the way you like them, press **⤓ Save as video** at the bottom right of
 the player, then **Make video**. You get an MP4 that plays on any computer, phone, TV or USB stick,
-without Karaoke: the song's picture, the music with the singer as loud as you chose, and the same
+without Karaoke: the background, the music with the singer as loud as you chose, and the same
 lyrics, countdowns and breaks as in the player. Press **Download** to save it on the device you are
 using; it is also in the `Karaoke/videos` folder on the computer that runs Karaoke, and stays there
 if you delete the song.
 
 It takes about 10 seconds per minute of song (1080p, Apple M1 Pro) and 3 MB (a still picture) to 20 MB per minute. You can
-leave the page or sing another song meanwhile. Size, quality and the brightness of the picture are
+leave the page or sing another song meanwhile. Size and quality are
 in Settings → Video export.
 
 How it works: `karaoke/screens.py` writes what the player would show at each moment as subtitles
@@ -332,7 +351,7 @@ another address, the TV goes back to looking and reconnects by itself.
 | D-pad + OK on the song list | Pick a song; it starts playing. **Add a new song** (left of the first song) shows a QR code |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
-| ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+ |
+| ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |
 | Back | Close the control bar, then back to the song list |
 
 **Guests can add songs from the TV:** choose **Add a new song** in the song list and scan the QR

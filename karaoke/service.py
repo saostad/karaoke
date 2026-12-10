@@ -6,11 +6,13 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import download, export, media
+from . import download, export, media, visuals
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
 from .lyrics import Lyrics, from_lrc, from_plain_text
@@ -20,6 +22,9 @@ from .screens import ScreenOptions
 log = logging.getLogger(__name__)
 
 LYRICS_SOURCES = ("whisper", "reference", "aligner", "human", "agent", "file")
+# Backgrounds that are always there. The song's own picture is its video or its cover.
+BACKGROUNDS = {"original": "Original", "waves": "Waves", "bars": "Bars", "ring": "Ring",
+               "stars": "Stars", "plain": "Plain"}
 SUPPLIED = ("human", "agent")  # who can supply the lyrics to check the words against
 
 
@@ -41,6 +46,8 @@ class Service:
         self.downloads_dir = self.uploads_dir / "links"
         self.songs_dir.mkdir(exist_ok=True)
         self.uploads_dir.mkdir(exist_ok=True)
+        self.backgrounds_dir = self.root / "backgrounds"
+        self._measuring = threading.Lock()
         self.pipeline = None  # set by attach_pipeline
         self.exporter = None  # set by export.Exporter
         self.downloader = download  # swappable in tests (lookup/download)
@@ -203,6 +210,7 @@ class Service:
             "lyrics_history": self.db.lyrics_history(song_id),
             "reference": self._reference(song_id),
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
+            "background_now": self.background_of(song),
         }
 
     def thumbnail(self, song_id: str) -> Path:
@@ -247,6 +255,150 @@ class Service:
                          self.settings["tv_video_crf"])
         log.info("video converted for TVs", extra={"song_id": song_id})
         return "converted"
+
+    # backgrounds ---------------------------------------------------------------------
+    def backgrounds(self, song_id: str | None = None) -> dict[str, Any]:
+        """Everything that can be behind the lyrics: {choices, for_all, brightness}; with a
+        song also `now`, the id of the one it shows, and `own`: chosen for this song only."""
+        own = [self._own_background(b) for b in self.db.backgrounds()]
+        out = {"choices": [{"id": k, "label": v, "kind": "visual" if k in visuals.STYLES else k,
+                            "url": None, "thumb": f"/backgrounds-{k}.jpg"
+                            if k in visuals.STYLES else None} for k, v in BACKGROUNDS.items()]
+               + own, "for_all": self.settings["background"],
+               "brightness": self.settings["background_brightness"]}
+        if song_id is not None:
+            song = self._song(song_id)
+            out |= {"now": self.background_of(song)["id"], "own": song["background"] is not None}
+        return out
+
+    @staticmethod
+    def _own_background(row: dict[str, Any]) -> dict[str, Any]:
+        return {"id": row["id"], "label": row["name"], "kind": row["kind"],
+                "url": f"/backgrounds/{row['id']}/file",
+                "thumb": f"/backgrounds/{row['id']}/thumb.jpg"}
+
+    def background_of(self, song: dict[str, Any]) -> dict[str, Any]:
+        """What is behind the lyrics of a song: {id, kind, url, brightness, notice}."""
+        wanted = song["background"] or self.settings["background"]
+        choices = {c["id"]: c for c in self.backgrounds()["choices"]}
+        notice = None
+        if wanted not in choices:
+            log.warning("chosen background does not exist, showing the original",
+                        extra={"fallback": True, "song_id": song["id"], "background": wanted})
+            notice = "The background chosen for this song is gone. Showing the original one."
+        return choices.get(wanted, choices["original"]) | {
+            "brightness": self.settings["background_brightness"], "notice": notice}
+
+    def set_background(self, song_id: str, background: Any = None, for_all: Any = False,
+                       brightness: Any = None) -> dict[str, Any]:
+        """Change what is behind the lyrics of a song, or of all songs (also of those that had
+        one of their own), and how bright it is (always for all songs)."""
+        self._song(song_id)
+        if background is None and brightness is None:
+            raise ServiceError("Send 'background' or 'brightness'")
+        if background is not None and \
+                background not in {c["id"] for c in self.backgrounds()["choices"]}:
+            raise ServiceError("This background is not in the list any more", 404)
+        if brightness is not None:
+            self.settings.update({"background_brightness": brightness})
+        if background is not None and for_all:
+            self.settings.update({"background": background})
+            self.db.forget_background()
+        elif background is not None:
+            self.db.update_song(song_id, background=background)
+        return self.backgrounds(song_id)
+
+    def add_background(self, filename: str, stream: BinaryIO) -> dict[str, Any]:
+        """Add a picture or a video of the user's own. Anything that moves becomes a silent
+        video that every TV plays. `notice` says what was changed."""
+        s, background_id = self.settings, uuid.uuid4().hex[:10]
+        name = Path(_safe_name(filename)).stem[:60] or "Background"
+        self.backgrounds_dir.mkdir(exist_ok=True)
+        notice = None
+        with tempfile.TemporaryDirectory(dir=self.backgrounds_dir, prefix=".adding-") as tmp:
+            src = Path(tmp) / f"upload{Path(filename).suffix.lower()}"
+            with src.open("wb") as fh:
+                shutil.copyfileobj(stream, fh)
+            made, thumb = Path(tmp) / "made.jpg", Path(tmp) / "small.jpg"
+            try:
+                kind = "picture" if media.still(src, made, s["background_max_height"]) else "loop"
+                if kind == "loop":
+                    made, longest = Path(tmp) / "made.mp4", s["background_max_seconds"]
+                    media.video_copy(src, made, s["background_max_height"], s["background_crf"],
+                                     longest)
+                    if (media.length(src) or 0) > longest + 1:
+                        notice = (f"This video is long, so its first {longest} seconds are used, "
+                                  "again and again. You can change that in Settings → "
+                                  "Background.")
+                media.thumbnail(made, thumb, 0, s["thumbnail_width"])
+            except MediaError as exc:
+                log.error("background not added", extra={"file_type": src.suffix,
+                                                         "error": str(exc)})
+                raise ServiceError("This file can't be used. Choose a picture (JPEG, PNG, WebP, "
+                                   "GIF) or a video.") from exc
+            made.replace(self._background_path(background_id, kind))
+            thumb.replace(self.backgrounds_dir / f"{background_id}.thumb.jpg")
+        self.db.add_background(background_id, name, kind)
+        return self._own_background({"id": background_id, "name": name, "kind": kind}) | {
+            "notice": notice}
+
+    def _background_path(self, background_id: str, kind: str) -> Path:
+        return self.backgrounds_dir / f"{background_id}{'.jpg' if kind == 'picture' else '.mp4'}"
+
+    def background_file(self, background_id: str, thumb: bool = False) -> Path:
+        row = next((b for b in self.db.backgrounds() if b["id"] == background_id), None)
+        if row is None:
+            raise ServiceError("This background is not in the list any more", 404)
+        path = self.backgrounds_dir / f"{background_id}.thumb.jpg" if thumb \
+            else self._background_path(background_id, row["kind"])
+        if not path.is_file():
+            raise ServiceError("The file of this background is missing on the computer that "
+                               "runs Karaoke", 404)
+        return path
+
+    def delete_background(self, background_id: str) -> None:
+        """Delete one of the user's own. Where it was used, the one for all songs is shown."""
+        row = next((b for b in self.db.backgrounds() if b["id"] == background_id), None)
+        if row is None:
+            raise ServiceError("This background is not in the list any more", 404)
+        if self.db.waiting_for_background(background_id):
+            raise ServiceError("A video with this background is being made. Wait until it is "
+                               "ready.", 409)
+        try:
+            self._background_path(background_id, row["kind"]).unlink(missing_ok=True)
+            (self.backgrounds_dir / f"{background_id}.thumb.jpg").unlink(missing_ok=True)
+        except OSError as exc:  # Windows: while a TV is showing it
+            log.error("background not deleted", extra={"background": background_id,
+                                                       "error": str(exc)})
+            raise ServiceError("The file is in use. Choose another background in the player "
+                               "first.", 409) from exc
+        if self.settings["background"] == background_id:
+            self.settings.update({"background": "original"})
+        self.db.forget_background(background_id)
+        self.db.delete_background(background_id)
+
+    def levels(self, song_id: str) -> Path:
+        """The file with how loud the song is at every moment (visuals.py), made when it is
+        first needed."""
+        self._song(song_id)
+        d = self.song_dir(song_id)
+        stems, out = [d / "instrumental.mp3", d / "vocals.mp3"], d / "levels.bin"
+        if not all(p.exists() for p in stems):
+            raise ServiceError("This song is not ready yet; process it first", 409)
+        with self._measuring:
+            if out.exists() and out.stat().st_mtime >= max(p.stat().st_mtime for p in stems):
+                with out.open("rb") as fh:
+                    if fh.read(len(visuals.MAGIC)) == visuals.MAGIC:  # of this version
+                        return out
+            try:
+                part = out.with_suffix(".part")
+                part.write_bytes(visuals.measure(*stems))
+                part.replace(out)
+            except (MediaError, OSError) as exc:
+                log.error("could not measure the song's sound",
+                          extra={"song_id": song_id, "error": str(exc)})
+                raise ServiceError("The song's sound could not be read", 502) from exc
+        return out
 
     # lyrics --------------------------------------------------------------------------
     def save_lyrics(self, song_id: str, payload: dict[str, Any], source: str,
@@ -366,10 +518,13 @@ class Service:
             raise ServiceError("The lyrics are still being timed. Try again in a minute.", 409)
         if self.exporter is None:
             raise ServiceError("Making videos is not running", 503)
-        same = (round(singer, 3), offset_ms, song["lyrics"]["version"])
+        back = song["background_now"]
+        same = (round(singer, 3), offset_ms, song["lyrics"]["version"], back["id"],
+                back["brightness"])
         for e in self.db.exports(song_id):  # pressed twice
             if e["status"] in ("queued", "running") and \
-                    (e["singer"], e["offset_ms"], e["lyrics_version"]) == same:
+                    (e["singer"], e["offset_ms"], e["lyrics_version"], e["background"],
+                     e["brightness"]) == same:
                 return self._export(e)
         export_id = uuid.uuid4().hex[:10]
         self.db.add_export(export_id, song_id, *same)
@@ -380,8 +535,10 @@ class Service:
         if row is None:
             raise ServiceError("This video is not in the list any more", 404)
         path = Path(row["path"]) if row["path"] else None
+        names = BACKGROUNDS | {b["id"]: b["name"] for b in self.db.backgrounds()}
         return row | {"file": path.name if path else None, "missing": bool(path) and
-                      not path.is_file()}
+                      not path.is_file(), "background_label":
+                      names.get(row["background"] or "original", "deleted background")}
 
     def list_exports(self, song_id: str) -> dict[str, Any]:
         self._song(song_id)
@@ -416,13 +573,22 @@ class Service:
         song, s = self._song(row["song_id"]), self.settings
         d = self.song_dir(song["id"])
         lyrics = self.db.lyrics(song["id"], row["lyrics_version"])
-        video = picture = None
-        if song["has_video"]:
+        back = row["background"] or "original"
+        video = picture = levels = None
+        if back in visuals.STYLES:
+            levels = self.levels(song["id"])
+        elif back not in BACKGROUNDS:
+            try:
+                file = self.background_file(back)
+            except ServiceError as exc:
+                raise export.ExportError(str(exc)) from exc
+            video, picture = (None, file) if file.suffix == ".jpg" else (file, None)
+        elif back == "original" and song["has_video"]:
             video = next((p for p in (Path(song["source_path"]), d / "video.mp4")
                           if p.is_file()), None)
             if video is None:
                 raise export.ExportError("The song's video file is missing on this computer.")
-        else:
+        elif back == "original":
             try:
                 picture = self.thumbnail(song["id"])
             except ServiceError as exc:
@@ -430,11 +596,15 @@ class Service:
                     raise export.ExportError(str(exc)) from exc
         job = export.Job(
             title=song["title"], artist=song["artist"] or "", duration=song["duration"],
-            video=video, picture=picture, instrumental=d / "instrumental.mp3",
-            vocals=d / "vocals.mp3", singer=row["singer"],
+            video=video, loop=back not in BACKGROUNDS, picture=picture,
+            blur=back == "original", style=back if levels else None, levels=levels,
+            instrumental=d / "instrumental.mp3", vocals=d / "vocals.mp3", singer=row["singer"],
             lyrics=Lyrics.from_dict(lyrics["data"]), offset=row["offset_ms"] / 1000)
         opts = export.Options(
-            height=2 * (s["export_height"] // 2), brightness=s["export_brightness"],
+            height=2 * (s["export_height"] // 2), brightness=s["background_brightness"]
+            if row["brightness"] is None else row["brightness"],
+            visual_width=2 * (s["visual_export_width"] // 2),
+            visual_strength=s["visual_strength"],
             crf=s["export_crf"], audio_kbps=s["export_audio_kbps"],
             still_fps=s["export_still_fps"], title_seconds=s["export_title_seconds"],
             screens=ScreenOptions(

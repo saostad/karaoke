@@ -162,11 +162,12 @@ def test_the_video_has_the_chosen_sound_and_words_that_fill_from_the_right(tmp_p
                     "color=c=white:s=160x120:r=25:d=2", "-pix_fmt", "yuv420p", str(clip)],
                    check=True)
     job = export.Job(
-        title="عنوان", artist="", duration=4.0, video=clip, picture=None,
+        title="عنوان", artist="", duration=4.0, video=clip, loop=False, picture=None, blur=False,
+        style=None, levels=None,
         instrumental=tone(tmp_path / "i.mp3", 400), vocals=tone(tmp_path / "v.mp3", 1000),
         singer=0.25, lyrics=Lyrics([line("مممممممم", 1.0, 3.0)]), offset=0.0)
     opts = export.Options(height=360, brightness=0.2, crf=20, audio_kbps=128, still_fps=30,
-                          title_seconds=0.0, screens=LOOK)
+                          title_seconds=0.0, visual_width=320, visual_strength=1.0, screens=LOOK)
     out, steps, procs = tmp_path / "out.mp4", [], []
     export.make_video(job, opts, out, steps.append, procs.append)
     assert procs[0].returncode == 0 and steps == sorted(steps) and steps[-1] > 0.9
@@ -197,7 +198,7 @@ def test_a_song_without_a_video_gets_a_background(tmp_path, cover):
     if cover:
         picture = tmp_path / "cover.jpg"
         Image.new("RGB", (50, 80), (200, 40, 40)).save(picture)
-    export.background(picture, 320, 180, 0.5, tmp_path / "b.png")
+    export.background(picture, 320, 180, 0.5, tmp_path / "b.png", blur=True)
     with Image.open(tmp_path / "b.png") as im:
         got = np.asarray(im).astype(int)
     assert got.shape == (180, 320, 3)

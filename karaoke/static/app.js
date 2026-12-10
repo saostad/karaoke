@@ -1,4 +1,5 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
+import { Levels, Visual } from "./visuals.js";
 
 const $app = document.getElementById("app");
 let cleanup = null; // teardown for the current view
@@ -996,9 +997,9 @@ function headphonePanel(player, button, panel) {
 
 // "Save as video": an MP4 of the song with the lyrics in it, for playing without Karaoke. The
 // server makes it (karaoke/export.py), so this page can be left meanwhile.
-// `now` tells what the player is set to: { singer: 0..1, offset_ms }.
+// `now` tells what the player is set to: { singer: 0..1, offset_ms }; `background`: its name.
 function exportRow(e) {
-  const what = `Singer ${Math.round(e.singer * 100)}%${e.offset_ms ? ` · Sync ${e.offset_ms} ms` : ""}`;
+  const what = `Singer ${Math.round(e.singer * 100)}%${e.offset_ms ? ` · Sync ${e.offset_ms} ms` : ""}${e.background_label === "Original" ? "" : ` · ${esc(e.background_label)}`}`;
   const button = (label) => `<button data-del="${esc(e.id)}" ${label === "Delete" ? 'data-file="1"' : ""}>${label}</button>`;
   if (e.status === "done" && !e.missing) {
     return `<div class="ex-row"><span>${what} · ${fmtBytes(e.size)}</span><a class="btn primary" href="/api/exports/${esc(e.id)}/file" download>Download</a>${button("Delete")}</div>
@@ -1011,7 +1012,7 @@ function exportRow(e) {
     <div class="ai-bar"><i style="width:${pct}%"></i></div>`;
 }
 
-function exportPanel(id, button, panel, now) {
+function exportPanel(id, button, panel, now, background) {
   let closed = false, timer = null, list = [], folder = "", problem = "", busy = false, shown = "";
   const active = () => list.some((e) => e.status === "queued" || e.status === "running");
 
@@ -1040,7 +1041,7 @@ function exportPanel(id, button, panel, now) {
     if (panel.hidden) return;
     const { singer, offset_ms } = now();
     const html = `<h3>Save as video</h3>
-      <p class="muted small">Makes an MP4 with the lyrics in it that plays anywhere, without Karaoke. It sounds as it does now: <b>singer at ${Math.round(singer * 100)}%</b>${offset_ms ? `, <b>sync ${offset_ms} ms</b>` : ""}. To change that, move 🎤 Singer first.</p>
+      <p class="muted small">Makes an MP4 with the lyrics in it that plays anywhere, without Karaoke. It sounds and looks as it does now: <b>singer at ${Math.round(singer * 100)}%</b>${offset_ms ? `, <b>sync ${offset_ms} ms</b>` : ""}, background <b dir="auto">${esc(background())}</b>. To change that, use 🎤 Singer and Background first.</p>
       <button class="primary" data-make ${busy ? "disabled" : ""}>Make video</button>
       ${problem ? `<div class="notice err">${esc(problem)}</div>` : ""}
       ${list.map(exportRow).join("")}
@@ -1071,6 +1072,178 @@ function exportPanel(id, button, panel, now) {
   };
 }
 
+// ---------- behind the lyrics ----------
+// What is behind the lyrics in the player: the song's video or cover, an animation that moves
+// with the music (visuals.js), or a picture or looping video of the user's own.
+class Backdrop {
+  constructor(box, song, player, cfg) {
+    this.box = box; this.song = song; this.player = player; this.cfg = cfg;
+    this.now = null; this.drop();
+  }
+  drop() {  // what is shown now, and what is still loading for it
+    this.stop?.abort();
+    if (this.vid) { this.vid.pause(); this.vid.removeAttribute("src"); this.vid.load(); }
+    if (this.file?.ahead) URL.revokeObjectURL(this.file.src);
+    this.visual?.close();
+    this.vid = null;      // a video that is playing
+    this.sync = null;     // ... kept with the song, if it is the song's own
+    this.file = null;     // { src, ahead } of videoAhead
+    this.visual = null;
+    this.drawn = "";
+    this.box.innerHTML = "";
+  }
+  usesVideo(bg) { return bg.kind === "original" && this.song.has_video; }
+  // bg: background_now of the server. Returns when it can play; tell: see tally.
+  async show(bg, tell = () => {}) {
+    const same = this.now?.id === bg.id;
+    this.now = bg;
+    this.box.style.setProperty("--back", bg.brightness);
+    if (this.visual) { this.visual.brightness = bg.brightness; this.drawn = ""; }
+    if (same) return;
+    this.drop();
+    if (bg.notice) toast(bg.notice, "err");
+    const { signal } = this.stop = new AbortController();
+    const id = this.song.id;
+    const failed = (what) => { if (!signal.aborted) report(new Error("Choose another background."), what); };
+    if (this.usesVideo(bg)) {
+      this.box.innerHTML = `<video muted playsinline preload="auto" ${TV ? `poster="/media/${id}/thumb.jpg"` : ""}></video>`;
+      this.vid = this.box.firstChild; this.sync = new VideoSync(this.vid);
+      const file = await Promise.race([videoAhead(`/media/${id}/video`, this.cfg.video_ahead_mb * 1e6, tell, signal),
+        new Promise((done) => signal.addEventListener("abort", () => done(null)))]);
+      if (signal.aborted) { if (file?.ahead) URL.revokeObjectURL(file.src); return; }
+      this.file = file; this.vid.src = file.src;
+      if (this.player.playing) this.play();
+    } else if (bg.kind === "original") {
+      this.box.innerHTML = `<div class="back-art" ${TV ? `style="${artStyle(this.song)}"` : ""}>${artImg(this.song)}</div>`;
+    } else if (bg.kind === "picture") {
+      this.box.innerHTML = `<img src="${esc(bg.url)}" alt="">`;
+      this.box.firstChild.onerror = () => failed("The picture could not be shown");
+    } else if (bg.kind === "loop") {
+      this.box.innerHTML = `<video src="${esc(bg.url)}" muted loop playsinline preload="auto"></video>`;
+      this.vid = this.box.firstChild;
+      this.vid.onerror = () => failed("The video behind the lyrics could not be played");
+      if (this.player.playing) this.play();
+    } else if (bg.kind === "visual") {
+      this.box.innerHTML = "<canvas></canvas>";
+      try {
+        this.visual = new Visual(this.box.firstChild, bg.id, TV ? this.cfg.visual_tv_width : this.cfg.visual_width);
+      } catch (e) {
+        console.warn("[karaoke] no animation, plain background instead", { fallback: true, style: bg.id, why: e.message });
+        toast("This screen can't show the animation. The background stays plain.", "err");
+        this.box.innerHTML = "";
+        return;
+      }
+      this.visual.brightness = bg.brightness;
+      this.follow(this.visual, signal);  // not waited for: until then it stands still
+    }
+  }
+  async follow(visual, signal) {
+    try {
+      const resp = await fetch(`/media/${this.song.id}/levels`, { signal });
+      if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `status ${resp.status}`);
+      const levels = new Levels(await resp.arrayBuffer(), this.player.gainV.gain.value, this.cfg.visual_strength);
+      if (signal.aborted) return;
+      visual.levels = levels; this.drawn = "";
+    } catch (e) { if (!signal.aborted) report(e, "The animation can't move with the music"); }
+  }
+  play() {
+    if (!this.vid || (this.sync && !this.file)) return;  // still loading
+    this.sync?.moveTo(this.player.time);
+    this.vid.play().catch((e) => { if (e.name !== "AbortError") console.warn("[karaoke] video behind the lyrics not started", e); });
+  }
+  pause() { this.vid?.pause(); }
+  moveTo(t) { if (this.file) this.sync?.moveTo(t); }
+  setSinger(v) { if (this.visual?.levels) { this.visual.levels.singer = v; this.drawn = ""; } }
+  // How far the song can play without waiting for its video, in seconds.
+  loadedUntil() { return !this.sync || !this.file || this.file.ahead ? Infinity : bufferedUntil(this.vid); }
+  tick(t, now) {
+    if (this.player.playing && this.file) this.sync?.follow(t, now);
+    if (!this.visual) return;
+    const fps = TV ? this.cfg.visual_tv_fps : this.cfg.visual_fps;
+    const what = `${t.toFixed(3)} ${innerWidth}x${innerHeight}`;
+    // 3: the screen's own pictures don't come exactly on time.
+    if (what === this.drawn || (this.drawn && now - this.drawnAt < 1000 / fps - 3)) return;
+    this.drawn = what; this.drawnAt = now;
+    this.visual.draw(t);
+  }
+  close() { this.drop(); }
+}
+
+const backgroundNow = (list) => ({ ...list.choices.find((c) => c.id === list.now), brightness: list.brightness });
+
+// The choices for one song: in the player's panel, and on the phone's Remote page.
+// changed(list) is called with what the server answers to a change, and while the slider moves.
+function backgroundPicker(box, song, changed) {
+  let list = null, closed = false, busy = "", problem = "";
+  const picture = (c) => (c.id === "original" ? artImg(song) : c.thumb ? `<img src="${esc(c.thumb)}" alt="">` : "");
+  function show() {
+    if (closed) return;
+    if (!list) { box.innerHTML = problem ? `<div class="notice err">${esc(problem)}</div>` : `<p class="muted small">Loading…</p>`; return; }
+    const forAll = list.for_all === list.now && !list.own;
+    box.innerHTML = `<div class="bg-tiles">${list.choices.map((c) => `<div class="bg-tile">
+        <button class="bg-pick" data-id="${esc(c.id)}" aria-pressed="${c.id === list.now}" ${busy ? "disabled" : ""}>
+          <span class="bg-pic">${picture(c)}</span><span class="bg-name" dir="auto">${esc(c.label)}</span></button>
+        ${c.url ? `<button class="bg-del" data-del="${esc(c.id)}" title="Delete" aria-label="Delete ${esc(c.label)}" ${busy ? "disabled" : ""}>✕</button>` : ""}</div>`).join("")}
+        <div class="bg-tile"><label class="bg-pick bg-add"><span class="bg-pic">${icon("plus")}</span><span class="bg-name">Add your own</span>
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/*" hidden ${busy ? "disabled" : ""}></label></div></div>
+      ${busy ? `<p class="small">${esc(busy)}</p>` : ""}
+      <label class="bg-light">Brightness <input type="range" min="0" max="100" value="${Math.round(list.brightness * 100)}"></label>
+      ${forAll ? `<p class="muted small">Used for all songs. Choose another one to change it for this song.</p>`
+        : `<button data-all ${busy ? "disabled" : ""}>Use for all songs</button>`}`;
+  }
+  const put = async (json) => { list = await api(`/api/songs/${song.id}/background`, { method: "PUT", json }); changed(list); };
+  async function load() {
+    try { list = await api(`/api/backgrounds?song_id=${song.id}`); } catch (e) { problem = e.message; console.error("[karaoke] backgrounds", e); }
+    show();
+  }
+  box.onclick = async (ev) => {
+    const pick = ev.target.closest("[data-id]"), del = ev.target.closest("[data-del]"), all = ev.target.closest("[data-all]");
+    if (!pick && !del && !all) return;
+    if (del && !confirm("Delete this background? Songs that use it show the one for all songs.")) return;
+    try {
+      if (del) {
+        await api(`/api/backgrounds/${del.dataset.del}`, { method: "DELETE" });
+        list = await api(`/api/backgrounds?song_id=${song.id}`); changed(list);
+      } else await put(all ? { background: list.now, for_all: true } : { background: pick.dataset.id });
+    } catch (e) { report(e, del ? "Could not delete the background" : "Could not change the background"); }
+    show();
+  };
+  box.oninput = (ev) => { if (ev.target.type === "range") { list.brightness = ev.target.value / 100; changed(list); } };
+  box.onchange = async (ev) => {
+    const input = ev.target;
+    if (input.type === "range") {
+      try { await put({ brightness: input.value / 100 }); } catch (e) { report(e, "Could not change the brightness"); }
+      return;
+    }
+    const file = input.files[0];
+    if (!file) return;
+    busy = `Adding ${file.name}…`; show();
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const added = await api("/api/backgrounds", { method: "POST", body: form });
+      if (added.notice) toast(added.notice);
+      await put({ background: added.id });
+    } catch (e) { report(e, "Could not add the background"); }
+    busy = ""; show();
+  };
+  show(); load();
+  return { load, close: () => { closed = true; } };
+}
+
+function backgroundPanel(song, button, panel, changed) {
+  let picker = null;
+  button.onclick = () => {
+    panel.hidden = !panel.hidden;
+    if (panel.hidden) return;
+    if (picker) { picker.load(); return; }
+    panel.innerHTML = `<h3>Background</h3><div class="bg-picker"></div>`;
+    picker = backgroundPicker(panel.lastChild, song, changed);
+  };
+  return { isOpen: () => !panel.hidden, hide: () => { panel.hidden = true; }, close: () => picker?.close(),
+    refresh: () => { if (!panel.hidden) picker?.load(); } };
+}
+
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
@@ -1087,6 +1260,7 @@ const ICON = {
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
   headphones: "M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0 1 14 0v1h-4v8h4c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9z",
   save: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z",
+  background: "M4 4h7V2H4c-1.1 0-2 .9-2 2v7h2V4zm6 9l-4 5h12l-3-4-2.03 2.71L10 13zm7-4.5c0-.83-.67-1.5-1.5-1.5S14 7.67 14 8.5s.67 1.5 1.5 1.5S17 9.33 17 8.5zM20 2h-7v2h7v7h2V4c0-1.1-.9-2-2-2zm0 18h-7v2h7c1.1 0 2-.9 2-2v-7h-2v7zM4 13H2v7c0 1.1.9 2 2 2h7v-2H4v-7z",
   fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
   windowed: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
   video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
@@ -1457,8 +1631,7 @@ async function viewPlayer(id) {
   const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
 
   $app.innerHTML = TV ? `<div class="stage tvp" id="stage">
-    ${song.has_video ? `<video id="vid" poster="/media/${id}/thumb.jpg" muted playsinline preload="auto"></video>`
-      : `<div class="tvp-art" style="${artStyle(song)}">${artImg(song)}</div>`}
+    <div class="back" id="back"></div>
     <div class="tvp-scrim"></div>
     <div class="tvp-info">
       <div class="tvp-title" dir="auto">${esc(song.title)}</div>
@@ -1486,11 +1659,12 @@ async function viewPlayer(id) {
           <button class="tvb sm" data-tv="early" data-label="Lyrics earlier">${icon("minus")}</button>
           <b id="offVal"></b>
           <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
+        <button class="tvb" data-tv="back" id="backBtn">${icon("background")}</button>
       </div>
     </div>
     <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><b id="ready"></b><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
   </div>` : `<div class="stage" id="stage">
-    ${song.has_video ? `<video id="vid" muted playsinline preload="auto"></video>` : ""}
+    <div class="back" id="back"></div>
     <div class="stage-top">
       <a class="btn" href="#/">←</a>
       <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
@@ -1501,6 +1675,7 @@ async function viewPlayer(id) {
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
       <div class="hp-panel" id="exPanel" hidden></div>
+      <div class="hp-panel" id="bgPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
         <button class="play-btn" id="play" disabled>▶</button>
@@ -1511,6 +1686,7 @@ async function viewPlayer(id) {
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
+        <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video">${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
@@ -1519,14 +1695,14 @@ async function viewPlayer(id) {
 
   const $ = (sel) => document.getElementById(sel);
   const player = TV ? new TvStemPlayer() : new StemPlayer();
-  const vid = $("vid"), video = vid && new VideoSync(vid), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
+  const backdrop = new Backdrop($("back"), song, player, cfg), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
   let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null;
   player.setVocals(savedVocals);
 
   // UI updates shared by the computer and TV layouts
@@ -1540,6 +1716,7 @@ async function viewPlayer(id) {
     } else { playBtn.textContent = player.playing ? "❚❚" : "▶"; wake(); }
   }
   function showVocals() {
+    backdrop.setSinger(player.gainV.gain.value);
     if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
     else $("vocals").value = vocalsNow();
     saving?.show();
@@ -1547,11 +1724,21 @@ async function viewPlayer(id) {
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
   showVocals(); showOffset();
 
-  const leaving = new AbortController();
-  let videoFile = null;  // { src, ahead } of videoAhead
+  function showBackground(list) {  // of backgroundPicker
+    backdrop.show(backgroundNow(list)).catch((e) => report(e, "Could not change the background"));
+    if (TV) $("backBtn").dataset.label = `Background: ${backdrop.now.label}`;
+    saving?.show();
+  }
+  let backTimer = null;  // the TV's button was pressed and the choice isn't saved yet
+  async function followBackground() {  // it was changed on another screen
+    if (backTimer) return;
+    try {
+      showBackground(await api(`/api/backgrounds?song_id=${id}`));
+      backgrounds?.refresh();
+    } catch (e) { if (alive) report(e, "Could not change the background"); }
+  }
   cleanup = () => {
-    alive = false; leaving.abort();
-    if (videoFile?.ahead) { vid.removeAttribute("src"); vid.load(); URL.revokeObjectURL(videoFile.src); }
+    alive = false; backdrop.close(); backgrounds?.close();
     cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); player.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
@@ -1559,20 +1746,16 @@ async function viewPlayer(id) {
   };
 
   try {
-    const tell = tally(["instrumental", "vocals", ...(vid ? ["video"] : [])], (p) => {
+    const tell = tally(["instrumental", "vocals", ...(backdrop.usesVideo(song.background_now) ? ["video"] : [])], (p) => {
       if (!alive) return;
       $("loadText").textContent = p < 1 ? `Loading song… ${Math.round(p * 100)}%` : "Getting the music ready…";
       if (!TV) return;
       $("loading").classList.toggle("decoding", p === 1);
       $("loadFill").style.width = `${Math.round(p * 100)}%`;
     });
-    const file = vid && videoAhead(`/media/${id}/video`, cfg.video_ahead_mb * 1e6, tell, leaving.signal);
-    await player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell);
-    if (vid && alive) {
-      const got = await file;
-      if (!alive) { if (got.ahead) URL.revokeObjectURL(got.src); return; }
-      videoFile = got; vid.src = got.src;
-    }
+    const behind = backdrop.show(song.background_now, tell);
+    if (TV) $("backBtn").dataset.label = `Background: ${song.background_now.label}`;
+    await Promise.all([player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell), behind]);
   } catch (e) {
     if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
     else lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -1644,14 +1827,13 @@ async function viewPlayer(id) {
     const time = TV ? fmt(t) : `${fmt(t)} / ${fmt(player.duration)}`;
     if (time !== shownTime) { shownTime = time; clock.textContent = time; }
     // The light part of the bar: what is loaded. The sound always is, before the song starts.
-    const until = !vid || videoFile.ahead ? Infinity : bufferedUntil(vid);
-    const ready = Math.min(1, until / player.duration).toFixed(2);
+    const ready = Math.min(1, backdrop.loadedUntil() / player.duration).toFixed(2);
     if (ready !== shownReady) {
       shownReady = ready;
       if (TV) $("ready").style.transform = `scaleX(${ready})`;
       else seekEl.style.setProperty("--ready", `${ready * 100}%`);
     }
-    if (player.playing) video?.follow(t, performance.now());
+    backdrop.tick(t, performance.now());
     raf = requestAnimationFrame(tick);
   }
   raf = requestAnimationFrame(tick);
@@ -1662,14 +1844,14 @@ async function viewPlayer(id) {
       if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
     }, 700);
     try {
-      if (player.playing) { player.pause(); vid?.pause(); }
-      else { await player.play(); if (vid && player.playing) { video.moveTo(player.time); vid.play().catch(() => {}); } }
+      if (player.playing) { player.pause(); backdrop.pause(); }
+      else { await player.play(); if (player.playing) backdrop.play(); }
       showPlaying();
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
   player.onended = () => {
-    showPlaying(); vid?.pause();
+    showPlaying(); backdrop.pause();
     // Back to the songs, unless someone is using a panel or moving the slider here.
     if (cfg.songs_after_end && !panels().length && (TV || document.activeElement !== seekEl)) {
       songEnded = true; location.hash = "#/";
@@ -1678,8 +1860,8 @@ async function viewPlayer(id) {
     sendState(true);
     if (TV) showBar("[data-tv=restart]");
   };
-  player.onerror = (e) => { showPlaying(); vid?.pause(); report(e, "Playback failed"); };
-  function seekTo(t) { player.seek(t); video?.moveTo(player.time); sendState(true); }
+  player.onerror = (e) => { showPlaying(); backdrop.pause(); report(e, "Playback failed"); };
+  function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
   function setVocals(v) {
     player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));
@@ -1711,7 +1893,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls");
-  const panels = () => [headphones, saving].filter((p) => p?.isOpen());
+  const panels = () => [headphones, saving, backgrounds].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -1745,7 +1927,22 @@ async function viewPlayer(id) {
     vup: () => setVocals(Math.min(100, vocalsNow() + 10) / 100),
     early: () => nudgeOffset(-100),
     late: () => nudgeOffset(100),
+    back: nextBackground,
   };
+  async function nextBackground() {
+    try {
+      const list = await api(`/api/backgrounds?song_id=${id}`);
+      const at = list.choices.findIndex((c) => c.id === backdrop.now.id);
+      list.now = list.choices[(at + 1) % list.choices.length].id;
+      showBackground(list);
+      clearTimeout(backTimer);
+      backTimer = setTimeout(() => {
+        backTimer = null;
+        api(`/api/songs/${id}/background`, { method: "PUT", json: { background: list.now } })
+          .catch((e) => report(e, "Could not save the background"));
+      }, 600);
+    } catch (e) { report(e, "Could not change the background"); }
+  }
   if (TV) {
     bar.onclick = async (e) => {
       const b = e.target.closest("[data-tv]");
@@ -1764,9 +1961,10 @@ async function viewPlayer(id) {
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
-    saving = exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }));
-    $("hp").addEventListener("click", () => saving.hide());  // one panel at a time
-    $("ex").addEventListener("click", () => headphones.hide());
+    saving = exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
+    backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
+    const open = { hp: headphones, ex: saving, bg: backgrounds };
+    for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
@@ -1846,6 +2044,7 @@ async function viewPlayer(id) {
     else if (m.action === "restart") seekTo(0);
     else if (m.action === "vocals") setVocals(m.value);
     else if (m.action === "offset") nudgeOffset(m.by);
+    else if (m.action === "background") followBackground();
     else if (m.action === "play_song" && m.id !== id) playSong(m.id);
     else if (m.action === "play_song" && !player.playing) toggle();
   };
@@ -1945,7 +2144,7 @@ async function viewEditor(id) {
 
 // ---------- settings ----------
 async function viewSettings() {
-  const { values, schema, warnings } = await getSettings(true);
+  const [{ values, schema, warnings }, backs] = await Promise.all([getSettings(true), api("/api/backgrounds")]);
   const groups = [...new Set(schema.map((f) => f.group))];
   const input = (f) => {
     const v = values[f.key];
@@ -1955,6 +2154,7 @@ async function viewSettings() {
       const on = v.split(", ");
       return `<div class="choices" id="f_${f.key}" role="group" aria-label="${esc(f.label)}">${f.choices.map((c) => `<label><input type="checkbox" value="${esc(c)}" ${on.includes(c) ? "checked" : ""}> ${esc(c)}</label>`).join("")}</div>`;
     }
+    if (f.kind === "background") return `<select id="f_${f.key}">${backs.choices.map((c) => `<option value="${esc(c.id)}" ${c.id === v ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`;
     if (f.kind === "text") return `<textarea id="f_${f.key}" rows="2" dir="auto">${esc(v)}</textarea>`;
     const num = f.kind === "int" || f.kind === "float";
     return `<input id="f_${f.key}" ${num ? `type="number" step="${f.kind === "int" ? 1 : "any"}"` : 'type="text" dir="auto"'}
@@ -2015,6 +2215,7 @@ async function viewRemote() {
       <button data-a="restart">⏮ Start</button><button data-a="early">Lyrics −</button><button data-a="late">Lyrics +</button>
     </div>
     <label class="ctl-group">🎤 Singer voice <input type="range" id="rv" min="0" max="100" value="15" style="flex:1"></label>
+    <div id="rback" hidden><h2>Background</h2><div class="card bg-picker"></div></div>
     <h2>Play on big screen</h2><div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
     if (!r.delivered) toast("No screen is listening. Open Karaoke on the computer or the TV first.", "err");
@@ -2030,17 +2231,24 @@ async function viewRemote() {
   document.getElementById("rsongs").onclick = (e) => {
     const b = e.target.closest("button[data-id]"); if (b) send({ action: "play_song", id: b.dataset.id });
   };
-  const now = document.getElementById("now");
+  const now = document.getElementById("now"), rback = document.getElementById("rback");
+  let picker = null, picked = null;  // for the song on the big screen
+  const showPicker = (id) => {
+    if (id === picked) return;
+    picked = id; picker?.close(); rback.hidden = !id;
+    picker = id ? backgroundPicker(rback.lastChild, songs.find((s) => s.id === id) || { id, title: "" }, () => {}) : null;
+  };
   const show = (st) => {
+    showPicker(st?.song_id || null);
     now.innerHTML = st && st.song_id ? `<div dir="auto"><strong>${esc(st.title)}</strong></div>
       <div class="muted small">${st.playing ? "Playing" : "Paused"} · ${fmt(st.t)} / ${fmt(st.duration)} · sync ${st.offset_ms} ms</div>`
       : `<span class="muted">Nothing playing on the big screen.</span>`;
   };
   show(await api("/api/remote/state").catch(() => null));
   const es = new EventSource("/api/remote/events");
-  es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "state") show(m); };
+  es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "state") show(m); else if (m.action === "background") picker?.load(); };
   es.onerror = () => console.warn("[karaoke] remote event stream reconnecting");
-  cleanup = () => es.close();
+  cleanup = () => { es.close(); picker?.close(); };
 }
 
 route();

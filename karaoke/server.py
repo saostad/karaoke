@@ -166,7 +166,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     @app.put("/api/settings")
     async def put_settings(req: Request):
-        return {"values": svc.settings.update(await body(req))}
+        values = svc.settings.update(await body(req))
+        remote.publish({"action": "background"})  # it may have changed
+        return {"values": values}
 
     # songs ---------------------------------------------------------------------------
     @app.get("/api/songs")
@@ -340,6 +342,39 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         svc.delete_export(export_id)
         return {"deleted": export_id}
 
+    # behind the lyrics ---------------------------------------------------------------
+    @app.get("/api/backgrounds")
+    def list_backgrounds(song_id: str | None = None):
+        return svc.backgrounds(song_id)
+
+    @app.post("/api/backgrounds")
+    def add_background(file: Annotated[UploadFile, File()]):
+        """Add a picture or video (form field: file). Returns it, with a notice if it was cut."""
+        return svc.add_background(file.filename or "background", file.file)
+
+    @app.delete("/api/backgrounds/{background_id}")
+    async def delete_background(background_id: str):
+        await run_in_threadpool(svc.delete_background, background_id)
+        remote.publish({"action": "background"})
+        return {"deleted": background_id}
+
+    @app.put("/api/songs/{song_id}/background")
+    async def put_background(song_id: str, req: Request):
+        """Body: {background?: id from /api/backgrounds, for_all?, brightness?: 0..1}. A player
+        that is open shows it at once."""
+        data = await body(req)
+        out = await run_in_threadpool(svc.set_background, song_id, data.get("background"),
+                                      data.get("for_all"), data.get("brightness"))
+        remote.publish({"action": "background"})
+        return out
+
+    @app.get("/backgrounds/{background_id}/{name}")
+    def background_file(background_id: str, name: str):
+        if name not in ("file", "thumb.jpg"):
+            raise ServiceError("Unknown file", 404)
+        return FileResponse(svc.background_file(background_id, thumb=name == "thumb.jpg"),
+                            headers={"Cache-Control": "max-age=604800"})  # it never changes
+
     @app.get("/api/agent/playbook")
     def playbook():
         """Instructions for external agents; the transcription prompt comes from Settings."""
@@ -354,6 +389,10 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                       "(best when the 'correct' step found no lyrics online)",
                       "PUT /api/songs/{id}/lyrics with source='agent', model, "
                       "expected_version, and text or timed lines",
+                      "GET /api/backgrounds for what can be behind the lyrics, "
+                      "PUT /api/songs/{id}/background {background, for_all?, brightness?} to "
+                      "choose it, POST /api/backgrounds (form field: file) to add a picture or "
+                      "video",
                       "POST /api/songs/{id}/exports {singer: 0..1} to make an MP4 with the "
                       "lyrics in it; GET the same address for its progress, then "
                       "GET /api/exports/{export_id}/file"],
@@ -376,6 +415,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             path = Path(song["source_path"])
         elif name == "video":
             path = svc.video_path(song)
+        elif name == "levels":
+            return FileResponse(svc.levels(song_id), headers={"Cache-Control": "no-cache"})
         elif name in ("vocals.mp3", "instrumental.mp3"):
             path = svc.song_dir(song_id) / name
         else:

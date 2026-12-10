@@ -17,13 +17,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import media, screens
+from . import media, screens, visuals
 from .lyrics import Lyrics
 
 log = logging.getLogger(__name__)
 
 FONTS = Path(__file__).parent / "fonts"
-BACKGROUND = (15, 11, 26)  # style.css --bg
+BACKGROUND = visuals.BACKGROUND
 GLOW = (59, 29, 110)  # ... and the light at the bottom of the player (.stage)
 
 
@@ -38,8 +38,14 @@ class Job:
     title: str
     artist: str
     duration: float
-    video: Path | None  # the song's video; None: only a picture or a plain background
+    # What is behind the lyrics: a video, a picture, an animation (style and levels, see
+    # visuals.py), or none of them: a plain background.
+    video: Path | None
+    loop: bool  # the video starts again until the song ends
     picture: Path | None
+    blur: bool  # the picture is the song's cover, too small to show as it is
+    style: str | None
+    levels: Path | None
     instrumental: Path
     vocals: Path
     singer: float  # 0..1, the player's Singer slider
@@ -55,6 +61,8 @@ class Options:
     audio_kbps: int
     still_fps: int  # for pictures, and videos too slow for smooth lyrics
     title_seconds: float
+    visual_width: int  # animations are drawn this wide, then enlarged
+    visual_strength: float
     screens: screens.ScreenOptions
 
 
@@ -71,8 +79,10 @@ def make_video(job: Job, opts: Options, out: Path, progress: Callable[[float], N
         for font in FONTS.glob("*.ttf"):
             (work / font.name).write_bytes(font.read_bytes())
         fps = opts.still_fps
+        draw = None  # the program that draws an animation
         if job.video:
-            source = ["-i", str(job.video.absolute())]
+            source = [*(["-stream_loop", "-1"] if job.loop else []), "-i",
+                      str(job.video.absolute())]
             own = media.frame_rate(job.video)
             if own and 20 <= own <= 60:
                 fps = own
@@ -81,14 +91,24 @@ def make_video(job: Job, opts: Options, out: Path, progress: Callable[[float], N
                        f"out_color_matrix=bt709,crop={width}:{opts.height},setsar=1,"
                        f"format=yuv420p,{_darken(opts.brightness)},"
                        "tpad=stop=-1:stop_mode=clone")  # a video shorter than its sound
+        elif job.style:
+            small = min(opts.visual_width, width), 2 * round(
+                min(opts.visual_width, width) * opts.height / width / 2)
+            draw = visuals.command(job.levels.absolute(), job.style, *small, fps, job.duration,
+                                   job.singer, opts.visual_strength, opts.brightness)
+            source = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size",
+                      f"{small[0]}x{small[1]}", "-framerate", f"{fps:g}", "-i", "pipe:0"]
+            picture = (f"[0:v]scale={width}:{opts.height}:flags=bicubic:out_range=tv:"
+                       "out_color_matrix=bt709,setsar=1,format=yuv420p")
         else:
-            background(job.picture, width, opts.height, opts.brightness, work / "back.png")
+            background(job.picture, width, opts.height, opts.brightness, work / "back.png",
+                       job.blur)
             source = ["-loop", "1", "-framerate", f"{fps:g}", "-i", "back.png"]
             picture = "[0:v]scale=out_range=tv:out_color_matrix=bt709,format=yuv420p"
         # File names are relative to the working folder: a Windows path would need escaping.
         graph = (f"{picture},ass=lyrics.ass:fontsdir=.[v];"
                  f"[2:a]volume={job.singer:.3f}[voice];[1:a][voice]amix=inputs=2:normalize=0[a]")
-        args = [ffmpeg, "-v", "error", "-nostdin", "-y", *source,
+        args = [ffmpeg, "-v", "error", *([] if draw else ["-nostdin"]), "-y", *source,
                 "-i", str(job.instrumental.absolute()), "-i", str(job.vocals.absolute()),
                 "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
                 "-t", f"{job.duration:.3f}",
@@ -99,17 +119,32 @@ def make_video(job: Job, opts: Options, out: Path, progress: Callable[[float], N
                 "-metadata", f"title={job.title}", "-metadata", f"artist={job.artist}",
                 "-movflags", "+faststart", "-progress", "pipe:1", "-nostats",
                 str(out.absolute())]
-        with (work / "errors.txt").open("w+b") as errors:
-            proc = subprocess.Popen(_gently(args), cwd=work, stdout=subprocess.PIPE,
-                                    stderr=errors, creationflags=_WINDOWS_FLAGS, **media.TEXT)
+        with (work / "errors.txt").open("w+b") as errors, \
+                (work / "drawing.txt").open("w+b") as drawing:
+            # Nobody has to stop the drawing: it ends when ffmpeg no longer reads.
+            drawer = subprocess.Popen(
+                _gently(draw), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=drawing,
+                env=visuals.environment(), creationflags=_WINDOWS_FLAGS) if draw else None
+            try:
+                proc = subprocess.Popen(_gently(args), cwd=work, stdout=subprocess.PIPE,
+                                        stdin=drawer.stdout if drawer else None, stderr=errors,
+                                        creationflags=_WINDOWS_FLAGS, **media.TEXT)
+            finally:
+                if drawer:
+                    drawer.stdout.close()  # ffmpeg has it
             started(proc)
             with proc:
                 for line in proc.stdout:
                     key, _, value = line.strip().partition("=")
                     if key == "out_time_us" and value.lstrip("-").isdigit():
                         progress(min(1.0, max(0.0, int(value) / 1e6 / job.duration)))
+            drawn = drawer.wait() if drawer else 0
             errors.seek(0)
+            drawing.seek(0)
             said = errors.read().decode("utf-8", "replace").strip()
+            if drawn and not proc.returncode:  # ffmpeg takes the end of the pictures as the end
+                raise media.MediaError("the animation was not drawn: "
+                                       + drawing.read().decode("utf-8", "replace")[-600:])
     if proc.returncode:
         raise media.MediaError(said[-600:] or f"ffmpeg exited with {proc.returncode}")
 
@@ -134,16 +169,17 @@ def _darken(brightness: float) -> str:
 
 
 def background(picture: Path | None, width: int, height: int, brightness: float,
-               out: Path) -> None:
-    """What is behind the lyrics of a song without a video: its cover, blurred, or the
-    player's dark background with a glow at the bottom."""
+               out: Path, blur: bool) -> None:
+    """What is behind the lyrics when nothing moves there: a picture, or the player's dark
+    background with a glow at the bottom."""
     from PIL import Image, ImageFilter, ImageOps
 
     plain = Image.new("RGB", (width, height), BACKGROUND)
     if picture:
         with Image.open(picture) as im:
             cover = ImageOps.fit(im.convert("RGB"), (width, height))
-        cover = cover.filter(ImageFilter.GaussianBlur(height / 28))
+        if blur:
+            cover = cover.filter(ImageFilter.GaussianBlur(height / 28))
         Image.blend(plain, cover, brightness).save(out)
         return
     glow = ImageOps.invert(Image.radial_gradient("L")).resize((width * 3 // 2, height * 6 // 5))

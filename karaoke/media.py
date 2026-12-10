@@ -230,21 +230,52 @@ def frame_rate(path: Path) -> float | None:
     return None
 
 
-def video_copy(src: Path, out: Path, max_height: int, crf: int) -> None:
+def length(path: Path) -> float | None:
+    """Seconds a file plays, None if ffmpeg doesn't say (pictures, also moving ones)."""
+    m = _DURATION.search(_inspect(path)[1])
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+
+
+def video_copy(src: Path, out: Path, max_height: int, crf: int,
+               seconds: float | None = None) -> None:
     """Write src's picture (no sound: the player has the stems) as a video that plays
-    everywhere. A key frame every 2 s at most, so that moving in the song is quick."""
+    everywhere. A key frame every 2 s at most, so that moving in the song is quick. seconds:
+    only the beginning."""
     tmp = out.with_name(f"{out.stem}.{os.getpid()}.part{out.suffix}")
     proc = subprocess.run(
         [ffmpeg_exe(), "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", "0:V:0", "-an",
          "-vf", f"scale=-2:'2*trunc(min({max_height},ih)/2)'", "-c:v", "libx264",
          "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p",
-         "-force_key_frames", "expr:gte(t,n_forced*2)", "-movflags", "+faststart", str(tmp)],
+         "-force_key_frames", "expr:gte(t,n_forced*2)", "-movflags", "+faststart",
+         *(["-t", f"{seconds:g}"] if seconds else []), str(tmp)],
         capture_output=True, **TEXT)
     if proc.returncode != 0 or not tmp.exists():
         tmp.unlink(missing_ok=True)
         raise MediaError(f"ffmpeg could not convert the video of {src.name}: "
                          f"{proc.stderr.strip()[-300:]}")
     tmp.replace(out)
+
+
+def still(src: Path, out: Path, max_height: int) -> bool:
+    """Write a picture as a JPEG for the background of a song. False if it moves (a GIF) or is
+    not a picture but a video: then video_copy can make a looping video of it."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(src) as im:
+            if getattr(im, "is_animated", False):
+                return False
+            im = ImageOps.exif_transpose(im)  # as the phone was held
+            im.thumbnail((max_height * 4, max_height))
+            flat = Image.new("RGB", im.size)  # black where it is transparent
+            rgba = im.convert("RGBA")
+            flat.paste(rgba, mask=rgba.getchannel("A"))
+            flat.save(out, "JPEG", quality=88)
+            return True
+    except UnidentifiedImageError:
+        return False
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise MediaError(f"unreadable picture {src.name}: {exc}") from exc
 
 
 def _black_bars(src: Path, at_seconds: float) -> str | None:

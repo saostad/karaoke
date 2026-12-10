@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS songs (
     offset_ms INTEGER NOT NULL DEFAULT 0,
     lyrics_version INTEGER NOT NULL DEFAULT 0,
     notices TEXT NOT NULL DEFAULT '[]',      -- JSON list of fallback/degraded-path notices
+    background TEXT,                         -- behind the lyrics; NULL: the one for all songs
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -70,9 +71,18 @@ CREATE TABLE IF NOT EXISTS exports (
     singer REAL NOT NULL,                    -- how loud the singer is, 0..1
     offset_ms INTEGER NOT NULL,
     lyrics_version INTEGER NOT NULL,
+    background TEXT,                         -- behind the lyrics; NULL (old rows): the original
+    brightness REAL,                         -- ... and its brightness, 0..1; NULL: the setting
     path TEXT,                               -- the video, when done
     size INTEGER,                            -- bytes
     error TEXT,
+    created_at REAL NOT NULL
+);
+-- The user's own pictures and looping videos to show behind the lyrics.
+CREATE TABLE IF NOT EXISTS backgrounds (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,                      -- picture (JPEG) | loop (silent MP4)
     created_at REAL NOT NULL
 );
 """
@@ -94,6 +104,11 @@ class DB:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(songs)")}
         if "source_url" not in cols:
             c.execute("ALTER TABLE songs ADD COLUMN source_url TEXT")
+        if "background" not in cols:
+            c.execute("ALTER TABLE songs ADD COLUMN background TEXT")
+        if "background" not in {r["name"] for r in c.execute("PRAGMA table_info(exports)")}:
+            c.execute("ALTER TABLE exports ADD COLUMN background TEXT")
+            c.execute("ALTER TABLE exports ADD COLUMN brightness REAL")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS songs_source_url ON songs(source_url)"
                   " WHERE source_url IS NOT NULL")
         # Songs from before the download step existed came from files.
@@ -257,10 +272,11 @@ class DB:
 
     # exports -------------------------------------------------------------------------
     def add_export(self, export_id: str, song_id: str, singer: float, offset_ms: int,
-                   lyrics_version: int) -> None:
+                   lyrics_version: int, background: str, brightness: float) -> None:
         self.write("INSERT INTO exports (id, song_id, singer, offset_ms, lyrics_version,"
-                   " created_at) VALUES (?,?,?,?,?,?)",
-                   (export_id, song_id, singer, offset_ms, lyrics_version, time.time()))
+                   " background, brightness, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                   (export_id, song_id, singer, offset_ms, lyrics_version, background,
+                    brightness, time.time()))
 
     def export(self, export_id: str) -> dict[str, Any] | None:
         row = self.conn().execute("SELECT * FROM exports WHERE id=?", (export_id,)).fetchone()
@@ -277,12 +293,34 @@ class DB:
                                   " ORDER BY created_at LIMIT 1").fetchone()
         return dict(row) if row else None
 
+    def waiting_for_background(self, background: str) -> bool:
+        """Whether a video that is still to be made needs it."""
+        return self.conn().execute("SELECT 1 FROM exports WHERE background=? AND status IN"
+                                   " ('queued', 'running')", (background,)).fetchone() is not None
+
     def update_export(self, export_id: str, **fields: Any) -> None:
         cols = ", ".join(f"{k}=?" for k in fields)
         self.write(f"UPDATE exports SET {cols} WHERE id=?", (*fields.values(), export_id))
 
     def delete_export(self, export_id: str) -> None:
         self.write("DELETE FROM exports WHERE id=?", (export_id,))
+
+    # backgrounds ---------------------------------------------------------------------
+    def add_background(self, background_id: str, name: str, kind: str) -> None:
+        self.write("INSERT INTO backgrounds (id, name, kind, created_at) VALUES (?,?,?,?)",
+                   (background_id, name, kind, time.time()))
+
+    def backgrounds(self) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.conn().execute("SELECT * FROM backgrounds"
+                                                     " ORDER BY created_at DESC")]
+
+    def delete_background(self, background_id: str) -> None:
+        self.write("DELETE FROM backgrounds WHERE id=?", (background_id,))
+
+    def forget_background(self, background: str | None = None) -> None:
+        """Songs that use it (or, without one, all songs) go back to the one for all songs."""
+        self.write("UPDATE songs SET background=NULL WHERE background IS NOT NULL AND"
+                   " (? IS NULL OR background=?)", (background, background))
 
 
 class VersionConflict(Exception):

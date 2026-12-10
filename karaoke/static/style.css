@@ -123,8 +123,13 @@ body.guest main { max-width: 560px; }
 /* ----- player stage ----- */
 .stage { position: fixed; inset: 0; display: flex; flex-direction: column; background:
   radial-gradient(1200px 600px at 50% 120%, #3b1d6e 0%, var(--bg) 60%); }
-.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-  opacity: .35; pointer-events: none; }
+/* Behind the lyrics (Backdrop in app.js). --back: how bright it is; a canvas does it itself. */
+.back { position: absolute; inset: 0; overflow: hidden; pointer-events: none; --back: .4; }
+.back > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: var(--back);
+  animation: back-in .5s; }
+.back > canvas { opacity: 1; }
+.back-art .art-img { filter: blur(2.4rem) saturate(1.2); transform: scale(1.15); }
+@keyframes back-in { from { opacity: 0; } }
 .stage > * { flex-shrink: 0; }  /* header and controls keep their size and place */
 .stage-top, .controls { transition: opacity .3s; }
 .stage { user-select: none; -webkit-user-select: none; }  /* double-click is full screen */
@@ -183,13 +188,28 @@ body.guest main { max-width: 560px; }
   background: var(--accent-strong); border: none; }
 .fs-btn { width: 44px; height: 44px; padding: 0; font-size: 28px; background: none; border: 0; }
 .fs-btn[hidden] { display: none; }
+@media (max-width: 480px) { .controls .row { column-gap: 8px; } .fs-btn { width: 38px; } }
 #hp.on, #ex.on { color: var(--ok); }
 #hp.bad { color: var(--warn); }
 .hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }
 .hp-panel[hidden] { display: none; }
-#exPanel { max-height: min(70vh, 520px); overflow-y: auto; }
+#exPanel, #bgPanel { max-height: min(70vh, 520px); overflow-y: auto; }
+.bg-picker { display: flex; flex-direction: column; gap: 12px; }
+.bg-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+.bg-tile { position: relative; min-width: 0; }
+.bg-tile .bg-pick { display: flex; flex-direction: column; gap: 4px; width: 100%; min-height: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+.bg-pic { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 8px;
+  font-size: 24px; color: var(--muted); background: radial-gradient(120% 90% at 50% 130%, #3b1d6e, var(--bg)); box-shadow: 0 0 0 1px var(--line); }
+.bg-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.bg-pick[aria-pressed=true] .bg-pic { box-shadow: 0 0 0 3px var(--accent); }
+.bg-pick:hover .bg-pic { filter: brightness(1.2); }
+.bg-name { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 12px; }
+.bg-del { position: absolute; top: 4px; right: 4px; width: 26px; height: 26px; min-height: 0; padding: 0; border: 0;
+  border-radius: 50%; font-size: 12px; color: #fff; background: rgb(0 0 0 / .65); }
+.bg-light { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 10px; font-size: 14px; }
+.bg-picker p { margin: 0; }
 .ex-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .ex-row span { flex: 1; min-width: 0; }
 .ex-file { margin-top: -6px; overflow-wrap: anywhere; }
@@ -254,7 +274,7 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 @keyframes tvspin { to { transform: rotate(360deg); } }
 
 /* generated cover art (songs without a picture); the real artwork <img> sits on top */
-.tvc-art, .tvl-backimg, .tvp-art, .tvp-loadart { position: relative; overflow: hidden;
+.tvc-art, .tvl-backimg, .tvp .back-art, .tvp-loadart { position: relative; overflow: hidden;
   background: radial-gradient(120% 90% at 80% 10%, hsl(var(--h2) 70% 45% / .9), transparent 60%),
               linear-gradient(135deg, hsl(var(--h1) 60% 32%), hsl(var(--h2) 65% 14%)); }
 .art-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -350,9 +370,6 @@ body.tv .tva-done:focus { background: var(--tv-text); color: var(--tv-bg); }
 
 /* ---- player ---- */
 .tvp { background: var(--tv-bg); }
-.tvp video { opacity: .5; }
-.tvp-art { position: absolute; inset: 0; opacity: .5; }
-.tvp-art .art-img { filter: blur(2.4rem) saturate(1.2); transform: scale(1.15); }
 .tvp-scrim { position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(180deg, rgb(7 6 12 / .75) 0%, transparent 26%, transparent 55%, rgb(7 6 12 / .92) 100%),
               radial-gradient(70% 60% at 50% 50%, rgb(7 6 12 / .35), transparent 70%); }

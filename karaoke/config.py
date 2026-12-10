@@ -23,6 +23,7 @@ class Field:
     label: str
     default: Any
     kind: str  # "str" | "int" | "float" | "bool" | "choice" | "choices" (several) | "text"
+    # | "background" (one of Service.backgrounds)
     help: str = ""
     choices: tuple[str, ...] = ()
     min: float | None = None
@@ -375,15 +376,43 @@ FIELDS: tuple[Field, ...] = (
     Field("countdown_seconds", "Count down from", 3, "int",
           "Number the countdown starts at, one number per second (3 = 3, 2, 1).",
           min=1, max=10, group="Display"),
+    # Background: what is behind the lyrics, in the player and in exported videos
+    Field("background", "Background for all songs", "original", "background",
+          "What is behind the lyrics. Choose it, also for one song only, and add your own "
+          "pictures and videos with the Background button in the player.", group="Background"),
+    Field("background_brightness", "Brightness", 0.4, "float",
+          "0.4 = 40%. Lower makes the lyrics easier to read.", min=0.0, max=1.0,
+          group="Background"),
+    Field("visual_strength", "How strongly animations move with the music", 1.0, "float",
+          "1 is normal; 0 only drifts.", min=0.0, max=1.5, group="Background"),
+    Field("visual_width", "Detail of animations (pixels wide)", 1600, "int",
+          "On computers and phones. Never more than the screen has.", min=160, max=3840,
+          group="Background"),
+    Field("visual_fps", "Pictures per second of animations", 60, "int",
+          "On computers and phones.", min=10, max=120, group="Background"),
+    Field("visual_tv_width", "Detail of animations on the TV (pixels wide)", 960, "int",
+          "TVs have slow graphics. Lower this if the lyrics stutter.", min=160, max=3840,
+          group="Background"),
+    Field("visual_tv_fps", "Pictures per second of animations on the TV", 30, "int", "",
+          min=10, max=60, group="Background"),
+    Field("visual_export_width", "Detail of animations in exported videos (pixels wide)", 960,
+          "int", "They are enlarged to the size of the video. More takes longer to make.",
+          min=160, max=3840, group="Background"),
+    Field("background_max_height", "Largest height of your own pictures and videos", 1080, "int",
+          "Larger ones are made smaller when you add them.", min=360, max=2160,
+          group="Background"),
+    Field("background_max_seconds", "Longest video of your own (seconds)", 60, "int",
+          "It repeats until the song ends. Of a longer one, the beginning is used.", min=1,
+          max=1200, group="Background"),
+    Field("background_crf", "Compression of your own videos", 23, "int",
+          "Lower looks better and makes larger files. 18 to 26 are sensible.", min=14, max=32,
+          group="Background"),
     # Video export
     Field("export_dir", "Folder for exported videos", str(Path.home() / "Karaoke" / "videos"),
           "str", "Videos made with Save as video in the player. They stay there when a song is "
           "deleted from Karaoke.", group="Video export"),
     Field("export_height", "Video height (pixels)", 1080, "int",
           "1080 = Full HD. 720 makes smaller files faster. Videos are 16:9.", min=360, max=2160,
-          group="Video export"),
-    Field("export_brightness", "Brightness of the picture behind the lyrics", 0.4, "float",
-          "0.4 = 40%. Lower makes the lyrics easier to read.", min=0.0, max=1.0,
           group="Video export"),
     Field("export_crf", "Compression", 21, "int",
           "Lower looks better and makes larger files. 18 to 24 are sensible.", min=14, max=32,
@@ -409,6 +438,7 @@ FIELDS: tuple[Field, ...] = (
 )
 
 FIELDS_BY_KEY = {f.key: f for f in FIELDS}
+RENAMED = {"export_brightness": "background_brightness"}  # in files of earlier versions
 
 
 class SettingsError(ValueError):
@@ -447,7 +477,7 @@ def _coerce(field: Field, value: Any) -> Any:
                     raise SettingsError(f"{field.label}: {unknown[0]!r} is not one of "
                                         f"{', '.join(field.choices)}")
                 return ", ".join(dict.fromkeys(names))
-            if field.kind == "str" and not out:
+            if field.kind in ("str", "background") and not out:
                 raise SettingsError(f"{field.label}: cannot be empty")
             return out
     except SettingsError:
@@ -482,6 +512,9 @@ class Settings:
                         extra={"fallback": True, "path": str(self.path), "error": str(exc)})
             self.load_warnings.append(msg)
             return
+        for old, new in RENAMED.items():
+            if old in raw:
+                raw.setdefault(new, raw.pop(old))
         for key, value in raw.items():
             field = FIELDS_BY_KEY.get(key)
             if field is None:
