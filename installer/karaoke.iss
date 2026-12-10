@@ -1,7 +1,7 @@
 ; Windows installer for Karaoke (Inno Setup 6). Built by CI for every release:
 ;   iscc /DAppVersion=0.1.42 /DBundleDir=stage /DOutputDir=dist installer\karaoke.iss
 ; BundleDir holds Karaoke.exe (installer\KaraokeLauncher.cs, compiled with csc.exe) and app\
-; (the app's code: pyproject.toml, uv.lock, README.md, karaoke\).
+; (the app's code: pyproject.toml, uv.lock, README.md, LICENSE, karaoke\).
 ;
 ; Installs per user (no admin rights) into %LOCALAPPDATA%\Programs\Karaoke with a Start menu
 ; shortcut. The installer is small: on first start Karaoke.exe downloads uv, Python and the

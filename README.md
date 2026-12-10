@@ -410,3 +410,21 @@ in `uploads/links/`, `models/`).
 yt-dlp has to keep up with YouTube changes. If links stop working, update it with
 `uv lock --upgrade-package yt-dlp && uv sync --extra ai` (the installed app and the AI components
 pick up the new lock file on their next start).
+
+## License
+
+Karaoke's own code is under the [MIT license](LICENSE): use, change and share it freely, and keep
+the copyright notice.
+
+What the app downloads to your computer is not part of it and has its own terms. Most of it is as
+free as MIT; these are not (checked 2026-12-09):
+
+| Component | License |
+| --- | --- |
+| ffmpeg (from `imageio-ffmpeg`), mutagen (used by yt-dlp) | GPL |
+| pystray, zeroconf, soxr | LGPL |
+| [diffq](https://github.com/facebookresearch/diffq) (installed with `audio-separator`) | CC BY-NC 4.0: **not for commercial use** |
+| [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian), the Persian speech model | CC BY 4.0: credit its authors |
+
+The voice-removal models have their own terms, too; check them before any commercial use. Songs and
+lyrics belong to their owners: the license covers none of them.

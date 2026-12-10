@@ -24,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LAUNCHERS = ROOT / "launchers"
-APP_FILES = ["pyproject.toml", "uv.lock", "README.md"]
+APP_FILES = ["pyproject.toml", "uv.lock", "README.md", "LICENSE"]
 BUNDLE_ID = "app.karaoke.desktop"  # karaoke/autostart.py uses it as the LaunchAgent label
 
 
