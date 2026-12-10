@@ -16,6 +16,15 @@ def frame_rms(audio: np.ndarray, sr: int) -> np.ndarray:
     return np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)).astype(np.float32)
 
 
+def loudness(audio: np.ndarray, sr: int) -> tuple[np.ndarray, float]:
+    """How loud the voice is every 10 ms (over the 50 ms around it), and those 10 ms in seconds."""
+    hop, half = sr // 100, sr // 40
+    total = np.concatenate([[0.0], np.cumsum(audio.astype(np.float64) ** 2)])
+    middle = np.arange(len(audio) // hop) * hop + hop // 2
+    low, high = np.maximum(middle - half, 0), np.minimum(middle + half, len(audio))
+    return np.sqrt((total[high] - total[low]) / (high - low)), hop / sr
+
+
 def vocal_regions(audio: np.ndarray, sr: int, threshold_ratio: float, min_gap_s: float,
                   min_region_s: float = 0.4) -> list[tuple[float, float]]:
     """Return (start, end) seconds of sung regions. Gaps shorter than min_gap_s are merged."""

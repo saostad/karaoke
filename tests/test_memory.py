@@ -114,3 +114,22 @@ def test_align_never_removes_lines_a_person_typed(service, tone_mp3, monkeypatch
     words = [w["text"] for ln in service.db.lyrics(song["id"])["data"]["lines"]
              for w in ln["words"]]
     assert words == ["اب", "تتت"]
+
+
+def test_aligned_words_last_as_long_as_the_voice(service, tone_mp3, monkeypatch):
+    import numpy as np
+
+    song, pipe, ctx = _align_pipeline(service, tone_mp3, monkeypatch, "human")
+    voice = np.concatenate([np.ones(16000), np.zeros(16000)]).astype(np.float32)
+    monkeypatch.setattr(pipe, "_vocals16k", lambda ctx: voice)
+    pipe._step_align(ctx)
+    first = service.db.lyrics(song["id"])["data"]["lines"][0]
+    assert abs(first["words"][-1]["end"] - 1.0) < 0.04  # the model hears it until 0.12 s
+
+
+def test_align_keeps_lines_that_a_model_for_songs_would_not_write_down(
+        service, tone_mp3, monkeypatch):
+    song, pipe, ctx = _align_pipeline(service, tone_mp3, monkeypatch, "whisper")
+    align.compute_emissions().transcribes = False
+    assert pipe._step_align(ctx)["dropped_unheard"] == []
+    assert len(service.db.lyrics(song["id"])["data"]["lines"]) == 2

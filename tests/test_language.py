@@ -190,7 +190,7 @@ def test_words_are_timed_by_the_model_for_their_letters(service, song, monkeypat
                                None)
         with pytest.raises(RuntimeError, match="far enough"):
             Pipeline(service)._step_align(ctx)
-    assert asked[0] in (language.BEST, language.SMALL)
+    assert asked[0] == language.TIMING
     assert asked[1] == service.settings["align_model"]
 
 

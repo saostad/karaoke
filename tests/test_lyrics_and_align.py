@@ -6,6 +6,7 @@ from karaoke.align import (
     Emissions,
     align,
     drop_unheard,
+    follow_voice,
     heard_ratio,
     viterbi,
     word_tokens,
@@ -120,6 +121,67 @@ def test_kept_line_does_not_overlap_previous_aligned_line():
     assert out.lines[1].start >= out.lines[0].end
 
 
+def test_words_are_not_looked_for_in_the_next_line():
+    vocab = {"<pad>": 0, "|": 1, "a": 2, "b": 3}
+    # "a b" at 1.0 s and again at 2.0 s, where its "b" is clearer
+    path = [0] * 50 + [2] * 10 + [0] * 5 + [3] * 10 + [0] * 25 + [2] * 10 + [0] * 5 + [3] * 10
+    em = Emissions(_emissions([*path, *[0] * 50], 4), 0.02, vocab, 0, 1, "test")
+    em.logprobs[65:75, 3] -= 1.0
+    rough = Lyrics([_line("a b", 1.0, 1.5), _line("a b", 2.0, 2.5)])
+    out, stats = align(em, rough, min_score=-5)
+    starts = [w.start for ln in out.lines for w in ln.words]
+    assert starts == pytest.approx([1.0, 1.3, 2.0, 2.3], abs=0.03)
+    assert stats.aligned_lines == 2
+
+
+def test_a_line_that_cannot_fit_leaves_the_others_alone():
+    vocab = {"<pad>": 0, "|": 1, "a": 2, "b": 3}
+    path = [0] * 50 + [2] * 10 + [0] * 60
+    em = Emissions(_emissions(path, 4), 0.02, vocab, 0, 1, "test")
+    rough = Lyrics([_line("a", 0.9, 1.3), _line("ab" * 300, 1.4, 2.0)])
+    out, stats = align(em, rough, min_score=-5)
+    assert out.lines[0].start == pytest.approx(1.0, abs=0.03)
+    assert stats.kept_lines == [1] and out.lines[1].start == 1.4
+
+
+def test_a_line_that_was_not_sung_ends_before_the_next_one():
+    vocab = {"<pad>": 0, "|": 1, "a": 2, "b": 3}
+    em = Emissions(_emissions([0] * 50 + [2] * 10 + [0] * 60, 4), 0.02, vocab, 0, 1, "test")
+    rough = Lyrics([_line("b", 0.2, 1.4), _line("a", 1.5, 1.9)])
+    out, stats = align(em, rough, min_score=-2)
+    assert stats.kept_lines == [0]
+    assert out.lines[1].start == pytest.approx(1.0, abs=0.03)
+    assert (out.lines[0].start, out.lines[0].end) == (0.2, out.lines[1].start)
+
+
+def _voice(sung: list[tuple[float, float]], seconds: float) -> np.ndarray:
+    t = np.arange(int(seconds * 16000)) / 16000
+    on = np.any([(a <= t) & (t < b) for a, b in sung], axis=0)
+    return (np.sin(2 * np.pi * 220 * t) * np.where(on, 0.5, 0.001)).astype(np.float32)
+
+
+def test_a_long_note_lasts_until_the_voice_stops():
+    # "go on" is held for 4 s (with a short dip), a breath, then "once more"
+    audio = _voice([(1.0, 3.0), (3.1, 5.4), (6.4, 9.0)], 12)
+    lines = [Line([Word("go", 1.0, 1.3), Word("on", 1.3, 1.5)]),
+             Line([Word("once", 6.6, 6.8), Word("more", 8.0, 8.2)])]
+    follow_voice(lines, audio, 0.2)
+    go, on, once, more = (w for ln in lines for w in ln.words)
+    assert go.start == pytest.approx(1.0, abs=0.04) and go.end == on.start == 1.3
+    assert on.end == pytest.approx(5.4, abs=0.04)
+    assert once.start == pytest.approx(6.4, abs=0.04)  # when the voice comes in
+    assert once.end == more.start == 8.0  # held until the next word
+    assert more.end == pytest.approx(9.0, abs=0.04)
+
+
+def test_the_voice_is_not_followed_when_that_is_off_or_there_is_none():
+    for audio, level in ((_voice([(0, 4)], 4), 0.0), (np.zeros(64000, np.float32), 0.2),
+                         (np.zeros(0, np.float32), 0.2)):
+        line = Line([Word("on", 1.0, 1.2)])
+        follow_voice([line], audio, level)
+        assert (line.start, line.end) == (1.0, 1.2)
+
+
 def test_resplit_breaks_at_longest_pause():
     t = [0, 0.5, 1.0, 1.5, 3.5, 4.0, 4.5]  # long pause before the 5th word
     words = [Word(str(i), s, s + 0.4) for i, s in enumerate(t)]
@@ -207,7 +269,7 @@ def test_scores_of_a_model_that_only_places_words_are_not_used():
     em = _pieces(path, _edges([0.4], [0.6], len(path) * 0.08))
     em.logprobs -= 40  # what Cohere's timing layer gives for words that are right
     out, stats = align(em, Lyrics([_line("wait", 0.0, 0.96)]), min_score=-4)
-    assert not em.transcribes and stats.kept_lines == [] and out.lines[0].start == 0.4
+    assert not em.scores_tell and stats.kept_lines == [] and out.lines[0].start == 0.4
 
 
 def test_bare_words_keep_the_apostrophes_that_belong_to_them():

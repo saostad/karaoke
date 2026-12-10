@@ -354,11 +354,11 @@ FIELDS: tuple[Field, ...] = (
           "Hugging Face wav2vec2 CTC model whose vocabulary covers Persian letters.",
           group="Alignment"),
     Field("align_model_en", "English word timing model", "auto", "choice",
-          "auto = the same as for the English transcription, so nothing more needs to be "
-          "downloaded. How far off the starts of words were on 20 English songs (the middle "
-          "value / the average), and how many were within 0.3 seconds, measured 2026-12-09: "
-          "CohereLabs/cohere-transcribe-2.0 0.04 / 0.09 s, 97%; its nano version the same; "
-          "mrfakename/w2v-bert-2.0-music-lyrics-ctc 0.06 / 0.10 s, 98%.",
+          "auto = mrfakename/w2v-bert-2.0-music-lyrics-ctc, which learned from songs (2.2 GB, "
+          "downloads once). Words that started within 0.3 seconds of where they are sung, and "
+          "more than a second off, on 20 English songs, measured 2026-12-10: that model 98.6% "
+          "and 0.4%; CohereLabs/cohere-transcribe-2.0 97.1% and 1.0%, and it can be two seconds "
+          "late after a long note.",
           choices=("auto", "CohereLabs/cohere-transcribe-2.0",
                    "CohereLabs/cohere-transcribe-2.0-nano",
                    "mrfakename/w2v-bert-2.0-music-lyrics-ctc"), group="Alignment"),
@@ -372,8 +372,15 @@ FIELDS: tuple[Field, ...] = (
           "its own, and a line sharing less than this fraction of its letters with what it "
           "heard is removed as made-up text (speech models sometimes invent news or credits "
           "text on instrumental parts). Real lyrics measured 0.31 or more on 9 test songs; "
-          "made-up text mostly 0–0.25. 0 turns the check off. Not used with Cohere's timing "
-          "model, which can't transcribe; its transcription model stays silent during music.",
+          "made-up text mostly 0–0.25. 0 turns the check off. Only used for Persian: the English "
+          "timing models can't transcribe, and Cohere's transcription model stays silent during "
+          "music.",
+          min=0.0, max=0.9, group="Alignment"),
+    Field("align_voice_level", "Words last while the voice is this loud", 0.2, "float",
+          "A word ends when the singer's voice gets quieter than this share of its loud parts, "
+          "so a long note is highlighted to its end and no countdown starts during it. It also "
+          "starts words after a pause when the voice comes in. Lower follows softer notes, but "
+          "echoes too. 0 = only use the times of the word timing model.",
           min=0.0, max=0.9, group="Alignment"),
     Field("align_chunk_seconds", "Alignment chunk length (s)", 30, "int",
           "Audio is fed to the alignment model in chunks of this length.", min=5, max=120,

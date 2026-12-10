@@ -60,6 +60,14 @@ def model(setting: str, device: str) -> str:
     return setting if setting != "auto" else SMALL if device == "cpu" else BEST
 
 
+TIMING = "mrfakename/w2v-bert-2.0-music-lyrics-ctc"  # learned from songs, so it knows long notes
+
+
+def timing_model(setting: str) -> str:
+    """The model that a word timing setting stands for."""
+    return TIMING if setting == "auto" else setting
+
+
 def of_text(text: str, likely: str | None = None) -> str | None:
     """The language whose letters a text is written with: `likely` if it can be that one, None
     if it can be several or none."""

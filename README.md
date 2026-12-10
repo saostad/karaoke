@@ -24,7 +24,7 @@ of this off.
 | 2. Split vocals | Separates the singer from the music | [mlx-audio-separator](https://github.com/ssmall256/mlx-audio-separator) 0.1.20 (BS-RoFormer on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
 | 3. Transcribe | Finds out the language, then writes down the lyrics from the sung parts of the singer-only track | Language: [openai/whisper-small](https://huggingface.co/openai/whisper-small). English: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), or its small version (nano) without a graphics card. Persian: [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
 | 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database; lyrics websites |
-| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | English: Cohere Transcribe 2, the same model. Persian: wav2vec2 CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
+| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | English: [w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc), which learned from songs. Persian: wav2vec2 CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
 ### Languages
 
@@ -48,19 +48,25 @@ split by the app. Wrong, missing and extra words, before they are checked with t
 | openai/whisper-large-v3-turbo | 23.0% | 13 s |
 | openai/whisper-large-v3 | 23.1% | |
 
-How far the start of each word is from where it is sung, with the right words
-([JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics), 5681 words):
+How close the times of the words are to where they are sung, with the right words in lines with
+rough times, as from subtitles ([JamendoLyrics](https://huggingface.co/datasets/jamendolyrics/jamendolyrics),
+5681 words, measured 2026-12-10):
 
-| Model | Middle value | Average | Within 0.3 s |
+| Model | Starts within 0.3 s | Starts over 1 s off | Ends within 0.3 s |
 | --- | --- | --- | --- |
-| **CohereLabs/cohere-transcribe-2.0** | **0.04 s** | **0.09 s** | 97% |
-| [mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc) | 0.06 s | 0.10 s | **98%** |
-| facebook/wav2vec2-large-960h-lv60-self (older search) | 0.07 s | 0.18 s | 90% |
-| jonatasgrosman/wav2vec2-large-xlsr-53-english (older search) | 0.06 s | 0.25 s | 85% |
+| **[mrfakename/w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc)** (MIT) | **98.6%** | **0.4%** | **93.9%** |
+| The same, without following the voice | 98.6% | 0.4% | 84.0% |
+| CohereLabs/cohere-transcribe-2.0 | 97.1% | 1.0% | 92.3% |
+| Cohere until version 0.1.30: every line by itself, without following the voice | 80.0% | 13.7% | 73.9% |
 
-Cohere's model does both jobs, so it is downloaded once. The last two were measured before the
-search for words was improved. Not tested: models too large for a home computer (ishiki-asr-1.0,
-Nemotron-3.5-Transcribe-30B) and Sylla-600M (GPL).
+- **Lines are timed together** when they are close. One by one, the words of a line were also looked
+  for in the next line, and often put there.
+- **Words follow the voice**: a word lasts until the singer's voice stops, so a long note isn't taken
+  for a break with a countdown in it.
+- The singing model takes 8 seconds per song (M1 Pro), or 34 without the GPU.
+
+Not tested: models too large for a home computer (ishiki-asr-1.0, Nemotron-3.5-Transcribe-30B) and
+Sylla-600M (GPL).
 
 ### Persian: transcription accuracy (measured 2026-12-08)
 
@@ -212,7 +218,7 @@ What downloads, and when (measured 2026-12-08 on an M1 Pro, empty caches):
 | --- | --- | --- |
 | First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none); a progress window (Windows) or notification (macOS, Linux) shows meanwhile | about 130 MB; the app opens about 15 s after the double-click |
 | First song | The AI components, built for this computer: Apple GPU (MLX) on a Mac with Apple Silicon, NVIDIA GPU (CUDA 13.2 PyTorch) on a Windows PC that has one with a current driver, otherwise CPU | 389 MB on a Mac (30 s); over 2 GB for the NVIDIA build. Progress shows on the Songs page and the TV |
-| First use of each model | The AI models (vocal separation, language, transcription, word timing) | about 5 GB for Persian songs and 5 GB more for English ones (1 GB without a graphics card) |
+| First use of each model | The AI models (vocal separation, language, transcription, word timing) | about 5 GB for Persian songs and 7 GB more for English ones (3 GB without a graphics card) |
 
 On a computer without a GPU, vocals are split with htdemucs (about 3 to 4 minutes for a
 5-minute song on a recent 8-thread CPU) instead of BS-RoFormer (about 9 minutes; still

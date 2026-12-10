@@ -663,7 +663,7 @@ class Pipeline:
             # By its letters: someone may have typed the lyrics because the language was wrong.
             lang = language.LANGUAGES[language.of_lyrics(lyrics, ctx["song"]["language"])]
             em = align_mod.compute_emissions(
-                self._vocals16k(ctx), language.model(s[lang.align_model], device), device,
+                self._vocals16k(ctx), language.timing_model(s[lang.align_model]), device,
                 s["align_chunk_seconds"])
             dropped: list = []
             heard_by_ai = current["source"] == "whisper" or (
@@ -708,6 +708,8 @@ class Pipeline:
                              f"use {rough} timing (aligner was not confident).")
         aligned = Lyrics(split_for_display(aligned.lines, s["max_words_per_line"],
                                            s["line_balance_weight"]))
+        # After the split, which goes by the pauses that the model hears between words.
+        align_mod.follow_voice(aligned.lines, self._vocals16k(ctx), s["align_voice_level"])
         version = self.db.save_lyrics(
             song_id, aligned.to_dict(), "aligner", em.model_id,
             f"aligned from v{current['version']} "
