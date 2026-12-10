@@ -977,6 +977,83 @@ function headphonePanel(player, button, panel) {
   };
 }
 
+// "Save as video": an MP4 of the song with the lyrics in it, for playing without Karaoke. The
+// server makes it (karaoke/export.py), so this page can be left meanwhile.
+// `now` tells what the player is set to: { singer: 0..1, offset_ms }.
+function exportRow(e) {
+  const what = `Singer ${Math.round(e.singer * 100)}%${e.offset_ms ? ` · Sync ${e.offset_ms} ms` : ""}`;
+  const button = (label) => `<button data-del="${esc(e.id)}" ${label === "Delete" ? 'data-file="1"' : ""}>${label}</button>`;
+  if (e.status === "done" && !e.missing) {
+    return `<div class="ex-row"><span>${what} · ${fmtBytes(e.size)}</span><a class="btn primary" href="/api/exports/${esc(e.id)}/file" download>Download</a>${button("Delete")}</div>
+      <div class="muted small ex-file" dir="auto">${esc(e.file)}</div>`;
+  }
+  if (e.status === "done") return `<div class="ex-row"><span>${what}: the file was moved or deleted</span>${button("Remove")}</div>`;
+  if (e.status === "error") return `<div class="notice err">${esc(e.error)}</div><div class="ex-row"><span>${what}</span>${button("Remove")}</div>`;
+  const pct = Math.round(e.progress * 100);
+  return `<div class="ex-row"><span>${what} · ${e.status === "queued" ? "waiting for another video" : `making the video… ${pct}%`}</span>${button("Cancel")}</div>
+    <div class="ai-bar"><i style="width:${pct}%"></i></div>`;
+}
+
+function exportPanel(id, button, panel, now) {
+  let closed = false, timer = null, list = [], folder = "", problem = "", busy = false, shown = "";
+  const active = () => list.some((e) => e.status === "queued" || e.status === "running");
+
+  async function refresh() {
+    clearTimeout(timer);
+    const before = new Map(list.map((e) => [e.id, e.status]));
+    try {
+      ({ exports: list, folder } = await api(`/api/songs/${id}/exports`));
+      problem = "";
+    } catch (e) {
+      if (!problem) console.error("[karaoke] video list", e);  // the panel shows it
+      problem = e.message;
+    }
+    if (closed) return;
+    for (const e of list) {
+      const was = before.get(e.id);
+      if (was !== "queued" && was !== "running") continue;
+      if (e.status === "done") toast(`The video is ready.${panel.hidden ? " Press Save as video to download it." : ""}`, "ok");
+      if (e.status === "error") toast(`The video was not made: ${e.error}`, "err");
+    }
+    show();
+    if (active() || !panel.hidden) timer = setTimeout(refresh, 1000);
+  }
+  function show() {
+    button.classList.toggle("on", active());
+    if (panel.hidden) return;
+    const { singer, offset_ms } = now();
+    const html = `<h3>Save as video</h3>
+      <p class="muted small">Makes an MP4 with the lyrics in it that plays anywhere, without Karaoke. It sounds as it does now: <b>singer at ${Math.round(singer * 100)}%</b>${offset_ms ? `, <b>sync ${offset_ms} ms</b>` : ""}. To change that, move 🎤 Singer first.</p>
+      <button class="primary" data-make ${busy ? "disabled" : ""}>Make video</button>
+      ${problem ? `<div class="notice err">${esc(problem)}</div>` : ""}
+      ${list.map(exportRow).join("")}
+      ${list.some((e) => e.status === "done" && !e.missing) ? `<p class="muted small">Also on the computer that runs Karaoke, in <span dir="ltr">${esc(folder)}</span></p>` : ""}`;
+    if (html !== shown) { shown = html; panel.innerHTML = html; }  // keep a button that is being pressed
+  }
+  panel.onclick = async (ev) => {
+    const del = ev.target.closest("[data-del]");
+    if (!del && !ev.target.closest("[data-make]")) return;
+    if (del?.dataset.file && !confirm("Delete this video? Copies you downloaded are kept.")) return;
+    busy = true; show();
+    try {
+      if (del) {
+        await api(`/api/exports/${del.dataset.del}`, { method: "DELETE" });
+        list = list.filter((e) => e.id !== del.dataset.del);
+      } else await api(`/api/songs/${id}/exports`, { json: now() });
+    } catch (e) { report(e, del ? "Could not remove the video" : "Could not make the video"); }
+    busy = false;
+    if (!closed) refresh();
+  };
+  button.onclick = () => { panel.hidden = !panel.hidden; shown = ""; show(); refresh(); };
+  refresh();  // one may be in the making
+  return {
+    isOpen: () => !panel.hidden,
+    hide: () => { panel.hidden = true; },
+    show,
+    close: () => { closed = true; clearTimeout(timer); },
+  };
+}
+
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
@@ -992,6 +1069,7 @@ const ICON = {
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
   warn: "M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z",
   headphones: "M12 3a9 9 0 0 0-9 9v7c0 1.1.9 2 2 2h4v-8H5v-1a7 7 0 0 1 14 0v1h-4v8h4c1.1 0 2-.9 2-2v-7a9 9 0 0 0-9-9z",
+  save: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z",
   fullscreen: "M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z",
   windowed: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
   video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
@@ -1349,6 +1427,7 @@ async function viewPlayer(id) {
     <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
+      <div class="hp-panel" id="exPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
         <button class="play-btn" id="play" disabled>▶</button>
@@ -1359,6 +1438,7 @@ async function viewPlayer(id) {
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
+        <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video">${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
     </div>
@@ -1373,7 +1453,7 @@ async function viewPlayer(id) {
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true, headphones = null;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null;
   player.setVocals(savedVocals);
 
   // UI updates shared by the computer and TV layouts
@@ -1389,8 +1469,9 @@ async function viewPlayer(id) {
   function showVocals() {
     if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
     else $("vocals").value = vocalsNow();
+    saving?.show();
   }
-  function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; }
+  function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
   showVocals(); showOffset();
 
   const leaving = new AbortController();
@@ -1398,7 +1479,7 @@ async function viewPlayer(id) {
   cleanup = () => {
     alive = false; leaving.abort();
     if (videoFile?.ahead) { vid.removeAttribute("src"); vid.load(); URL.revokeObjectURL(videoFile.src); }
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); player.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); player.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
     sendState(false, true);
@@ -1548,7 +1629,8 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls");
-  const barsInUse = () => headphones?.isOpen() || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
+  const panels = () => [headphones, saving].filter((p) => p?.isOpen());
+  const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
     stage.classList.remove("idle");
@@ -1600,6 +1682,9 @@ async function viewPlayer(id) {
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
+    saving = exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }));
+    $("hp").addEventListener("click", () => saving.hide());  // one panel at a time
+    $("ex").addEventListener("click", () => headphones.hide());
     $("fs").onclick = toggleFullScreen;
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
@@ -1615,7 +1700,7 @@ async function viewPlayer(id) {
     // Touch: a tap shows or hides the bars.
     stage.onclick = (e) => {
       if (onBars(e.target) || !e.target.isConnected) { wake(); return; }  // not connected: a redrawn panel
-      if (headphones.isOpen()) { headphones.hide(); return; }
+      if (panels().length) { panels().forEach((p) => p.hide()); return; }
       if (touch) {
         if (stage.classList.contains("idle")) wake(); else if (player.playing) stage.classList.add("idle");
         return;

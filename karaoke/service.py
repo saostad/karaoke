@@ -10,11 +10,12 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from . import download, media
+from . import download, export, media
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
 from .lyrics import Lyrics, from_lrc, from_plain_text
 from .media import MEDIA_EXTS, MediaError, probe
+from .screens import ScreenOptions
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ class Service:
         self.songs_dir.mkdir(exist_ok=True)
         self.uploads_dir.mkdir(exist_ok=True)
         self.pipeline = None  # set by attach_pipeline
+        self.exporter = None  # set by export.Exporter
         self.downloader = download  # swappable in tests (lookup/download)
 
     def attach_pipeline(self, pipeline) -> None:
@@ -343,12 +345,122 @@ class Service:
         self.db.update_song(song_id, offset_ms=offset_ms)
         return self._song(song_id)
 
+    # videos to play without Karaoke ----------------------------------------------------
+    def start_export(self, song_id: str, singer: Any, offset_ms: Any = None) -> dict[str, Any]:
+        """Make a video file of the song. singer: how loud the singer is, 0 to 1 (the player's
+        slider); offset_ms: the player's Sync (default: as saved for the song)."""
+        song = self.get_song(song_id)
+        try:
+            singer = float(singer)
+            offset_ms = int(song["offset_ms"] if offset_ms is None else offset_ms)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServiceError("singer must be a number from 0 to 1, and offset_ms a whole "
+                               "number") from exc
+        if not 0 <= singer <= 1:
+            raise ServiceError("singer must be between 0 and 1")
+        if not -10000 <= offset_ms <= 10000:
+            raise ServiceError("Offset must be between -10000 and 10000 ms")
+        if not all(song["stems"].values()) or not song["lyrics"]:
+            raise ServiceError("This song is not ready yet; process it first", 409)
+        if not Lyrics.from_dict(song["lyrics"]["data"]).timed:
+            raise ServiceError("The lyrics are still being timed. Try again in a minute.", 409)
+        if self.exporter is None:
+            raise ServiceError("Making videos is not running", 503)
+        same = (round(singer, 3), offset_ms, song["lyrics"]["version"])
+        for e in self.db.exports(song_id):  # pressed twice
+            if e["status"] in ("queued", "running") and \
+                    (e["singer"], e["offset_ms"], e["lyrics_version"]) == same:
+                return self._export(e)
+        export_id = uuid.uuid4().hex[:10]
+        self.db.add_export(export_id, song_id, *same)
+        self.exporter.wake()
+        return self._export(self.db.export(export_id))
+
+    def _export(self, row: dict[str, Any] | None) -> dict[str, Any]:
+        if row is None:
+            raise ServiceError("This video is not in the list any more", 404)
+        path = Path(row["path"]) if row["path"] else None
+        return row | {"file": path.name if path else None, "missing": bool(path) and
+                      not path.is_file()}
+
+    def list_exports(self, song_id: str) -> dict[str, Any]:
+        self._song(song_id)
+        return {"exports": [self._export(e) for e in self.db.exports(song_id)],
+                "folder": self.settings["export_dir"]}
+
+    def export_file(self, export_id: str) -> Path:
+        e = self._export(self.db.export(export_id))
+        if e["status"] != "done":
+            raise ServiceError("This video is not ready yet", 409)
+        if e["missing"]:
+            raise ServiceError("The video was moved or deleted. Make it again.", 404)
+        return Path(e["path"])
+
+    def delete_export(self, export_id: str) -> None:
+        """Cancel a video that is being made, or delete a finished one and its file."""
+        self._export(self.db.export(export_id))
+        if self.exporter is not None:
+            self.exporter.cancel(export_id)
+        path = self._export(self.db.export(export_id))["path"]  # finished just now?
+        if path:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError as exc:
+                log.error("video not deleted", extra={"export_id": export_id, "error": str(exc)})
+                raise ServiceError("The video could not be deleted. It may be open in another "
+                                   "program; close it and try again.", 409) from exc
+        self.db.delete_export(export_id)
+
+    def export_job(self, row: dict[str, Any]) -> tuple[export.Job, export.Options, Path]:
+        """What the exporter needs to make one video, and where it goes."""
+        song, s = self._song(row["song_id"]), self.settings
+        d = self.song_dir(song["id"])
+        lyrics = self.db.lyrics(song["id"], row["lyrics_version"])
+        video = picture = None
+        if song["has_video"]:
+            video = next((p for p in (Path(song["source_path"]), d / "video.mp4")
+                          if p.is_file()), None)
+            if video is None:
+                raise export.ExportError("The song's video file is missing on this computer.")
+        else:
+            try:
+                picture = self.thumbnail(song["id"])
+            except ServiceError as exc:
+                if exc.status != 404:  # 404: it has no cover
+                    raise export.ExportError(str(exc)) from exc
+        job = export.Job(
+            title=song["title"], artist=song["artist"] or "", duration=song["duration"],
+            video=video, picture=picture, instrumental=d / "instrumental.mp3",
+            vocals=d / "vocals.mp3", singer=row["singer"],
+            lyrics=Lyrics.from_dict(lyrics["data"]), offset=row["offset_ms"] / 1000)
+        opts = export.Options(
+            height=2 * (s["export_height"] // 2), brightness=s["export_brightness"],
+            crf=s["export_crf"], audio_kbps=s["export_audio_kbps"],
+            still_fps=s["export_still_fps"], title_seconds=s["export_title_seconds"],
+            screens=ScreenOptions(
+                lead_in=s["lead_in_seconds"], clear_gap=s["lyrics_clear_gap"],
+                clear_after=s["lyrics_clear_after"],
+                countdown=s["countdown_seconds"] if s["countdown_enabled"] else 0,
+                countdown_min_gap=s["countdown_min_gap"]))
+        folder = Path(s["export_dir"]).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        name = " - ".join(filter(None, (song["artist"], song["title"])))
+        name = re.sub(r"[\s_]+", " ", _safe_name(re.sub(r"[/\\]", " ", name))).strip()[:100].strip()
+        return job, opts, folder / f"{name} (karaoke, singer {row['singer'] * 100:.0f}%).mp4"
+
+    @staticmethod
+    def free_name(path: Path) -> Path:
+        return _unique(path)
+
     def delete_song(self, song_id: str) -> str | None:
         """Remove a song and the files the app made for it. Returns a warning for the user
         if some file could not be deleted (the song itself is gone), else None."""
         song = self._song(song_id)
         if song["status"] == "processing":
             raise ServiceError("Song is being processed; try again when it finishes", 409)
+        if any(e["status"] in ("queued", "running") for e in self.db.exports(song_id)):
+            raise ServiceError("A video of this song is being made. Wait until it is ready, or "
+                               "cancel it in the player.", 409)
         folder = self.song_dir(song_id)
         trash = folder.with_name(f".deleting-{song_id}")
         if folder.exists():

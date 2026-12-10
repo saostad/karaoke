@@ -274,6 +274,23 @@ press **Earlier**. It works in Chrome and Edge on the computer that runs Karaoke
 **Open Karaoke**). Chrome asks for the microphone, because it shows sound outputs only to pages
 that may use it; Karaoke doesn't listen.
 
+### Save a song as a video
+
+Set **🎤 Singer** and **Sync** the way you like them, press **⤓ Save as video** at the bottom right of
+the player, then **Make video**. You get an MP4 that plays on any computer, phone, TV or USB stick,
+without Karaoke: the song's picture, the music with the singer as loud as you chose, and the same
+lyrics, countdowns and breaks as in the player. Press **Download** to save it on the device you are
+using; it is also in the `Karaoke/videos` folder on the computer that runs Karaoke, and stays there
+if you delete the song.
+
+It takes about 10 seconds per minute of song (1080p, Apple M1 Pro) and 15–20 MB per minute. You can
+leave the page or sing another song meanwhile. Size, quality and the brightness of the picture are
+in Settings → Video export.
+
+How it works: `karaoke/screens.py` writes what the player would show at each moment as subtitles
+(tests compare it with the player's own code), and one ffmpeg run draws them into the picture and
+mixes the sound (`karaoke/export.py`).
+
 ## Using your Android phone
 
 Install `Karaoke-Android-<version>.apk` from the Releases page on the phone. It finds the server by
@@ -415,6 +432,9 @@ pick up the new lock file on their next start).
 
 Karaoke's own code is under the [MIT license](LICENSE): use, change and share it freely, and keep
 the copyright notice.
+
+The font in exported videos, [Vazirmatn](https://github.com/rastikerdar/vazirmatn) 33.003, comes with
+the app under the [SIL Open Font License](karaoke/fonts/OFL.txt).
 
 What the app downloads to your computer is not part of it and has its own terms. Most of it is as
 free as MIT; these are not (checked 2026-12-09):

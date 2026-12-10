@@ -25,7 +25,7 @@ button, .btn {
   align-items: center; justify-content: center; min-height: 40px;
 }
 button:hover, .btn:hover { border-color: var(--accent); }
-button.primary { background: var(--accent-strong); border-color: var(--accent-strong); }
+button.primary, a.btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); }
 button.danger { color: var(--err); }
 button:disabled { opacity: .5; cursor: default; }
 input, select, textarea {
@@ -180,12 +180,16 @@ body.guest main { max-width: 560px; }
   background: var(--accent-strong); border: none; }
 .fs-btn { width: 44px; height: 44px; padding: 0; font-size: 28px; background: none; border: 0; }
 .fs-btn[hidden] { display: none; }
-#hp.on { color: var(--ok); }
+#hp.on, #ex.on { color: var(--ok); }
 #hp.bad { color: var(--warn); }
 .hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }
 .hp-panel[hidden] { display: none; }
+#exPanel { max-height: min(70vh, 520px); overflow-y: auto; }
+.ex-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.ex-row span { flex: 1; min-width: 0; }
+.ex-file { margin-top: -6px; overflow-wrap: anywhere; }
 .hp-panel h3, .hp-panel p { margin: 0; }
 .hp-panel label, .hp-lead { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 10px; font-size: 14px; }
 .hp-panel select, .hp-panel input { min-width: 0; width: 100%; }

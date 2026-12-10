@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
+from .export import Exporter
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
@@ -105,6 +106,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     """announce_port: when set, advertise the server on the LAN for the TV app."""
     svc = service or Service(Settings())
     pipeline = Pipeline(svc)
+    exporter = Exporter(svc)
     remote = Remote()
     announcer = Announcer()
 
@@ -112,6 +114,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     async def lifespan(_app: FastAPI):
         if start_pipeline:
             pipeline.start()
+            exporter.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
                 await announcer.start(announce_port, lan_addresses())
@@ -120,6 +123,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         try:
             yield
         finally:
+            if start_pipeline:
+                await run_in_threadpool(exporter.stop)
             await announcer.stop()
 
     app = FastAPI(title="Karaoke", docs_url="/api/docs", lifespan=lifespan)
@@ -313,6 +318,28 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             out.append(f"[{int(t // 60):02d}:{t % 60:05.2f}]{ln.text}")
         return PlainTextResponse("\n".join(out) + "\n", media_type="text/plain; charset=utf-8")
 
+    # videos to play without Karaoke ---------------------------------------------------
+    @app.get("/api/songs/{song_id}/exports")
+    def list_exports(song_id: str):
+        return svc.list_exports(song_id)
+
+    @app.post("/api/songs/{song_id}/exports")
+    async def start_export(song_id: str, req: Request):
+        """Make an MP4 with the lyrics in it. Body: {singer: 0..1, offset_ms?}."""
+        data = await body(req)
+        return svc.start_export(song_id, data.get("singer"), data.get("offset_ms"))
+
+    @app.get("/api/exports/{export_id}/file")
+    def export_file(export_id: str):
+        path = svc.export_file(export_id)
+        return FileResponse(path, media_type="video/mp4", filename=path.name)
+
+    @app.delete("/api/exports/{export_id}")
+    def delete_export(export_id: str):
+        """Cancel a video being made, or delete a finished one."""
+        svc.delete_export(export_id)
+        return {"deleted": export_id}
+
     @app.get("/api/agent/playbook")
     def playbook():
         """Instructions for external agents; the transcription prompt comes from Settings."""
@@ -326,7 +353,10 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                       "source='agent' and model, to fix misheard words and keep the timing "
                       "(best when the 'correct' step found no lyrics online)",
                       "PUT /api/songs/{id}/lyrics with source='agent', model, "
-                      "expected_version, and text or timed lines"],
+                      "expected_version, and text or timed lines",
+                      "POST /api/songs/{id}/exports {singer: 0..1} to make an MP4 with the "
+                      "lyrics in it; GET the same address for its progress, then "
+                      "GET /api/exports/{export_id}/file"],
         }
 
     # media ---------------------------------------------------------------------------

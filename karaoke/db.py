@@ -61,6 +61,20 @@ CREATE TABLE IF NOT EXISTS reference_lyrics (
     created_at REAL NOT NULL,
     PRIMARY KEY (song_id, provider)
 );
+-- Videos made of a song to play without Karaoke (export.py), and those waiting to be made.
+CREATE TABLE IF NOT EXISTS exports (
+    id TEXT PRIMARY KEY,
+    song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | error
+    progress REAL NOT NULL DEFAULT 0,        -- 0..1
+    singer REAL NOT NULL,                    -- how loud the singer is, 0..1
+    offset_ms INTEGER NOT NULL,
+    lyrics_version INTEGER NOT NULL,
+    path TEXT,                               -- the video, when done
+    size INTEGER,                            -- bytes
+    error TEXT,
+    created_at REAL NOT NULL
+);
 """
 
 STEP_NAMES = ("download", "extract", "separate", "transcribe", "correct", "align")
@@ -239,6 +253,36 @@ class DB:
         marks = ",".join("?" * len(providers))
         self.write(f"DELETE FROM reference_lyrics WHERE song_id=? AND provider IN ({marks})",
                    (song_id, *providers))
+
+
+    # exports -------------------------------------------------------------------------
+    def add_export(self, export_id: str, song_id: str, singer: float, offset_ms: int,
+                   lyrics_version: int) -> None:
+        self.write("INSERT INTO exports (id, song_id, singer, offset_ms, lyrics_version,"
+                   " created_at) VALUES (?,?,?,?,?,?)",
+                   (export_id, song_id, singer, offset_ms, lyrics_version, time.time()))
+
+    def export(self, export_id: str) -> dict[str, Any] | None:
+        row = self.conn().execute("SELECT * FROM exports WHERE id=?", (export_id,)).fetchone()
+        return dict(row) if row else None
+
+    def exports(self, song_id: str) -> list[dict[str, Any]]:
+        rows = self.conn().execute("SELECT * FROM exports WHERE song_id=?"
+                                   " ORDER BY created_at DESC", (song_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def next_export(self) -> dict[str, Any] | None:
+        """The oldest one to make; one that a restart interrupted is still 'running'."""
+        row = self.conn().execute("SELECT * FROM exports WHERE status IN ('queued', 'running')"
+                                  " ORDER BY created_at LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def update_export(self, export_id: str, **fields: Any) -> None:
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.write(f"UPDATE exports SET {cols} WHERE id=?", (*fields.values(), export_id))
+
+    def delete_export(self, export_id: str) -> None:
+        self.write("DELETE FROM exports WHERE id=?", (export_id,))
 
 
 class VersionConflict(Exception):

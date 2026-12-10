@@ -368,6 +368,26 @@ FIELDS: tuple[Field, ...] = (
     Field("countdown_seconds", "Count down from", 3, "int",
           "Number the countdown starts at, one number per second (3 = 3, 2, 1).",
           min=1, max=10, group="Display"),
+    # Video export
+    Field("export_dir", "Folder for exported videos", str(Path.home() / "Karaoke" / "videos"),
+          "str", "Videos made with Save as video in the player. They stay there when a song is "
+          "deleted from Karaoke.", group="Video export"),
+    Field("export_height", "Video height (pixels)", 1080, "int",
+          "1080 = Full HD. 720 makes smaller files faster. Videos are 16:9.", min=360, max=2160,
+          group="Video export"),
+    Field("export_brightness", "Brightness of the picture behind the lyrics", 0.4, "float",
+          "0.4 = 40%. Lower makes the lyrics easier to read.", min=0.0, max=1.0,
+          group="Video export"),
+    Field("export_crf", "Compression", 21, "int",
+          "Lower looks better and makes larger files. 18 to 24 are sensible.", min=14, max=32,
+          group="Video export"),
+    Field("export_audio_kbps", "Sound quality (kbps)", 256, "int", "", min=96, max=320,
+          group="Video export"),
+    Field("export_title_seconds", "Show the song's name at the start for (s)", 7.0, "float",
+          "0 leaves it out.", min=0.0, max=60.0, group="Video export"),
+    Field("export_still_fps", "Pictures per second without a video", 30, "int",
+          "For songs without a video and for slide-show videos. Others keep their own.",
+          min=20, max=60, group="Video export"),
     # Desktop app (the Karaoke menu: menu bar on macOS, next to the clock on Windows)
     Field("open_browser", "Open Karaoke in the browser when it starts", True, "bool",
           "When you start Karaoke from its icon, the Start menu or the app menu, the Songs "

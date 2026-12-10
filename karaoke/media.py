@@ -65,6 +65,26 @@ def _bundled_ffmpeg() -> str:
     return str(dest)
 
 
+_subtitles: str | None = None
+
+
+def ffmpeg_with_subtitles() -> str:
+    """An ffmpeg that can draw subtitles into a video (libass): Homebrew's can't, the app's
+    own copy can."""
+    global _subtitles
+    if _subtitles is None:
+        for find in (ffmpeg_exe, _bundled_ffmpeg):
+            exe = find()
+            proc = subprocess.run([exe, "-hide_banner", "-filters"], capture_output=True, **TEXT)
+            if re.search(r"^ \S+ +ass ", proc.stdout, re.M):
+                _subtitles = exe
+                break
+        else:
+            raise MediaError("no ffmpeg with the ass filter")
+        log.info("using ffmpeg for subtitles", extra={"path": _subtitles})
+    return _subtitles
+
+
 def ffmpeg_dir() -> str:
     """Folder of the ffmpeg program, for yt-dlp's ffmpeg_location."""
     return str(Path(ffmpeg_exe()).parent)
@@ -198,6 +218,16 @@ def plays_everywhere(path: Path) -> bool:
             return bool(m) and m[1] == "h264" and m[2] in ("yuv420p", "yuvj420p") \
                 and path.suffix.lower() in (".mp4", ".m4v", ".mov")
     raise MediaError(f"No video in {path.name}")
+
+
+def frame_rate(path: Path) -> float | None:
+    """Pictures per second of a video, None if ffmpeg doesn't say."""
+    _, info, _ = _inspect(path)
+    for kind, rest in _STREAM.findall(info):
+        if kind == "Video" and "(attached pic)" not in rest:
+            m = re.search(r"([\d.]+) fps", rest)
+            return float(m[1]) if m else None
+    return None
 
 
 def video_copy(src: Path, out: Path, max_height: int, crf: int) -> None:
