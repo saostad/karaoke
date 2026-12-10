@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import ipaddress
 import json
@@ -77,6 +78,32 @@ def qr_svg(text: str) -> str:
     return buf.getvalue().decode()
 
 
+def pages_version(folder: Path = STATIC) -> str:
+    """Changes when any of the web pages' files does: a page that sees another one than it was
+    loaded with reloads itself (a TV app keeps its page open for days)."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(folder).as_posix().encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+class PagesHeader:
+    """Puts pages_version() on every answer. Plain ASGI: Starlette's BaseHTTPMiddleware would
+    hold up the remote control's event stream."""
+
+    def __init__(self, app: Any, version: str) -> None:
+        self.app, self.header = app, (b"x-karaoke-pages", version.encode())
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        async def with_header(message: Any) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [*message.get("headers", []), self.header]
+            await send(message)
+
+        await self.app(scope, receive, with_header if scope["type"] == "http" else send)
+
+
 class Pages(StaticFiles):
     """The web pages. Browsers ask every time whether a file changed (a tiny request, answered
     "not modified"), or they would go on showing the old pages after an update."""
@@ -135,6 +162,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     app = FastAPI(title="Karaoke", docs_url="/api/docs", lifespan=lifespan)
     app.state.service = svc
+
+    app.add_middleware(PagesHeader, version=pages_version())
 
     @app.exception_handler(ServiceError)
     async def _service_error(_req: Request, exc: ServiceError):

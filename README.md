@@ -296,6 +296,12 @@ If YouTube refuses a video (age-restricted, or "confirm you're not a bot"), pick
 in Settings → YouTube links → **Sign in with cookies from browser** so the download uses your
 YouTube login.
 
+### Updates
+
+After an update on the computer, the TV, the phones and other browsers load the new pages by
+themselves the next time they show the song list. They never do in the middle of a song or while
+you type.
+
 ### Singing
 
 Press **▶ Sing**. The **🎤 Singer** slider sets how much of the original voice you hear (0 = pure

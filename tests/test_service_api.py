@@ -409,3 +409,15 @@ def test_a_video_that_cannot_be_converted_is_only_a_warning(service, tmp_path, m
     after = service.db.song(song["id"])
     assert after["status"] == "ready" and "may stutter" in after["notices"][0]
     assert service.video_path(after).name == "new.webm"
+
+
+def test_every_answer_tells_which_pages_the_server_has(service, tmp_path):
+    from karaoke import server
+
+    client = TestClient(server.create_app(service, start_pipeline=False))
+    version = client.get("/api/songs").headers["x-karaoke-pages"]
+    assert version == client.get("/app.js").headers["x-karaoke-pages"] == server.pages_version()
+    (tmp_path / "app.js").write_text("old")
+    before = server.pages_version(tmp_path)
+    (tmp_path / "app.js").write_text("new")
+    assert server.pages_version(tmp_path) != before

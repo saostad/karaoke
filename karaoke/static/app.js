@@ -37,6 +37,7 @@ async function api(path, opts = {}) {
   } catch (e) {
     throw new Error("Cannot reach the karaoke server. Is it still running?");
   }
+  notePages(res.headers.get("X-Karaoke-Pages"));
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
@@ -46,6 +47,28 @@ async function api(path, opts = {}) {
   }
   return data;
 }
+
+// After an update, the pages reload themselves: the TV and phone apps keep a page open for days,
+// and coming back to the app shows that same page. Never during a song, while someone types, or
+// while the TV's search is open: then when the next page is opened.
+let pagesLoaded = null, pagesChanged = false;
+function notePages(version) {
+  if (!version) return;  // an older server
+  pagesLoaded ??= version;
+  pagesChanged ||= version !== pagesLoaded;
+  if (pagesChanged && !busyHere()) newPages();
+}
+function busyHere() {
+  const hash = location.hash || "#/";
+  const typing = [...document.querySelectorAll("input, textarea")].some((el) => el === document.activeElement || (el.type === "search" && el.value));
+  return !["#/", "#", "#/remote", "#/guest"].includes(hash) || typing || !!document.querySelector("#finder:not([hidden])");
+}
+function newPages() {
+  console.warn("[karaoke] the server has new pages; loading them");
+  sessionSet("updated", "1");
+  location.reload();
+}
+if (sessionGet("updated")) { sessionSet("updated", null); setTimeout(() => toast("Karaoke was updated", "ok"), 500); }
 
 function report(e, context) {
   // No error tracker in this local app: log with context and always show the user.
@@ -82,6 +105,7 @@ function lastFirst(songs, id) {
 }
 
 async function route() {
+  if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
   if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
   document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
