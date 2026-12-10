@@ -170,6 +170,7 @@ def test_robots_txt_is_followed():
 
 @pytest.mark.parametrize(("rules", "path", "allowed"), [
     ("User-agent: *\nAllow: /\nDisallow: /search", "/search?q=x", False),  # the longest decides
+    ("User-agent: *\nDisallow: /search\nAllow: /", "/search?q=x", False),
     ("User-agent: *\nDisallow: /api/*\nDisallow: /search?*", "/api/search?q=x", False),
     ("User-agent: *\nDisallow: /api$", "/api/x", True),
     ("User-agent: *\nDisallow: /*?s=", "/?s=x", False),
