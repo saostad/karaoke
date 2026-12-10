@@ -74,14 +74,22 @@ const routes = [
   [/^#\/guest$/, viewGuest],  // /add: the TV's "Add a new song" QR code
 ];
 
+let songEnded = false;  // the player closed because its song was over: the list starts on it
+// The song that was opened last comes first in the list, ready to be sung again.
+function lastFirst(songs, id) {
+  return [...songs.filter((s) => s.id === id), ...songs.filter((s) => s.id !== id)];
+}
+
 async function route() {
   if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
   document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
   document.querySelectorAll(".topbar nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === hash));
-  // Full screen is the player's; it stays on when a phone switches to another song.
-  if (document.fullscreenElement && !hash.startsWith("#/play/")) {
+  // Full screen is the player's; it stays on when a phone switches to another song, and when a
+  // song ended by itself: the next one is chosen from the list in between.
+  const between = songEnded && hash === "#/";
+  if (document.fullscreenElement && !hash.startsWith("#/play/") && !between) {
     document.exitFullscreen().catch((e) => report(e, "Could not leave full screen"));
   }
   window.karaokeBack = () => false;
@@ -134,11 +142,11 @@ const warnCount = (s) => `${s.notices.length} warning${s.notices.length === 1 ? 
 // Warnings (fallbacks, passages that could not be heard...) are behind the icon next to the
 // song's name, for whoever looks after the songs (computer, phone). Not on the player, where
 // nothing may cover the stage, and not on the TV, which is for people who just want to sing.
-function songRow(s, warningsOpen = false) {
+function songRow(s, warningsOpen = false, last = false) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
-  return `<div class="song" data-id="${s.id}">
+  return `<div class="song${last ? " last" : ""}" data-id="${s.id}">
     <div class="info">
       <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
         ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
@@ -221,7 +229,9 @@ async function viewLibrary() {
   const songsEl = document.getElementById("songs");
   const aiBox = document.getElementById("aiBox");
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); refresh(); });
-  let timer = null, alive = true;
+  let timer = null, alive = true, shown = null, ended = songEnded;
+  songEnded = false;
+  const last = sessionGet("lastSung");
   const warningsOpen = new Set();  // song ids; the list is redrawn every few seconds
 
   async function refresh() {
@@ -239,8 +249,15 @@ async function viewLibrary() {
           return;
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
-      songsEl.innerHTML = songs.length ? songs.map((s) => songRow(s, warningsOpen.has(s.id))).join("") :
+      const html = songs.length ? lastFirst(songs, last).map((s) => songRow(s, warningsOpen.has(s.id), s.id === last)).join("") :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
+      if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
+      if (ended) {  // a song just ended: Enter sings it again
+        ended = false;
+        const again = songsEl.querySelector(".song.last a.primary");
+        again?.focus({ preventScroll: true });
+        again?.closest(".song").scrollIntoView({ block: "nearest" });
+      }
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
       if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }  // the app looks for it
@@ -1148,8 +1165,8 @@ async function viewTvLibrary() {
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock");
   let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
-  let lastPlayed = null;
-  try { lastPlayed = sessionStorage.getItem("karaoke.tvLast"); } catch { /* per-viewer convenience only */ }
+  const last = sessionGet("lastSung");
+  songEnded = false;
   const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
 
   const adder = document.getElementById("adder");
@@ -1262,12 +1279,12 @@ async function viewTvLibrary() {
       return;
     }
     showNews();
-    const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
+    const ready = lastFirst(songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at), last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
-    const focusedId = document.activeElement?.dataset?.id || lastPlayed;
+    const focusedId = document.activeElement?.dataset?.id || last;
     rows.innerHTML = [
       `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}</h2><div class="tvl-track">${addCard}${ready.map(card).join("")}</div></section>`,
       busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-track">${busy.map(card).join("")}</div></section>` : "",
@@ -1300,7 +1317,6 @@ async function viewTvLibrary() {
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
     const song = byId(c.dataset.id);
     if (song?.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
-    try { sessionStorage.setItem("karaoke.tvLast", song.id); } catch { /* convenience only */ }
     location.hash = `#/play/${song.id}`;
   };
   const onKey = (e) => {
@@ -1435,6 +1451,7 @@ async function viewPlayer(id) {
   const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}`), getSettings()]);
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   const lines = song.lyrics.data.lines;
+  sessionSet("lastSung", id);
   let offsetMs = song.offset_ms;
   const savedVocals = Number(localStorageGet("vocals", "0.15"));
   const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
@@ -1651,7 +1668,16 @@ async function viewPlayer(id) {
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
-  player.onended = () => { showPlaying(); vid?.pause(); sendState(true); if (TV) showBar("[data-tv=restart]"); };
+  player.onended = () => {
+    showPlaying(); vid?.pause();
+    // Back to the songs, unless someone is using a panel or moving the slider here.
+    if (cfg.songs_after_end && !panels().length && (TV || document.activeElement !== seekEl)) {
+      songEnded = true; location.hash = "#/";
+      return;
+    }
+    sendState(true);
+    if (TV) showBar("[data-tv=restart]");
+  };
   player.onerror = (e) => { showPlaying(); vid?.pause(); report(e, "Playback failed"); };
   function seekTo(t) { player.seek(t); video?.moveTo(player.time); sendState(true); }
   function setVocals(v) {

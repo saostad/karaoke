@@ -157,3 +157,17 @@ def test_a_jump_in_the_song_only_fades_and_a_line_that_is_gone_stays_gone():
     assert out == {} and up["20"] == {"dy": 0, "scale": 1, "light": 0}
     gone = [("3", 100, 50, 0), *BEFORE[1:]]
     assert moves(gone, AFTER)[1] == {}
+
+
+def test_the_song_sung_last_is_first_in_the_list():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the page's JavaScript")
+    src = APP_JS.read_text(encoding="utf-8")
+    at = src.index("function lastFirst(")
+    code = src[at:src.index("\n}\n", at) + 3] + """
+const songs = ["a", "b", "c"].map((id) => ({ id }));
+const ids = (last) => lastFirst(songs, last).map((s) => s.id).join("");
+console.log(JSON.stringify([ids("c"), ids(null), ids("deleted"), songs.length]));"""
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == ["cab", "abc", "abc", 3]

@@ -355,6 +355,9 @@ FIELDS: tuple[Field, ...] = (
           "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
           "hide after this long while a song plays. Move the mouse or tap the screen to show "
           "them again. 0 keeps them on screen.", min=0.0, max=60.0, group="Display"),
+    Field("songs_after_end", "Go back to the songs when a song ends", True, "bool",
+          "The song that was just sung is the first one there, ready to be sung again. Off: the "
+          "player stays open at the start of the song.", group="Display"),
     Field("video_ahead_mb", "Load videos up to this size before the song starts (MB)", 300,
           "int", "Then the picture never waits for the network. Larger videos load while they "
           "play; the light part of the progress bar shows how much is ready. 0 = always while "

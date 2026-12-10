@@ -251,6 +251,10 @@ the button at the bottom right for full screen (Esc leaves it). Space plays/paus
 5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the
 screen (Settings → Display → Hide player controls).
 
+When a song ends, the song list comes back with that song first and selected: press Enter (OK on the
+TV) to sing it again, or choose another one or **Add a new song**. Full screen stays on. Settings →
+Display → Go back to the songs when a song ends.
+
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
 and only the next lines stay, dimmed (both times are in Settings → Display).
 
