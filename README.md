@@ -314,7 +314,9 @@ To list only the songs in one language or of one singer, choose them under the s
 (computer and phone), or press **Filter** next to **Search** on the TV: its songs are listed
 right under the choices, so ▼ to one and OK sings it. Each screen remembers its choice. Songs being prepared are always listed. Spellings of a singer that differ only in
 capitals or accents count as one ("Googoosh" and "googoosh"); to fix a singer or a title, for
-example a channel's name instead of the singer's, edit it on the song's **✎ Lyrics** page.
+example a channel's name instead of the singer's, edit it at the top of the song's **✎** page
+(computer and phone). When the song's lyrics were found on LRCLIB, the page offers the title and
+singer listed there: **Use these** saves them.
 
 ### Files and videos
 

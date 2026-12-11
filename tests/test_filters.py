@@ -75,3 +75,19 @@ def test_title_and_singer_can_be_changed(service):
         assert c.put(url, json={"title": "Safar", "artist": 5}).status_code == 400
         assert c.put("/api/songs/nope/info", json={"title": "x"}).status_code == 404
     assert service.db.song("moein")["title"] == "Safar"
+
+
+def test_the_title_and_singer_lrclib_lists_are_offered(service):
+    add(service, "safar", "TaranehEnterprise", "fa")
+    service.db.update_song("safar", title="Moein- Safar معین ـ سفر")
+    add(service, "plain", "Mahasti", "fa")
+    service.db.save_reference("safar", "lrclib", "...", " Safar ", "Moein ")
+    # The video's description, found later: its title and channel are what YouTube says.
+    service.db.save_reference("safar", "video", "...", "Moein- Safar", "TaranehEnterprise")
+    service.db.save_reference("plain", "web", "...", "", "")  # websites don't say
+    with TestClient(server.create_app(service, start_pipeline=False)) as c:
+        got = c.get("/api/songs/safar").json()["suggested_info"]
+        assert got == {"title": "Safar", "artist": "Moein", "source": "LRCLIB"}
+        assert c.get("/api/songs/plain").json()["suggested_info"] is None
+        c.put("/api/songs/safar/info", json=got)  # "Use these"
+        assert c.get("/api/songs/safar").json()["suggested_info"] is None  # nothing to fix

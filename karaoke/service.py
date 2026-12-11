@@ -317,6 +317,7 @@ class Service:
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
             "background_now": self.background_of(song),
             "languages": {code: x.name for code, x in LANGUAGES.items()},
+            "suggested_info": self._suggested_info(song),
         }
 
     def thumbnail(self, song_id: str) -> Path:
@@ -576,6 +577,20 @@ class Service:
         """Who the current words come from, before any check or timing: whisper, human..."""
         before = self.before_check(song_id)
         return before and before["source"]
+
+    def _suggested_info(self, song: dict[str, Any]) -> dict[str, str] | None:
+        """The title and singer LRCLIB lists the song under, when its lyrics were found there
+        and that is not what the song is called here: YouTube titles often have the channel
+        as the singer, or more words ("Official Video")."""
+        found = [r for r in self.db.references(song["id"])
+                 if r["provider"] == "lrclib" and r["title"].strip() and r["artist"].strip()]
+        best = next((r for r in found if r["used"]), found[0] if found else None)
+        if best is None:
+            return None
+        title, artist = best["title"].strip(), best["artist"].strip()
+        if (title, artist) == (song["title"], song["artist"] or ""):
+            return None
+        return {"title": title, "artist": artist, "source": "LRCLIB"}
 
     def _reference(self, song_id: str) -> dict[str, Any] | None:
         """The lyrics the current words were fixed with, or None if they were not."""

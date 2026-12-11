@@ -282,7 +282,7 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
     ${playable && !BIG_SCREEN ? `<button data-act="tv" title="Play on the TV">📺 On TV</button>` : ""}
     ${playable ? `<a class="btn primary" href="#/play/${s.id}" ${BIG_SCREEN ? "" : `title="Sing on this device"`}>▶ Sing${BIG_SCREEN ? "" : " here"}</a>` :
       `<button data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
-    <a class="btn" href="#/edit/${s.id}" title="Edit lyrics">✎</a>
+    <a class="btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
     <button class="danger" data-act="delete" title="Remove">✕</button>
   </div>`;
 }
@@ -2484,15 +2484,16 @@ async function viewEditor(id) {
   const text = song.lyrics ? song.lyrics.data.lines.map((l) => l.words.map((w) => w.text).join(" ")).join("\n") : "";
   $app.innerHTML = `<div class="editor">
     <div class="row"><a class="btn" href="#/">←</a><h1 dir="auto" style="margin:0" id="songTitle">${esc(song.title)}</h1></div>
-    <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
-    You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
-    ${song.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}
-    ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
-    <form class="row lang-row" id="info"><label for="infoTitle">Title</label>
+    <form class="info-form" id="info"><label for="infoTitle">Title</label>
       <input id="infoTitle" dir="auto" required value="${esc(song.title)}">
       <label for="infoSinger">Singer</label>
       <input id="infoSinger" dir="auto" value="${esc(song.artist || "")}" placeholder="Not known">
       <button id="infoSave" hidden>Save</button></form>
+    ${song.suggested_info ? `<div class="muted small" id="infoHint">${esc(song.suggested_info.source)} lists this song as <b dir="auto">${esc(song.suggested_info.title)}</b> by <b dir="auto">${esc(song.suggested_info.artist)}</b>. <button id="infoUse">Use these</button></div>` : ""}
+    <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
+    You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
+    ${song.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}
+    ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
     <div class="row lang-row"><label for="lang">Sung in</label>
       <select id="lang"><option value="">${song.language ? "Find out again" : "Not known yet"}</option>${Object.entries(song.languages).map(([c, n]) => `<option value="${c}" ${c === song.language ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
       <span class="muted small">${esc({ ai: "Recognized by listening.", human: "Chosen by you.", agent: "Chosen by an agent.", setting: "Chosen for all songs in Settings.", lyrics: "Recognized from the lyrics." }[song.language_source] || "")} Choosing another language writes the words down again.</span></div>
@@ -2534,9 +2535,14 @@ async function viewEditor(id) {
       infoTitle.value = saved.title; infoSinger.value = saved.artist || "";
       document.getElementById("songTitle").textContent = saved.title;
       infoSave.hidden = true;
+      document.getElementById("infoHint")?.remove();
       toast("Saved", "ok");
     } catch (e) { report(e, "Could not save the title and singer"); }
   };
+  document.getElementById("infoUse")?.addEventListener("click", () => {
+    infoTitle.value = song.suggested_info.title; infoSinger.value = song.suggested_info.artist;
+    info.requestSubmit();
+  });
   document.getElementById("lang").onchange = async (ev) => {
     const name = ev.target.selectedOptions[0].textContent, code = ev.target.value || null;
     if (song.lyrics && !confirm(`${code ? `Write the words down again in ${name}?` : "Find out the language again and write the words down again?"} The lyrics you have now stay in the history below.`)) { ev.target.value = song.language || ""; return; }
