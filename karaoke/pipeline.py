@@ -426,11 +426,10 @@ class Pipeline:
             detail = {"language_model": found.model, "language_confidence": found.confidence,
                       "languages_heard": found.all}
             name = language.LANGUAGES[code].name
-            can = " and ".join(x.name for x in language.LANGUAGES.values())
             if found.heard != code and found.heard_confidence >= s["language_min_confidence"]:
                 raise StepError(f"This song seems to be in {found.heard_name}. Karaoke can write "
-                                f"down {can} songs so far. If it is one of these, choose the "
-                                "language on the song's ✎ Lyrics page.")
+                                f"down {language.names()} songs so far. If it is one of these, "
+                                "choose the language on the song's ✎ Lyrics page.")
             if not found.certain:
                 log.warning("language not certain, using the likeliest", extra={
                     "fallback": True, "song_id": song["id"], "language": code,
@@ -453,7 +452,8 @@ class Pipeline:
             except OSError as exc:
                 raise StepError(f"Could not read lyrics file {p.name}") from exc
         lang, about = self._language(ctx, text)
-        if text and p.parent == self.svc.downloads_dir and language.of_text(text) != lang.code:
+        if text and p.parent == self.svc.downloads_dir \
+                and language.of_text(text, lang.code) != lang.code:
             lyr_path = text = None  # subtitles in another language, from before 0.1.27
         if not lyr_path:  # subtitles in the language that is sung; others are translations
             p = download.subtitles_file(Path(song["source_path"]), lang.code)

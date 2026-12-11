@@ -276,3 +276,4 @@ def test_bare_words_keep_the_apostrophes_that_belong_to_them():
     words = "'Cause lovin', 'hello' “Hey,” doin’) I’m (ooh) ... «سلام»".split()
     assert [bare_word(w) for w in words] == \
         ["'Cause", "lovin'", "hello", "Hey", "doin'", "I'm", "ooh", "", "سلام"]
+    assert [bare_word(w) for w in "¿Qué ¡pa' acá!".split()] == ["Qué", "pa'", "acá"]

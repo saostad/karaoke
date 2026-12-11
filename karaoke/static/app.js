@@ -296,7 +296,7 @@ async function viewLibrary() {
       <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
       ${PHONE_APP ? "<strong>Send music or video files</strong> from this phone: tap to choose."
         : "<strong>Drop music or video files here</strong>, or tap to choose."}<br>
-      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}The words of Persian and English songs are written down automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
+      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}The words of Persian, English, Spanish and Portuguese songs are written down automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>

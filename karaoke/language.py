@@ -5,7 +5,8 @@ between them, so each language has its own model for the words and for their tim
 test models on songs with known lyrics, add a row to LANGUAGES and its settings (config.py).
 
 `detect` listens to the isolated voice. A title says little: Persian songs often have English
-titles.
+titles. English, Spanish and Portuguese share an alphabet, so in text they are told apart by
+their most common words.
 """
 
 from __future__ import annotations
@@ -37,6 +38,9 @@ class Language:
     suppress_words: str
     loop_ratio: str
     max_words_per_second: str
+    # Its most common words in songs. Those that no other language with its letters has tell
+    # which one a text is in ("que" is Spanish and Portuguese, "você" only Portuguese).
+    words: frozenset[str] = frozenset()
 
 
 ARABIC = re.compile(r"[؀-ۿ]")
@@ -47,8 +51,32 @@ LANGUAGES = {x.code: x for x in (
              "asr_max_words_per_second"),
     Language("en", "English", LATIN, True, "asr_model_en", "align_model_en",
              "asr_initial_prompt_en", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
-             "asr_max_words_per_second_en"),
+             "asr_max_words_per_second_en", frozenset(
+                 "the you i i'm me my your and to it is that in of what love don't be with on all "
+                 "know so but this just like oh baby we when for can never want feel way go time "
+                 "it's are was can't i'll got take".split())),
+    # The same models and settings as English, which measured as well on Spanish songs.
+    Language("es", "Spanish", LATIN, True, "asr_model_en", "align_model_en",
+             "asr_initial_prompt_es", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
+             "asr_max_words_per_second_en", frozenset(
+                 "el la que de y en un una los las yo tú tu te mi me es no por con para pero como "
+                 "más mas quiero amor corazón todo esta está cuando porque nada vida sin si ya soy "
+                 "eres estoy hay muy bien así noche del al lo le contigo ti eso puedo".split())),
+    # The same models and settings as English, which measured as well on Portuguese songs.
+    Language("pt", "Portuguese", LATIN, True, "asr_model_en", "align_model_en",
+             "asr_initial_prompt_pt", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
+             "asr_max_words_per_second_en", frozenset(
+                 "o a que de e em um uma os as eu você voce tu te meu minha não nao é por com para "
+                 "mas como mais quero amor coração tudo está quando porque nada vida sem se já sou "
+                 "estou tem muito bem assim noite do da no na ao contigo ti isso posso vou "
+                 "também".split())),
 )}
+
+
+def names() -> str:
+    """The languages Karaoke can write down, for a sentence: "Persian, English and Spanish"."""
+    *rest, last = (x.name for x in LANGUAGES.values())
+    return f"{', '.join(rest)} and {last}" if rest else last
 
 
 # What "auto" means for English: the best one needs 9 GB of memory without a graphics card.
@@ -69,11 +97,18 @@ def timing_model(setting: str) -> str:
 
 
 def of_text(text: str, likely: str | None = None) -> str | None:
-    """The language whose letters a text is written with: `likely` if it can be that one, None
-    if it can be several or none."""
+    """The language a text is written in, by its letters and then by its common words: `likely`
+    if it can be that one, None if it can be several or none."""
     count = {code: len(lang.letters.findall(text)) for code, lang in LANGUAGES.items()}
     most = max(count.values())
     fits = [code for code, n in count.items() if n and n == most]
+    if len(fits) > 1:
+        words = set(re.findall(r"[\w']+", text.lower().replace("’", "'")))  # la la la: one
+        own = {c: LANGUAGES[c].words.difference(*(LANGUAGES[o].words for o in fits if o != c))
+               for c in fits}
+        hits = {c: len(words & own[c]) for c in fits}
+        best = max(hits.values())
+        fits = [c for c in fits if hits[c] == best] if best else fits
     return likely if likely in fits else fits[0] if len(fits) == 1 else None
 
 

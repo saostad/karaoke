@@ -29,7 +29,7 @@ def normalize_for_alignment(text: str) -> str:
     return text
 
 
-_PUNCT = "،,.!?؟«»\"'…:;()[]“”‘’"
+_PUNCT = "،,.!?¡¿؟«»\"'…:;()[]“”‘’"
 _LATIN = re.compile(r"[A-Za-zÀ-ɏ]")
 
 

@@ -73,10 +73,18 @@ def test_the_language_is_the_average_of_the_passages_by_their_length(monkeypatch
 
 def test_a_language_karaoke_does_not_know_is_still_named(monkeypatch):
     monkeypatch.setattr(language, "_ask", lambda *_a: (
-        ["es", "en", "fa"], {"es": "Spanish", "en": "English", "fa": "Persian"},
+        ["it", "en", "fa"], {"it": "Italian", "en": "English", "fa": "Persian"},
         np.array([[0.9, 0.08, 0.02]])))
     found = language.detect(singing((5, True)), "m", "cpu", 0.1, 1.0, 28)
-    assert (found.code, found.heard_name, found.heard_confidence) == ("en", "Spanish", 0.9)
+    assert (found.code, found.heard_name, found.heard_confidence) == ("en", "Italian", 0.9)
+
+
+def test_spanish_and_portuguese_are_told_apart_by_listening(monkeypatch):
+    monkeypatch.setattr(language, "_ask", lambda *_a: (
+        ["es", "pt", "en", "fa"], {"es": "Spanish", "pt": "Portuguese", "en": "English",
+                                   "fa": "Persian"}, np.array([[0.3, 0.65, 0.04, 0.01]])))
+    found = language.detect(singing((5, True)), "m", "cpu", 0.1, 1.0, 28)
+    assert (found.code, found.certain) == ("pt", True)
 
 
 @pytest.mark.parametrize("ur, en, fa, certain", [
@@ -103,6 +111,23 @@ def test_the_letters_of_a_text():
     assert of_text("123 ...") is None
 
 
+def test_languages_with_the_same_letters_by_their_common_words():
+    assert of_text("Eu não quero te provocar\nVocê sabe") == "pt"
+    assert of_text("¿Por qué no me quieres?\nEres mi corazón") == "es"
+    assert of_text("Baila conmigo, baby, tú\nShow me what you got") == "en"  # only 1 is Spanish
+    # Sung sounds count once: "la la la" is not Spanish.
+    assert of_text("I told you\nLa la la la la la la la la la\nIn your ear") == "en"
+    # Words they share don't tell: the language it seems to be in, if it can be that.
+    assert of_text("Que nada") is None
+    assert of_text("Que nada", "pt") == "pt"
+    assert of_text("Você não sabe", "es") == "pt"
+    assert of_text("Do panjereh", "fa") != "fa"  # Persian in Latin letters
+
+
+def test_the_languages_in_a_sentence():
+    assert language.names() == "Persian, English, Spanish and Portuguese"
+
+
 # ---------- what follows from it --------------------------------------------------------
 
 def test_an_english_song_gets_the_english_models_and_settings(service, song, run):
@@ -117,6 +142,22 @@ def test_an_english_song_gets_the_english_models_and_settings(service, song, run
     stored = service.get_song(song["id"])
     assert (stored["language"], stored["language_source"]) == ("en", "ai")
     assert stored["notices"] == []
+
+
+@pytest.mark.parametrize("code", ["es", "pt"])
+def test_spanish_and_portuguese_songs_get_their_own_settings(service, run, code):
+    s = service.settings
+    """Their own prompt; the rest is English's, which measured as well on their songs."""
+    s.update({f"asr_initial_prompt_{code}": f"prompt {code}",
+              "asr_loop_compression_ratio_en": 7.5, "asr_max_words_per_second_en": 8.5,
+              "asr_suppress_words_en": "lalala"})
+    _, opts = run(heard(code, 0.9))
+    assert (opts.language, opts.phrase_lines) == (code, True)
+    assert opts.model_hf == language.model("auto", opts.device)
+    assert opts.initial_prompt == f"prompt {code}" and opts.suppress_words == "lalala"
+    assert (opts.loop_compression_ratio, opts.max_words_per_second) == (7.5, 8.5)
+    s.update({"asr_model_en": "openai/whisper-large-v3-turbo"})
+    assert run(heard(code, 0.9))[1].model_hf == "openai/whisper-large-v3-turbo"
 
 
 def test_a_persian_song_is_written_down_as_before(service, run):
@@ -134,8 +175,9 @@ def test_the_large_model_only_with_a_graphics_card():
 
 
 def test_a_song_in_another_language_stops_and_says_which(service, song, run):
-    with pytest.raises(StepError, match="seems to be in Spanish.*Persian and English"):
-        run(heard("en", 0.1, "es", "Spanish", 0.85))
+    with pytest.raises(StepError,
+                       match="seems to be in Italian.*Persian, English, Spanish and Portuguese"):
+        run(heard("en", 0.1, "it", "Italian", 0.85))
     assert service.db.song(song["id"])["language"] is None  # looks again next time
 
 
@@ -173,6 +215,16 @@ def test_old_subtitles_in_another_language_are_not_used(service, song, run):
     assert "_status" not in detail and opts.language == "en"
 
 
+def test_old_subtitles_that_can_be_in_the_language_are_used(service, song, run):
+    path = service.downloads_dir / "abc.lrc"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[00:01.00]Que nada\n", "utf-8")  # Spanish or Portuguese
+    service.db.update_song(song["id"], lyrics_path=str(path), language="pt",
+                           language_source="human")
+    detail, _ = run()
+    assert detail["_status"] == "skipped"
+
+
 def test_words_are_timed_by_the_model_for_their_letters(service, song, monkeypatch):
     """Someone may type English lyrics because the language was wrong."""
     asked = []
@@ -192,6 +244,13 @@ def test_words_are_timed_by_the_model_for_their_letters(service, song, monkeypat
             Pipeline(service)._step_align(ctx)
     assert asked[0] == language.TIMING
     assert asked[1] == service.settings["align_model"]
+    # Spanish lyrics on a song taken for Persian: the setting for English, Spanish, Portuguese.
+    service.settings.update({"align_model_en": "CohereLabs/cohere-transcribe-2.0-nano"})
+    service.db.save_lyrics(song["id"], from_plain_text("Eres mi corazón").to_dict(),
+                           "human", None, None, None)
+    with pytest.raises(RuntimeError, match="far enough"):
+        Pipeline(service)._step_align(ctx)
+    assert asked[2] == "CohereLabs/cohere-transcribe-2.0-nano"
 
 
 def test_only_websites_with_songs_in_the_language():
@@ -217,7 +276,8 @@ def test_choosing_the_language_writes_the_words_down_again(service, song):
         assert c.put(url, json={"language": "en"}).status_code == 200
         got = c.get(f"/api/songs/{sid}").json()
     assert (got["language"], got["language_source"]) == ("en", "human")
-    assert got["languages"] == {"fa": "Persian", "en": "English"}
+    assert got["languages"] == {"fa": "Persian", "en": "English", "es": "Spanish",
+                                "pt": "Portuguese"}
     assert queue.calls == [(sid, "extract")]  # no voice track yet
     service.db.update_song(sid, status="queued")
     with pytest.raises(ServiceError) as exc:  # it is in the queue now

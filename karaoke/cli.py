@@ -108,8 +108,9 @@ def _open_when_up(port: int, wait_seconds: float) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="karaoke",
-                                     description="Makes karaoke of Persian and English songs")
+    parser = argparse.ArgumentParser(
+        prog="karaoke",
+        description="Makes karaoke of Persian, English, Spanish and Portuguese songs")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_serve = sub.add_parser("serve", help="Start the web app")
     p_serve.add_argument("--host", default="0.0.0.0",

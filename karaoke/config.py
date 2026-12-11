@@ -173,11 +173,13 @@ FIELDS: tuple[Field, ...] = (
     # Transcription
     Field("language", "Language of the songs", "auto", "choice",
           "auto = listen to the singer and find out, for each song. Choose one if all your songs "
-          "are in it (fa = Persian, en = English). You can also choose it for one song, on its "
-          "✎ Lyrics page.", choices=("auto", *LANGUAGES), group="Transcription"),
+          "are in it (fa = Persian, en = English, es = Spanish, pt = Portuguese). You can also "
+          "choose it for one song, on its ✎ Lyrics page.", choices=("auto", *LANGUAGES),
+          group="Transcription"),
     Field("language_model", "Model that tells the language", "openai/whisper-small", "choice",
-          "It was right for all of 9 Persian and 20 English songs, and takes about 3 seconds "
-          "per song (measured 2026-12-09). It downloads once (1 GB).",
+          "It was right for all of 9 Persian, 20 English, 20 Spanish and 7 Portuguese songs, and "
+          "takes about 3 seconds per song (measured 2026-12-09 and 2026-12-10). It downloads "
+          "once (1 GB).",
           choices=("openai/whisper-small", "openai/whisper-base",
                    "openai/whisper-large-v3-turbo"), group="Transcription"),
     Field("language_min_confidence", "Stop at other languages from", 0.5, "float",
@@ -203,15 +205,18 @@ FIELDS: tuple[Field, ...] = (
                    "BuzzASR/persian",
                    "openai/whisper-large-v3"),
           group="Transcription"),
-    Field("asr_model_en", "English transcription model", "auto", "choice",
+    Field("asr_model_en", "English, Spanish and Portuguese transcription model", "auto",
+          "choice",
           "auto = Cohere Transcribe 2, or its small version (nano) on a computer without a "
           "graphics card, where the large one needs 9 GB of memory. Wrong, missing and extra "
           "words on the 20 English songs of the Jam-ALT test (lower is better; over a third are "
           "sounds like \"ooh\", or \"doing\" for \"doin'\"), measured 2026-12-09: "
           "CohereLabs/cohere-transcribe-2.0 19.9%; Qwen/Qwen3-ASR-1.7B-hf 20.8%; "
           "CohereLabs/cohere-transcribe-2.0-nano 22.3% (the smallest and fastest); "
-          "openai/whisper-large-v3-turbo 23.0%. Each downloads once (1–5 GB) the first time it "
-          "is used.",
+          "openai/whisper-large-v3-turbo 23.0%. On the 20 Spanish songs of Jam-ALT, measured "
+          "2026-12-10: Cohere Transcribe 2 10.3%; Qwen3-ASR 14.0%; whisper-large-v3-turbo "
+          "14.1%; nano 22.6%. On 7 Portuguese songs (lyrics from LRCLIB): Cohere Transcribe 2 "
+          "10.5%; nano 16.8%. Each downloads once (1–5 GB) the first time it is used.",
           choices=("auto", "CohereLabs/cohere-transcribe-2.0",
                    "CohereLabs/cohere-transcribe-2.0-nano",
                    "Qwen/Qwen3-ASR-1.7B-hf", "openai/whisper-large-v3-turbo"),
@@ -236,8 +241,9 @@ FIELDS: tuple[Field, ...] = (
           "A passage whose text compresses more than this is stuck in a loop and is decoded "
           "again with the loop guards below. A chorus sung 3 times measures about 2.5; real "
           "loops measured 3.1 and up.", min=1.5, max=10.0, group="Transcription"),
-    Field("asr_loop_compression_ratio_en", "Loop detection level, English", 8.0, "float",
-          "The same for English songs. Choruses measured up to 3.7 and real loops 39 and up.",
+    Field("asr_loop_compression_ratio_en", "Loop detection level, English, Spanish, Portuguese",
+          8.0, "float", "The same for English, Spanish and Portuguese songs. English choruses "
+          "measured up to 3.7 and real loops 39 and up.",
           min=1.5, max=50.0, group="Transcription"),
     Field("asr_loop_repetition_penalty", "Loop retry: repetition penalty", 1.2, "float",
           "", min=1.0, max=2.0, group="Transcription"),
@@ -255,8 +261,14 @@ FIELDS: tuple[Field, ...] = (
           group="Transcription"),
     Field("asr_initial_prompt_en", "Transcription prompt, English", "The lyrics of a song.",
           "text", "The same for English songs.", group="Transcription"),
-    Field("asr_suppress_words_en", "Words to suppress on retry, English", "", "text",
-          "The same for English songs. None are needed with the tested models.",
+    Field("asr_initial_prompt_es", "Transcription prompt, Spanish", "La letra de una canción.",
+          "text", "The same for Spanish songs.", group="Transcription"),
+    Field("asr_initial_prompt_pt", "Transcription prompt, Portuguese",
+          "A letra de uma canção.", "text", "The same for Portuguese songs.",
+          group="Transcription"),
+    Field("asr_suppress_words_en", "Words to suppress on retry, English, Spanish, Portuguese",
+          "", "text", "The same for English, Spanish and Portuguese songs. None are needed with "
+          "the tested models.",
           group="Transcription"),
     Field("asr_suppress_words", "Words to suppress on retry, Persian", "موسیقی", "text",
           "Whisper sometimes answers a sung passage with just this word (\"music\"). Such "
@@ -275,9 +287,10 @@ FIELDS: tuple[Field, ...] = (
           "dropped as made-up text (speech models sometimes output memorized news or "
           "subtitle text on near-silent audio). Normal singing is 1–3 words per second.",
           min=2.0, max=30.0, group="Transcription"),
-    Field("asr_max_words_per_second_en", "Most words per second, English", 9.0, "float",
-          "The same for English songs: English words are short, and the fastest raps have 6 to "
-          "7 per second.", min=2.0, max=30.0, group="Transcription"),
+    Field("asr_max_words_per_second_en", "Most words per second, English, Spanish, Portuguese",
+          9.0, "float", "The same for English, Spanish and Portuguese songs: their words are "
+          "short, the fastest raps have 6 to 7 per second, and the 20 Spanish songs of "
+          "JamendoLyrics at most 6.6.", min=2.0, max=30.0, group="Transcription"),
     Field("asr_chunk_seconds", "Max passage length (s)", 28, "int",
           "Sung regions are cut at breaths into passages no longer than this.",
           min=5, max=30, group="Transcription"),
@@ -358,12 +371,16 @@ FIELDS: tuple[Field, ...] = (
           "jonatasgrosman/wav2vec2-large-xlsr-53-persian", "str",
           "Hugging Face wav2vec2 CTC model whose vocabulary covers Persian letters.",
           group="Alignment"),
-    Field("align_model_en", "English word timing model", "auto", "choice",
+    Field("align_model_en", "English, Spanish and Portuguese word timing model", "auto",
+          "choice",
           "auto = mrfakename/w2v-bert-2.0-music-lyrics-ctc, which learned from songs (2.2 GB, "
           "downloads once). Words that started within 0.3 seconds of where they are sung, and "
           "more than a second off, on 20 English songs, measured 2026-12-10: that model 98.6% "
           "and 0.4%; CohereLabs/cohere-transcribe-2.0 97.1% and 1.0%, and it can be two seconds "
-          "late after a long note.",
+          "late after a long note. On the 20 Spanish songs of JamendoLyrics (5269 words, "
+          "measured 2026-12-10): that model 99.4% and 0.1%; jonatasgrosman/wav2vec2-large-xlsr-"
+          "53-spanish 98.4% and 0.7%; Cohere 98.6% and 0.6%. Portuguese lines that started "
+          "within half a second of LRCLIB's times, on 5 songs: that model 97.8%; Cohere 96.7%.",
           choices=("auto", "CohereLabs/cohere-transcribe-2.0",
                    "CohereLabs/cohere-transcribe-2.0-nano",
                    "mrfakename/w2v-bert-2.0-music-lyrics-ctc"), group="Alignment"),
