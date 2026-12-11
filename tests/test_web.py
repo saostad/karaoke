@@ -3,6 +3,7 @@ website and played there without the Karaoke computer."""
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -197,7 +198,8 @@ def test_publishing_problems_are_explained(monkeypatch, error, says):
 def test_the_key_is_made_once_and_kept_private(tmp_path):
     key = web.publish_key(tmp_path)
     assert len(key) >= 40 and web.publish_key(tmp_path) == key
-    assert (tmp_path / web.KEY_FILE).stat().st_mode & 0o077 == 0
+    if os.name != "nt":  # Windows has no such permissions; the home folder is the user's own
+        assert (tmp_path / web.KEY_FILE).stat().st_mode & 0o077 == 0
 
 
 def test_settings_page_publishes_in_the_background(library, monkeypatch):
