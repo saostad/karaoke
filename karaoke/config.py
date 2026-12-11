@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,7 @@ class Field:
     label: str
     default: Any
     kind: str  # "str" | "int" | "float" | "bool" | "choice" | "choices" (several) | "text"
+    # | "url" (a website's address, or empty)
     # | "background" (one of Service.backgrounds) | "percents" (several, from low to high)
     help: str = ""
     choices: tuple[str, ...] = ()
@@ -33,6 +35,8 @@ class Field:
     group: str = "General"
 
 
+# The animations of visuals.STYLES (tests/test_web.py checks they are the same).
+WEB_BACKGROUNDS = ("waves", "bars", "ring", "stars")
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
                 "genius.com", "lyricstranslate.com", "navahang.com")
@@ -520,6 +524,18 @@ FIELDS: tuple[Field, ...] = (
     Field("export_still_fps", "Pictures per second without a video", 30, "int",
           "For songs without a video and for slide-show videos. Others keep their own.",
           min=20, max=60, group="Video export"),
+    # Web player (web.py, README "Web player")
+    Field("web_url", "Web player address", "", "url",
+          "Where the web player is, e.g. https://karaoke.example.com. Publish copies the songs "
+          "that are ready there: anyone with the address can sing them in a browser, anywhere, "
+          "without this computer. Empty: not set up.", group="Web player"),
+    Field("web_background", "Background on the web player", "waves", "choice",
+          "What moves behind the lyrics there, unless you chose one of these animations for "
+          "the song. Videos are not published, so songs load fast and use little space.",
+          choices=WEB_BACKGROUNDS, group="Web player"),
+    Field("web_publish_timeout", "Publishing: wait for the website (seconds)", 120.0, "float",
+          "How long to wait for the website to take one file before publishing stops with an "
+          "error. A slow upload needs longer.", min=5.0, max=900.0, group="Web player"),
     # Desktop app (the Karaoke menu: menu bar on macOS, next to the clock on Windows)
     Field("open_browser", "Open Karaoke in the browser when it starts", True, "bool",
           "When you start Karaoke from its icon, the Start menu or the app menu, the Songs "
@@ -580,6 +596,12 @@ def _coerce(field: Field, value: Any) -> Any:
                     raise SettingsError(f"{field.label}: give at least two numbers from 0 to 100, "
                                         "with commas between them")
                 return ", ".join(map(str, steps))
+            if field.kind == "url":
+                out = out.rstrip("/")
+                if out and not re.fullmatch(r"https?://[A-Za-z0-9.-]+(:\d+)?", out):
+                    raise SettingsError(f"{field.label}: an address like "
+                                        "https://karaoke.example.com, or nothing")
+                return out
             if field.kind in ("str", "background") and not out:
                 raise SettingsError(f"{field.label}: cannot be empty")
             return out

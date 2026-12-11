@@ -38,7 +38,8 @@ def copy_app(dest: Path) -> None:
     for name in APP_FILES:
         shutil.copy2(ROOT / name, dest / name)
     shutil.copytree(ROOT / "karaoke", dest / "karaoke",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "public", ".wrangler",
+                                                  "node_modules"))  # the web player's build
 
 
 def runnable(path: Path) -> None:

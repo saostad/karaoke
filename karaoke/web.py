@@ -1,0 +1,334 @@
+"""The web player: the songs that are ready, published to a website where anyone with its address
+can sing them in a browser, anywhere, without this computer (README: "Web player").
+
+The website (karaoke/cloudflare) serves the pages, deployed from GitHub, and the songs, kept in
+a Cloudflare R2 bucket. This module writes what goes in the bucket: the song list
+(catalog.json), each song's lyrics and settings (songs/<id>.json) and its files (media/<id>/:
+the music, the singer's voice, the sound levels the animations move with, the picture). Videos
+are left out. It sends them through the website with a key only this computer and the website
+know: <data dir>/web-publish.key here, the PUBLISH_KEY secret there.
+
+`python -m karaoke.web pages DIR` writes the pages (the CI does, before deploying).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import secrets
+import shutil
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .service import Service
+
+log = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+NOT_PAGES = {"tray-icon.png", "tray-template.png"}  # the desktop app's
+WEB_MARK = ('<html lang="en">', '<html lang="en" data-mode="web">')
+KEY_FILE = "web-publish.key"
+# What the player and the song list read from the settings (cfg. and the answer to /api/songs
+# in static/app.js and web.js); tests/test_web.py checks it has all of them.
+PLAYER_SETTINGS = (
+    "countdown_enabled", "countdown_min_gap", "countdown_seconds", "fade_in_seconds",
+    "lead_in_seconds", "line_scroll_ms", "lyrics_clear_after", "lyrics_clear_gap",
+    "player_controls_hide_seconds", "singer_steps", "skip_intro", "skip_intro_seconds",
+    "songs_after_end", "tv_controls_hide_seconds", "video_ahead_mb", "visual_fps",
+    "visual_strength", "visual_tv_fps", "visual_tv_width", "visual_width",
+    "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
+    "tv_songs_per_row", "open_player_when_ready",
+)
+
+
+class WebError(Exception):
+    """Publishing failed; the message is for the user."""
+
+
+def pages(out: Path) -> None:
+    """The web player's pages: Karaoke's own, in web mode (static/web.js answers for the
+    server)."""
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(STATIC, out, ignore=lambda _d, names: [n for n in names if n in NOT_PAGES])
+    index = out / "index.html"
+    html = index.read_text(encoding="utf-8")
+    if html.count(WEB_MARK[0]) != 1:
+        raise WebError(f"static/index.html has no {WEB_MARK[0]!r} to mark the web player's pages")
+    index.write_text(html.replace(*WEB_MARK), encoding="utf-8")
+
+
+@dataclass
+class File:
+    """One file in the bucket: its key, and its bytes or where they are."""
+
+    key: str
+    type: str
+    data: bytes | None = None
+    path: Path | None = None
+
+    def read(self) -> bytes:
+        return self.data if self.data is not None else self.path.read_bytes()
+
+    @cached_property
+    def md5(self) -> str:
+        if self.data is not None:
+            return hashlib.md5(self.data).hexdigest()
+        digest = hashlib.md5()
+        with self.path.open("rb") as fh:
+            while chunk := fh.read(1 << 20):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    @cached_property
+    def size(self) -> int:
+        return len(self.data) if self.data is not None else self.path.stat().st_size
+
+
+def _json(key: str, value: Any) -> File:
+    return File(key, "application/json",
+                json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
+    """What goes in the bucket for the songs that are ready: their files, then the song list
+    (sent last, so it never lists a song whose files aren't there yet), and notices about what
+    was left out."""
+    from . import search
+    from .config import WEB_BACKGROUNDS
+    from .language import LANGUAGES
+    from .service import BACKGROUNDS, ServiceError, singer_key
+
+    settings, notices = svc.settings, []
+    default_back = settings["web_background"]
+    ready = [s for s in svc.list_songs() if s["status"] == "ready"]
+    files: list[File] = []
+    listed: list[dict[str, Any]] = []
+    for song in ready:
+        sid, d = song["id"], svc.song_dir(song["id"])
+        stems = [d / "instrumental.mp3", d / "vocals.mp3"]
+        lyr = svc.db.lyrics(sid)
+        if not lyr or not all(p.exists() for p in stems):
+            log.warning("a ready song can't be published: its music or lyrics are missing",
+                        extra={"song_id": sid, "fallback": True})
+            notices.append(f"“{song['title']}” was left out: its music or lyrics are missing. "
+                           "Process it again.")
+            continue
+        files += [File(f"media/{sid}/{p.name}", "audio/mpeg", path=p) for p in stems]
+        try:
+            files.append(File(f"media/{sid}/levels", "application/octet-stream",
+                              path=svc.levels(sid)))
+        except ServiceError as exc:
+            log.warning("song published without its sound levels: its animation stands still",
+                        extra={"song_id": sid, "fallback": True, "error": str(exc)})
+            notices.append(f"“{song['title']}”: the animation won't move with the music "
+                           f"({exc}).")
+        try:
+            files.append(File(f"media/{sid}/thumb.jpg", "image/jpeg", path=svc.thumbnail(sid)))
+        except ServiceError as exc:
+            if exc.status != 404:  # 404: the song has no picture; it gets coloured squares
+                log.warning("song published without its picture",
+                            extra={"song_id": sid, "fallback": True, "error": str(exc)})
+                notices.append(f"“{song['title']}” has no picture on the web ({exc}).")
+        # The song's own animation, if one was chosen for it; videos and pictures aren't sent.
+        back = song["background"] if song["background"] in WEB_BACKGROUNDS else None
+        files.append(_json(f"songs/{sid}.json", {
+            "id": sid, "title": song["title"], "artist": song["artist"],
+            "duration": song["duration"], "has_video": False, "status": "ready", "notices": [],
+            "stems": {"instrumental": True, "vocals": True}, "offset_ms": song["offset_ms"],
+            "background": back or default_back,
+            "lyrics": {k: lyr[k] for k in ("data", "source", "model", "note", "version")},
+        }))
+        lines = search.lyrics_lines(lyr["data"])
+        listed.append({
+            "id": sid, "title": song["title"], "artist": song["artist"],
+            "duration": song["duration"], "has_video": False, "status": "ready", "notices": [],
+            "language": svc.language_of(song), "singer": singer_key(song["artist"]),
+            "find": {"title": search.words_of(song["title"]),
+                     "artist": search.words_of(song["artist"] or ""),
+                     "lines": [[ln.text, ln.plain] for ln in lines]},
+        })
+    ids = {s["id"] for s in listed}
+    _, choices = svc.filter_songs([s for s in ready if s["id"] in ids])
+    # Not the pictures and videos added on this computer.
+    built_in = [c | ({"label": "Song picture"} if c["id"] == "original" else {})
+                for c in svc.backgrounds()["choices"] if c["id"] in BACKGROUNDS]
+    catalog = _json("catalog.json", {
+        "songs": listed,
+        "languages": [{"code": c, "name": x.name} for c, x in LANGUAGES.items()],
+        "singers": [{"key": x["key"], "name": x["name"]} for x in choices["singers"]],
+        "backgrounds": built_in, "background": default_back,
+        "settings": {k: settings[k] for k in PLAYER_SETTINGS},
+    })
+    return files, catalog, notices
+
+
+def publish_key(root: Path) -> str:
+    """The key this computer publishes with; made the first time (README: Web player)."""
+    path = root / KEY_FILE
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(mode=0o600)
+        path.write_text(secrets.token_urlsafe(32), encoding="utf-8")
+        log.info("made the key for publishing to the web player", extra={"path": str(path)})
+    return path.read_text(encoding="utf-8").strip()
+
+
+class Website:
+    """The publishing side of the web player's Worker (karaoke/cloudflare/worker.js)."""
+
+    def __init__(self, url: str, key: str, timeout: float, version: str = "") -> None:
+        if not url:
+            raise WebError("The web player is not set up: Settings → Web player address.")
+        self.url, self.key, self.timeout = url.rstrip("/"), key, timeout
+        self.host = urlsplit(self.url).netloc
+        self.agent = f"Karaoke/{version or 'dev'}"
+
+    def _call(self, method: str, path: str, body: bytes | None = None,
+              headers: dict[str, str] | None = None) -> dict[str, Any]:
+        req = urllib.request.Request(f"{self.url}/_publish{path}", data=body, method=method,
+                                     headers={"Authorization": f"Bearer {self.key}",
+                                              "User-Agent": self.agent, **(headers or {})})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            said = _error_of(exc)
+            log.error("the web player refused a publishing request",
+                      extra={"host": self.host, "method": method, "path": path,
+                             "status": exc.code, "error": said})
+            if exc.code == 401:
+                raise WebError("The website refused this computer's publishing key. Set the "
+                               "key again (README: Web player).") from exc
+            if exc.code == 404:
+                raise WebError(f"{self.host} is not the web player, or it is not deployed "
+                               "yet.") from exc
+            raise WebError(f"{self.host} answered: {said or f'error {exc.code}'}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            log.error("could not reach the web player",
+                      extra={"host": self.host, "method": method, "path": path,
+                             "error": str(exc)})
+            raise WebError(f"Can't reach {self.host}. Check the internet connection and the "
+                           "web player address in Settings.") from exc
+        except json.JSONDecodeError as exc:
+            log.error("the web player's answer is not JSON",
+                      extra={"host": self.host, "path": path})
+            raise WebError(f"{self.host} is not the web player (its answer is not one).") from exc
+
+    def files(self) -> dict[str, str | None]:
+        """What is in the bucket: {key: md5}."""
+        return self._call("GET", "")["files"]
+
+    def put(self, f: File) -> None:
+        self._call("PUT", "/" + quote(f.key), f.read(),
+                   {"Content-Type": f.type, "X-Content-MD5": f.md5})
+
+    def delete(self, keys: list[str]) -> None:
+        self._call("POST", "/delete", json.dumps({"keys": keys}).encode(),
+                   {"Content-Type": "application/json"})
+
+
+def _error_of(exc: urllib.error.HTTPError) -> str:
+    try:
+        return str(json.loads(exc.read()).get("error") or "")
+    except (ValueError, AttributeError, OSError):
+        return ""
+
+
+def publish(svc: Service, site: Website,
+            progress: Callable[[int, int, str], None] = lambda done, total, what: None
+            ) -> dict[str, Any]:
+    """Make the bucket hold the songs that are ready: send what changed, then the song list,
+    then remove what is no longer there. Returns what was done."""
+    files, catalog, notices = songs_files(svc)
+    there = site.files()
+    send = [f for f in files if there.get(f.key) != f.md5]
+    if there.get(catalog.key) != catalog.md5:
+        send.append(catalog)
+    total, done = sum(f.size for f in send), 0
+    for f in send:
+        progress(done, total, f.key)
+        site.put(f)
+        done += f.size
+    gone = sorted(there.keys() - {f.key for f in [*files, catalog]})
+    if gone:
+        progress(done, total, "removing songs no longer published")
+        site.delete(gone)
+    progress(done, total, "")
+    songs = len(json.loads(catalog.data)["songs"])
+    log.info("published the songs to the web player",
+             extra={"host": site.host, "songs": songs, "sent": len(send), "bytes": total,
+                    "removed": len(gone), "left_out": len(notices)})
+    return {"songs": songs, "sent": len(send), "bytes": total, "removed": len(gone),
+            "notices": notices}
+
+
+class Publisher:
+    """Publishing in the background, for the Settings page: one at a time, with progress."""
+
+    def __init__(self, svc: Service, version: str = "") -> None:
+        self.svc, self.version = svc, version
+        publish_key(svc.root)  # made now, so it can be given to the website before publishing
+        self._lock = threading.Lock()
+        self.status: dict[str, Any] = {"state": "idle"}
+
+    def info(self) -> dict[str, Any]:
+        return self.status | {"url": self.svc.settings["web_url"]}
+
+    def start(self) -> dict[str, Any]:
+        from .service import ServiceError
+
+        if not self.svc.settings["web_url"]:
+            raise ServiceError("Set the web player's address first (Settings → Web player).",
+                               503)
+        with self._lock:
+            if self.status["state"] == "publishing":
+                raise ServiceError("Already publishing", 409)
+            self.status = {"state": "publishing", "done_bytes": 0, "total_bytes": 0,
+                           "current": "Looking at what is on the website…"}
+        threading.Thread(target=self._run, name="web-publish", daemon=True).start()
+        return self.info()
+
+    def _run(self) -> None:
+        def progress(done: int, total: int, what: str) -> None:
+            self.status = self.status | {"done_bytes": done, "total_bytes": total,
+                                         "current": what}
+
+        try:
+            site = Website(self.svc.settings["web_url"], publish_key(self.svc.root),
+                           self.svc.settings["web_publish_timeout"], self.version)
+            result = publish(self.svc, site, progress)
+            self.status = {"state": "done", "finished": time.time(), **result}
+        except WebError as exc:
+            self.status = {"state": "error", "error": str(exc), "finished": time.time()}
+        except Exception as exc:  # shown on the Settings page; the details are in the log
+            log.exception("publishing to the web player failed", extra={"error": str(exc)})
+            self.status = {"state": "error", "finished": time.time(),
+                           "error": "Publishing failed unexpectedly. The log has the details."}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] != "pages":
+        print("usage: python -m karaoke.web pages DIR", file=sys.stderr)
+        return 2
+    try:
+        pages(Path(argv[1]))
+    except (WebError, OSError) as exc:
+        print(f"error: the web player's pages were not written: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

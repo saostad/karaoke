@@ -1,5 +1,6 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
+import { webServer } from "./web.js";
 
 const $app = document.getElementById("app");
 let cleanup = null; // teardown for the current view
@@ -9,6 +10,11 @@ let settingsCache = null;
 const TV = new URLSearchParams(location.search).has("tv");
 const PHONE_APP = !TV && "KaraokeTV" in window;  // in the Android app on a phone or tablet
 if (TV) { document.body.classList.add("tv"); document.documentElement.classList.add("tv"); }
+// The web player (karaoke/web.py): these pages on a website, with the songs published there and
+// no Karaoke computer behind them. Only the songs and the player; web.js answers for the server.
+const WEB = document.documentElement.dataset.mode === "web";
+const webApi = WEB ? webServer() : null;
+if (WEB) document.querySelectorAll('.topbar nav a:not([href="#/"])').forEach((a) => a.remove());
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
 
@@ -25,6 +31,7 @@ function toast(msg, kind = "") {
 }
 
 async function api(path, opts = {}) {
+  if (WEB) return webApi(path, opts);
   const init = { ...opts, headers: { ...(opts.headers || {}) } };
   if (opts.json !== undefined) {
     init.body = JSON.stringify(opts.json);
@@ -127,6 +134,7 @@ async function route() {
   }
   for (const [re, view] of routes) {
     const m = hash.match(re);
+    if (m && WEB && view !== viewLibrary && view !== viewPlayer) break;  // only those are on the web
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
         $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -146,7 +154,7 @@ const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
 let playNow = null;  // the song a phone asked for: start it when its player opens
 function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
 function listenForSongs() {
-  if (!BIG_SCREEN) return () => {};
+  if (!BIG_SCREEN || WEB) return () => {};
   let es = null;
   const update = () => {
     es?.close(); es = null;
@@ -278,12 +286,12 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
       <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
     </div>
-    <span class="badge ${s.status}">${esc(s.status)}</span>
+    ${WEB ? `<a class="btn primary" href="#/play/${s.id}">▶ Sing</a>` : `<span class="badge ${s.status}">${esc(s.status)}</span>
     ${playable && !BIG_SCREEN ? `<button data-act="tv" title="Play on the TV">📺 On TV</button>` : ""}
     ${playable ? `<a class="btn primary" href="#/play/${s.id}" ${BIG_SCREEN ? "" : `title="Sing on this device"`}>▶ Sing${BIG_SCREEN ? "" : " here"}</a>` :
       `<button data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
     <a class="btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
-    <button class="danger" data-act="delete" title="Remove">✕</button>
+    <button class="danger" data-act="delete" title="Remove">✕</button>`}
   </div>`;
 }
 
@@ -333,8 +341,9 @@ async function viewConnect() {
 async function viewLibrary() {
   $app.innerHTML = `
     <div class="row"><h1>Songs</h1><span class="spacer"></span>
-      <button id="scan">Scan inbox folder</button>
-      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></div>
+      <span ${WEB ? "hidden" : ""}><button id="scan">Scan inbox folder</button>
+      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></span></div>
+    <div ${WEB ? "hidden" : ""}>
     <div id="connectBox"></div>
     <form class="linkbar" id="linkForm">
       <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
@@ -348,6 +357,7 @@ async function viewLibrary() {
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
+    </div>
     ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
@@ -390,6 +400,7 @@ async function viewLibrary() {
       const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
         filter.on ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
+        WEB ? `<div class="card muted">No songs have been published here yet.</div>` :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
       if (ended) {  // a song just ended: Enter sings it again
@@ -1356,9 +1367,9 @@ function backgroundPicker(box, song, changed) {
     box.innerHTML = `<div class="bg-tiles">${list.choices.map((c) => `<div class="bg-tile">
         <button class="bg-pick" data-id="${esc(c.id)}" aria-pressed="${c.id === list.now}" ${busy ? "disabled" : ""}>
           <span class="bg-pic">${picture(c)}</span><span class="bg-name" dir="auto">${esc(c.label)}</span></button>
-        ${c.url ? `<button class="bg-del" data-del="${esc(c.id)}" title="Delete" aria-label="Delete ${esc(c.label)}" ${busy ? "disabled" : ""}>✕</button>` : ""}</div>`).join("")}
-        <div class="bg-tile"><label class="bg-pick bg-add"><span class="bg-pic">${icon("plus")}</span><span class="bg-name">Add your own</span>
-          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/*" hidden ${busy ? "disabled" : ""}></label></div></div>
+        ${c.url && !WEB ? `<button class="bg-del" data-del="${esc(c.id)}" title="Delete" aria-label="Delete ${esc(c.label)}" ${busy ? "disabled" : ""}>✕</button>` : ""}</div>`).join("")}
+        ${WEB ? "" : `<div class="bg-tile"><label class="bg-pick bg-add"><span class="bg-pic">${icon("plus")}</span><span class="bg-name">Add your own</span>
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/*" hidden ${busy ? "disabled" : ""}></label></div>`}</div>
       ${busy ? `<p class="small">${esc(busy)}</p>` : ""}
       <label class="bg-light">Brightness <input type="range" min="0" max="100" value="${Math.round(list.brightness * 100)}"></label>
       ${forAll ? `<p class="muted small">Used for all songs. Choose another one to change it for this song.</p>`
@@ -1812,7 +1823,7 @@ async function viewTvLibrary() {
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     rows.innerHTML = [
-      `<section class="tvl-row"><h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2><div class="tvl-grid">${addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
+      `<section class="tvl-row"><h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2><div class="tvl-grid">${WEB ? "" : addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
       busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map((x) => card(x)).join("")}</div></section>` : "",
     ].join("");
     // Start on a song, not on "Add a new song" in front of it.
@@ -2050,7 +2061,7 @@ async function viewPlayer(id) {
       <a class="btn" href="#/">←</a>
       <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
         <div class="muted small" title="Where these lyrics came from">${esc(provenance(song.lyrics))}</div></div>
-      <a class="btn" href="#/edit/${id}">✎ Lyrics</a>
+      ${WEB ? "" : `<a class="btn" href="#/edit/${id}">✎ Lyrics</a>`}
     </div>
     <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     <div class="controls">
@@ -2067,7 +2078,7 @@ async function viewPlayer(id) {
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
-        <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video">${icon("save")}</button>
+        <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
     </div>
@@ -2345,9 +2356,9 @@ async function viewPlayer(id) {
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
-    saving = exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
+    saving = WEB ? null : exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
     backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
-    const open = { hp: headphones, ex: saving, bg: backgrounds };
+    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     showFullScreen();
@@ -2416,8 +2427,9 @@ async function viewPlayer(id) {
     showBar();
   }
 
-  // remote control (phone)
+  // remote control (phone); not on the web, where no phone can reach this screen
   function sendState(force = false, closed = false) {
+    if (WEB) return;
     const st = closed ? { action: "state", song_id: null } : {
       action: "state", song_id: id, title: song.title, playing: player.playing,
       t: player.time, duration: player.duration, vocals: player.gainV.gain.value, offset_ms: offsetMs,
@@ -2425,19 +2437,21 @@ async function viewPlayer(id) {
     fetch("/api/remote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(st) })
       .catch((e) => { if (force) console.warn("[karaoke] remote state not sent", e); });
   }
-  stateTimer = setInterval(() => sendState(), 1500);
-  es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
-  es.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
-    if (m.action === "toggle") toggle();
-    else if (m.action === "seek_rel") seekTo(player.time + m.by);
-    else if (m.action === "restart") startOver();
-    else if (m.action === "vocals") setVocals(m.value);
-    else if (m.action === "offset") nudgeOffset(m.by);
-    else if (m.action === "background") followBackground();
-    else if (m.action === "play_song" && m.id !== id) playSong(m.id);
-    else if (m.action === "play_song" && !player.playing) toggle();
-  };
+  if (!WEB) {
+    stateTimer = setInterval(() => sendState(), 1500);
+    es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
+    es.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.action === "toggle") toggle();
+      else if (m.action === "seek_rel") seekTo(player.time + m.by);
+      else if (m.action === "restart") startOver();
+      else if (m.action === "vocals") setVocals(m.value);
+      else if (m.action === "offset") nudgeOffset(m.by);
+      else if (m.action === "background") followBackground();
+      else if (m.action === "play_song" && m.id !== id) playSong(m.id);
+      else if (m.action === "play_song" && !player.playing) toggle();
+    };
+  }
   if (!TV && playNow === id) toggle();
   playNow = null;
 }
@@ -2599,7 +2613,7 @@ async function viewSettings() {
   };
   $app.innerHTML = `<h1>Settings</h1>
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
-    <form id="form">${groups.map((g) => `<h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
+    <form id="form">${groups.map((g) => `<h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox"></div>` : g === "Web player" ? `<div id="webBox"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
       <div class="field"><label for="f_${f.key}">${esc(f.label)}</label>${input(f)}
       <div class="help">${esc(f.help)} <span class="muted">Default: ${esc(String(f.default))}</span></div>
       <div class="ferr" id="e_${f.key}"></div></div>`).join("")).join("")}
@@ -2620,7 +2634,24 @@ async function viewSettings() {
     aiBox.onclick = (ev) => { ev.preventDefault(); aiAction(ev, () => { clearTimeout(aiTimer); aiRefresh(); }); };
     aiRefresh();
   }
-  cleanup = () => { alive = false; clearTimeout(aiTimer); };
+  const webBox = document.getElementById("webBox");
+  let webTimer = null;
+  async function webRefresh() {
+    try {
+      webBox.innerHTML = webCard(await api("/api/web"));
+      if (alive && webBox.querySelector("[data-busy]")) webTimer = setTimeout(webRefresh, 1000);
+    } catch (e) { report(e, "Could not check the web player"); }
+  }
+  if (webBox) {
+    webBox.onclick = async (ev) => {
+      if (!ev.target.closest("[data-web=publish]")) return;
+      ev.preventDefault();
+      try { await api("/api/web/publish", { json: {} }); } catch (e) { report(e, "Could not publish"); }
+      clearTimeout(webTimer); webRefresh();
+    };
+    webRefresh();
+  }
+  cleanup = () => { alive = false; clearTimeout(aiTimer); clearTimeout(webTimer); };
   document.getElementById("form").onsubmit = async (ev) => {
     ev.preventDefault();
     document.querySelectorAll(".ferr").forEach((e) => (e.textContent = ""));
@@ -2640,6 +2671,26 @@ async function viewSettings() {
       report(e, "Settings not saved");
     }
   };
+}
+
+// Settings → Web player: publishing the songs there (karaoke/web.py), and how it went.
+function webCard(w) {
+  const link = w.url ? `<a href="${esc(w.url)}" target="_blank" rel="noopener">${esc(w.url.replace(/^https?:\/\//, ""))}</a>` : "";
+  const button = (label) => `<button class="primary" data-web="publish" ${w.url ? "" : "disabled"}>${label}</button>`;
+  if (!w.url) return `<div class="card ai-card"><strong>Web player: not set up.</strong>
+    <div class="muted small">Write its address below and save the settings. The README's “Web player” part says how to make one.</div></div>`;
+  if (w.state === "publishing") {
+    const pct = w.total_bytes ? Math.round((w.done_bytes / w.total_bytes) * 100) : 0;
+    return `<div class="card ai-card" data-busy><strong>Publishing the songs to ${link}…</strong>
+      <div class="ai-bar"><i style="width:${pct}%"></i></div>
+      <div class="muted small">${w.total_bytes ? `${fmtBytes(w.done_bytes)} of ${fmtBytes(w.total_bytes)} sent` : esc(w.current || "")}</div></div>`;
+  }
+  if (w.state === "error") return `<div class="notice err ai-card">Publishing failed: ${esc(w.error)} ${button("Try again")}</div>`;
+  const done = w.state === "done" ? `<div class="small">Published ${w.songs} song${w.songs === 1 ? "" : "s"}${w.sent ? `: sent ${w.sent} file${w.sent === 1 ? "" : "s"} (${fmtBytes(w.bytes)})` : ", nothing had changed"}${w.removed ? `, removed ${w.removed} no longer here` : ""}.</div>
+    ${w.notices.map((n) => `<div class="notice small" dir="auto">${esc(n)}</div>`).join("")}` : "";
+  return `<div class="card ai-card"><strong>Web player: ${link}</strong>
+    <div class="muted small">Anyone with this address can sing the songs published there, on a phone, computer or TV browser, without this computer. Publishing sends the songs that are ready now, without their videos, and removes those you deleted here.</div>
+    ${done}${button("Publish songs to the web")}</div>`;
 }
 
 // ---------- phone remote ----------

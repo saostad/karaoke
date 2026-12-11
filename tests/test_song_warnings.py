@@ -23,7 +23,8 @@ const songRow = new Function([
   grab("const ICON =", "\n};\n"), grab("const icon =", ";\n"), grab("const warnCount", ";\n"),
   grab("const foundLine", ";\n"), grab("function artHue(", "\n}\n"),
   grab("function artStyle(", "\n}\n"), grab("const artImg", ";\n"), grab("const songPic", ";\n"),
-  "const BIG_SCREEN = true;", grab("function songRow(", "\n}\n"), "return songRow;"].join("\n"))();
+  "const BIG_SCREEN = true, WEB = false;", grab("function songRow(", "\n}\n"),
+  "return songRow;"].join("\n"))();
 const { song, open } = JSON.parse(process.argv[2]);
 console.log(songRow(song, open));
 """

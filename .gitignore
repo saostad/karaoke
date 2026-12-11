@@ -5,3 +5,6 @@ __pycache__/
 .ruff_cache/
 data/
 dist/
+karaoke/cloudflare/public/
+.wrangler/
+node_modules/

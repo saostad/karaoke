@@ -8,7 +8,8 @@ language, writes down the lyrics, fixes words with the song's real lyrics, times
 word, and shows them on screen as the song plays: the current word fills in yellow, in the
 direction it is read.
 
-Everything runs on your own computer, and your songs never leave it. The network is used to
+Everything runs on your own computer, and your songs never leave it unless you publish them to a
+[web player](#web-player) of your own. The network is used to
 download the songs you link and the AI models (once), and to look up each song's lyrics: its
 title and artist are sent as search words to [LRCLIB](https://lrclib.net) and, if needed,
 YouTube and a few lyrics websites. If the title finds nothing, up to three short pieces of the
@@ -420,6 +421,46 @@ in Settings → Video export.
 How it works: `karaoke/screens.py` writes what the player would show at each moment as subtitles
 (tests compare it with the player's own code), and one ffmpeg run draws them into the picture and
 mixes the sound (`karaoke/export.py`).
+
+## Web player
+
+Your songs can also be on a website of your own, so you and your friends can sing them anywhere: on
+a phone, a computer or a TV's browser, without the Karaoke computer. Send someone the address and
+they can find songs (by title, singer or lyrics, and by language and singer), sing them with the
+voice as loud as they like, move the lyrics in time and choose the background. What they change is
+kept in their own browser. Songs can't be added or changed there.
+
+Only what the player needs is on the website: the music, the singer's voice, the timed lyrics and
+the song's picture. No videos: behind the lyrics an animation moves with the music (Settings → Web
+player → Background), so songs load fast. A song is about 16 MB.
+
+**Publish** in Settings → Web player copies the songs that are ready to the website. It sends only
+what changed since the last time, and removes songs you deleted here.
+
+The website is a Cloudflare Worker with an R2 bucket (`karaoke/cloudflare/`). Cloudflare R2's free
+tier holds 10 GB (about 600 songs) and doesn't charge for downloads (checked 2026-12-11). Every push
+to `main` deploys the pages from GitHub (the `web` job in `.github/workflows/ci.yml`, with Wrangler
+4.173.1). The songs go from the Karaoke computer straight to the website: it accepts them only with
+the key in `Karaoke/web-publish.key`, which Karaoke makes the first time and the Worker has as its
+`PUBLISH_KEY` secret. No Cloudflare password is kept on the computer.
+
+To set one up:
+
+1. In Cloudflare, turn on R2 and create a bucket named `karaoke-songs`.
+2. Create an API token from the **Edit Cloudflare Workers** template, for your account and the
+   domain (zone) the player will be on.
+3. In the GitHub repository's Settings → Secrets and variables → Actions, add:
+   - the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`;
+   - the secret `WEB_PUBLISH_KEY`, made from the computer's key with
+     `gh secret set WEB_PUBLISH_KEY < ~/Karaoke/web-publish.key` (Karaoke makes the key when it
+     starts);
+   - the variable (or secret) `WEB_DOMAIN`, for example `karaoke.example.com`.
+4. Push to `main`. When the `web` job is done, put `https://` and that address in Settings → Web
+   player address, then press **Publish**.
+
+To try it on the computer: `python -m karaoke.web pages karaoke/cloudflare/public`, then
+`npx wrangler dev` in `karaoke/cloudflare` with `PUBLISH_KEY=…` in a `.dev.vars` file there (the
+same as `Karaoke/web-publish.key`), and `http://127.0.0.1:8787` as the address.
 
 ## Using your Android phone
 

@@ -1,0 +1,13 @@
+// The web player on Cloudflare (README: "Web player"). Deployed by .github/workflows/ci.yml on
+// every push to main: `python -m karaoke.web pages karaoke/cloudflare/public` writes the pages,
+// then `wrangler deploy --domain <the WEB_DOMAIN variable>`.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "karaoke-web",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  // The pages; paths that are not one of them (the songs, publishing) go to worker.js.
+  "assets": { "directory": "./public" },
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "karaoke-songs" }],
+  "observability": { "enabled": true }
+}

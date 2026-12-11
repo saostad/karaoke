@@ -142,6 +142,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  web:
+    # The web player (README: Web player): its pages and Cloudflare Worker, deployed to the
+    # address in the WEB_DOMAIN variable. The songs are published from the Karaoke computer.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      WEB_PUBLISH_KEY: ${{ secrets.WEB_PUBLISH_KEY }}
+      WEB_DOMAIN: ${{ vars.WEB_DOMAIN || secrets.WEB_DOMAIN }}  # a variable, or a secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Deploy
+        run: |
+          missing=""
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID WEB_PUBLISH_KEY WEB_DOMAIN; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The web player can't be deployed, these are not set in GitHub:$missing (README: Web player)."
+            exit 1
+          fi
+          python3 -m karaoke.web pages karaoke/cloudflare/public
+          (umask 077; python3 -c 'import json, os; print(json.dumps({"PUBLISH_KEY": os.environ["WEB_PUBLISH_KEY"]}))' > "$RUNNER_TEMP/secrets.json")
+          npx --yes wrangler@4.173.1 deploy --config karaoke/cloudflare/wrangler.jsonc \
+            --domain "$WEB_DOMAIN" --secrets-file "$RUNNER_TEMP/secrets.json" --message "${GITHUB_SHA::7}"
+          rm -f "$RUNNER_TEMP/secrets.json"
+      - name: Check the website
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS "https://$WEB_DOMAIN/" -o page.html && grep -q 'data-mode="web"' page.html && break
+            sleep 10
+          done
+          grep -q 'data-mode="web"' page.html || { echo "::error::https://$WEB_DOMAIN/ doesn't show the web player"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://$WEB_DOMAIN/_publish")
+          [ "$code" = 401 ] || { echo "::error::publishing at https://$WEB_DOMAIN/_publish answered $code, not 401 (refused without the key)"; exit 1; }
+          echo "The web player is at https://$WEB_DOMAIN/"
+
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [test, version, windows, apk]
