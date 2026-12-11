@@ -450,6 +450,14 @@ FIELDS: tuple[Field, ...] = (
     Field("song_list_refresh_seconds", "Look for new songs every (seconds)", 4.0, "float",
           "How often the TV's song list and the guests' Add a song page show new songs and "
           "progress.", min=1.0, max=60.0, group="Display"),
+    Field("skip_intro", "Skip the music before the singing", True, "bool",
+          "Songs start a few seconds before the first words are sung (see below), instead of "
+          "at the beginning of a long intro. Start over goes there too; ⏪ goes back into the "
+          "intro.", group="Display"),
+    Field("skip_intro_seconds", "Start this long before the singing (s)", 5.0, "float",
+          "With the intro skipped: how many seconds of music play before the first words, so "
+          "everyone is ready. Songs whose singing starts sooner play from the beginning.",
+          min=0.0, max=60.0, group="Display"),
     Field("countdown_enabled", "Count down before singing starts again", True, "bool",
           "After the intro and after each long instrumental part, the player counts down "
           "(3, 2, 1) where the lyrics are, with the next line right under it, so the singers "

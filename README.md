@@ -350,6 +350,10 @@ the button at the bottom right for full screen (Esc leaves it). Space plays/paus
 5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the
 screen (Settings → Display → Hide player controls).
 
+A song starts 5 seconds before the singer comes in, not at the beginning of a long intro, and
+**Start over** goes back there; ⏪ still goes into the intro. Settings → Display → Skip the music
+before the singing (on by default) and how many seconds before it to start.
+
 When a song ends, the song list comes back with that song first and selected: press Enter (OK on the
 TV) to sing it again, or choose another one or **Add a new song**. Full screen stays on. Settings →
 Display → Go back to the songs when a song ends.

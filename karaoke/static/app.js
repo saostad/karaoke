@@ -2230,6 +2230,9 @@ async function viewPlayer(id) {
   };
   player.onerror = (e) => { showPlaying(); backdrop.pause(); report(e, "Playback failed"); };
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
+  // The start of the singing, a few seconds early (Settings → Display: skip the intro).
+  const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);
+  function startOver() { seekTo(singStart()); }
   function setVocals(v) {
     player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));
@@ -2287,7 +2290,7 @@ async function viewPlayer(id) {
   }
   const tvActs = {
     songs: () => { location.hash = "#/"; },
-    restart: () => seekTo(0),
+    restart: startOver,
     rew: () => seekTo(player.time - 10),
     ff: () => seekTo(player.time + 10),
     toggle: () => toggle(),
@@ -2388,6 +2391,11 @@ async function viewPlayer(id) {
   document.addEventListener("keydown", onKey);
   const prevCleanup = cleanup;
   cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
+  const skipped = singStart();
+  if (skipped) {
+    seekTo(skipped);
+    toast(`Skipped ${fmt(skipped)} of music before the singing. ⏪ goes back.`);
+  }
   if (TV) {  // on the TV, picking a song means "sing it now"
     await toggle();
     showBar();
@@ -2408,7 +2416,7 @@ async function viewPlayer(id) {
     const m = JSON.parse(ev.data);
     if (m.action === "toggle") toggle();
     else if (m.action === "seek_rel") seekTo(player.time + m.by);
-    else if (m.action === "restart") seekTo(0);
+    else if (m.action === "restart") startOver();
     else if (m.action === "vocals") setVocals(m.value);
     else if (m.action === "offset") nudgeOffset(m.by);
     else if (m.action === "background") followBackground();
@@ -2417,6 +2425,15 @@ async function viewPlayer(id) {
   };
   if (!TV && playNow === id) toggle();
   playNow = null;
+}
+
+// Where a song starts: with skip_intro, `before` seconds before its first word is sung (on the
+// song's clock, which Sync moves the lyrics on); else, or if that is in the first seconds, 0.
+function introSkip(lines, offsetMs, skip, before) {
+  const first = lines.find((l) => l.words.length)?.words[0].start;
+  if (!skip || first == null) return 0;
+  const at = first + offsetMs / 1000 - before;
+  return at > 0 ? at : 0;
 }
 
 function localStorageGet(k, dflt) { try { return localStorage.getItem(`karaoke.${k}`) ?? dflt; } catch { return dflt; } }

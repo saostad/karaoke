@@ -114,4 +114,10 @@ async function typing() {
   return shown;
 }
 
-Promise.resolve({ frames, song, video, grid, singer, typing }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
+// Where each of input.songs ({ lines, offset_ms, skip, before }) starts playing.
+function intro() {
+  const introSkip = new Function(grab("function introSkip(", "\n}\n") + "return introSkip;")();
+  return input.songs.map((x) => introSkip(x.lines, x.offset_ms, x.skip, x.before));
+}
+
+Promise.resolve({ frames, song, video, grid, singer, typing, intro }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));

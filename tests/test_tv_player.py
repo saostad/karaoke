@@ -118,3 +118,22 @@ def test_singer_buttons_take_small_steps_when_the_voice_is_low():
     # from a place between two stops, set with the slider
     assert run("singer", steps=steps, press=[1, -1, -1], **{"from": 12}) == [15, 10, 5]
     assert run("singer", steps="5, 20", press=[-1, 1, 1, 1], **{"from": 2}) == [2, 5, 20, 20]
+
+
+def test_songs_start_a_few_seconds_before_the_singing():
+    before = FIELDS_BY_KEY["skip_intro_seconds"].default
+    assert FIELDS_BY_KEY["skip_intro"].default is True and before == 5.0
+
+    def line(*starts):
+        return {"words": [{"text": "la", "start": t, "end": t + 0.5} for t in starts]}
+
+    intro = [line(), line(42.0, 43.0), line(50.0)]  # the first line has no words
+    songs = [
+        {"lines": intro, "offset_ms": 0, "skip": True, "before": before},
+        {"lines": intro, "offset_ms": 500, "skip": True, "before": before},  # Sync: later
+        {"lines": intro, "offset_ms": 0, "skip": False, "before": before},
+        {"lines": [line(3.0)], "offset_ms": 0, "skip": True, "before": before},  # sung at once
+        {"lines": [], "offset_ms": 0, "skip": True, "before": before},  # no lyrics
+        {"lines": intro, "offset_ms": 0, "skip": True, "before": 0},
+    ]
+    assert run("intro", songs=songs) == [37.0, 37.5, 0, 0, 0, 42.0]
