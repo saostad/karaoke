@@ -9,13 +9,14 @@ import shutil
 import tempfile
 import threading
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from . import download, export, media, search, visuals
 from .config import Settings, data_dir
 from .db import DB, STEP_NAMES, VersionConflict
-from .language import LANGUAGES
+from .language import LANGUAGES, of_text
 from .lyrics import Lyrics, from_lrc, from_plain_text
 from .media import MEDIA_EXTS, MediaError, probe
 from .screens import ScreenOptions
@@ -53,6 +54,7 @@ class Service:
         self.pipeline = None  # set by attach_pipeline
         self.exporter = None  # set by export.Exporter
         self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
+        self._written_in: dict[str, tuple[int, str | None]] = {}  # song: (lyrics version, language)
         self.downloader = download  # swappable in tests (lookup/download)
 
     def attach_pipeline(self, pipeline) -> None:
@@ -242,6 +244,66 @@ class Service:
         for gone in self._searchable.keys() - {s["id"] for s in songs}:
             self._searchable.pop(gone, None)
         return [{"id": f.id, "line": f.line} for f in found]
+
+    # filters ---------------------------------------------------------------------------
+    def language_of(self, song: dict[str, Any]) -> str | None:
+        """The language a song is sung in: as found out when it was written down, or else by
+        the letters and words of its lyrics (songs from before languages, or typed ones)."""
+        if song["language"]:
+            return song["language"]
+        known = self._written_in.get(song["id"])
+        if known is None or known[0] != song["lyrics_version"]:
+            lyr = self.db.lyrics(song["id"]) if song["lyrics_version"] else None
+            text = " ".join(w["text"] for ln in lyr["data"]["lines"] for w in ln["words"]) \
+                if lyr else ""
+            known = (song["lyrics_version"], of_text(text))
+            self._written_in[song["id"]] = known
+        return known[1]
+
+    def filter_songs(self, songs: list[dict[str, Any]], language: str = "", singer: str = ""
+                     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The ready songs in a language (code) and by a singer (`singer_key`; "" = all), and
+        all songs that are not ready: their language is not known yet, and they show what
+        happens to a song just added. Also what can be chosen: {languages: [{code, name,
+        count}], singers: [{key, name, count}]}, each with the ready songs that the other
+        choice leaves."""
+        if language and language not in LANGUAGES:
+            raise ServiceError(f"language must be one of {', '.join(LANGUAGES)}")
+        ready = [s for s in songs if s["status"] == "ready"]
+        langs = {s["id"]: self.language_of(s) for s in ready}
+        keys = {s["id"]: singer_key(s["artist"]) for s in ready}
+        in_lang = [s for s in ready if not language or langs[s["id"]] == language]
+        spellings: dict[str, Counter[str]] = {}
+        for s in ready:
+            if keys[s["id"]]:
+                spellings.setdefault(keys[s["id"]], Counter())[s["artist"].strip()] += 1
+        # The spelling most of their songs have; with capitals rather than without.
+        name = {k: max(n, key=lambda w: (n[w], w != w.lower())) for k, n in spellings.items()}
+        songs_of = Counter(keys[s["id"]] for s in in_lang if keys[s["id"]])
+        counted = Counter(langs[s["id"]] for s in ready if not singer or keys[s["id"]] == singer)
+        choices = {
+            "languages": [{"code": c, "name": x.name, "count": counted[c]}
+                          for c, x in LANGUAGES.items() if counted[c] or c == language],
+            "singers": sorted(({"key": k, "name": name[k], "count": n}
+                               for k, n in songs_of.items()),
+                              key=lambda x: search.plain(x["name"])),
+        }
+        if singer and singer not in songs_of:  # none in this language: still the choice
+            choices["singers"].append({"key": singer, "name": name.get(singer, singer),
+                                       "count": 0})
+        shown = {s["id"] for s in in_lang if not singer or keys[s["id"]] == singer}
+        return [s for s in songs if s["status"] != "ready" or s["id"] in shown], choices
+
+    def set_info(self, song_id: str, title: Any, artist: Any) -> dict[str, Any]:
+        """Change a song's title and singer, as shown in the lists and searched for."""
+        self._song(song_id)
+        if not isinstance(title, str) or not title.strip():
+            raise ServiceError("The title can't be empty")
+        if artist is not None and not isinstance(artist, str):
+            raise ServiceError("The singer must be text")
+        title, artist = title.strip(), (artist or "").strip() or None
+        self.db.update_song(song_id, title=title, artist=artist)
+        return self._song(song_id)
 
     def get_song(self, song_id: str) -> dict[str, Any]:
         song = self._song(song_id)
@@ -712,6 +774,12 @@ class Service:
                   extra={"song_id": song_id, "files": left})
         return (f"The song was removed, but {len(left)} of its files could not be deleted "
                 f"(still in use?). You can delete them later from {Path(left[0]).parent}.")
+
+
+def singer_key(name: str | None) -> str:
+    """The same for every spelling of a singer's name that only differs in capitals, accents,
+    spaces or the forms of Persian letters: "Googoosh" and "googoosh"."""
+    return " ".join(search.words_of(name or ""))
 
 
 def _title_from(path: Path, tag_title: str | None, tag_artist: str | None

@@ -169,7 +169,14 @@ async function playOnScreen(id) {
 }
 
 // ---------- search ----------
-const songsUrl = (query) => (query.trim() ? `/api/songs?q=${encodeURIComponent(query)}` : "/api/songs");
+function songsUrl(query, filter = null) {
+  const p = new URLSearchParams();
+  if (query.trim()) p.set("q", query);
+  if (filter?.language) p.set("language", filter.language);
+  if (filter?.singer) p.set("singer", filter.singer);
+  const q = p.toString();
+  return q ? `/api/songs?${q}` : "/api/songs";
+}
 // The songs to show for an answer of songsUrl: [{ song, line }], the best first. line: the line
 // of the lyrics the song was found by.
 function foundSongs({ songs, found }) {
@@ -178,15 +185,15 @@ function foundSongs({ songs, found }) {
   return found.map((f) => ({ song: byId.get(f.id), line: f.line }));
 }
 // Search while typing: waits for a short pause, and drops answers that come after a newer one.
-function searcher(show, failed) {
+function searcher(show, failed, filter = null) {
   let turn = 0, timer = null;
   const ask = (query, wait = 150) => {
     const mine = ++turn;
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
-        const res = await api(songsUrl(query));
-        if (mine === turn) show(foundSongs(res), query);
+        const res = await api(songsUrl(query, filter));
+        if (mine === turn) show(foundSongs(res), query, res);
       } catch (e) { if (mine === turn) failed(e); }
     }, wait);
   };
@@ -201,6 +208,47 @@ function roomForKeyboard(box, list) {
   box.onfocus = () => { list.style.minHeight = "100vh"; box.parentElement.scrollIntoView({ block: "start", behavior: "smooth" }); };
   box.onblur = () => { if (!box.value) list.style.minHeight = ""; };
 }
+// ---------- filters ----------
+// Only the ready songs in a language and by a singer. Remembered on this device, for each page.
+function songFilter(page) {
+  let chosen = {};
+  try { chosen = JSON.parse(localStorageGet(`filter.${page}`, "{}")) || {}; } catch (e) {
+    console.warn("[karaoke] forgot an unreadable song filter", { page, fallback: true }, e);
+  }
+  return {
+    get language() { return chosen.language || ""; },
+    get singer() { return chosen.singer || ""; },
+    get on() { return !!(chosen.language || chosen.singer); },
+    set(language, singer) { chosen = { language, singer }; localStorageSet(`filter.${page}`, JSON.stringify(chosen)); },
+  };
+}
+// What a filter shows, in words: "Persian songs of Googoosh".
+function filterName(filter, filters) {
+  const lang = filters?.languages.find((x) => x.code === filter.language)?.name;
+  const singer = filters?.singers.find((x) => x.key === filter.singer)?.name;
+  return [lang ? `${lang} songs` : "Songs", singer && `of ${singer}`].filter(Boolean).join(" ");
+}
+const filterBar = (id) => `<div class="filters" id="${id}" hidden>
+  <select data-f="language" aria-label="Language of the songs to show"></select>
+  <select data-f="singer" aria-label="Singer of the songs to show" dir="auto"></select></div>`;
+// The two lists of filterBar. Returns show(filters) for each answer of the server.
+function filterControls(box, filter, changed) {
+  const [lang, singer] = box.querySelectorAll("select");
+  box.onchange = () => { filter.set(lang.value, singer.value); changed(); };
+  const fill = (select, html, value) => {
+    if (select.dataset.html !== html) { select.dataset.html = html; select.innerHTML = html; }
+    select.value = value;
+  };
+  return (filters) => {
+    if (!filters) return;  // an older server still running
+    box.hidden = !(filter.on || filters.languages.length > 1 || filters.singers.length > 1);
+    const opt = (value, text) => `<option value="${esc(value)}">${esc(text)}</option>`;
+    fill(lang, opt("", "All languages") + filters.languages.map((x) => opt(x.code, `${x.name} (${x.count})`)).join(""), filter.language);
+    fill(singer, opt("", "All singers") + filters.singers.map((x) => opt(x.key, `${x.name} (${x.count})`)).join(""), filter.singer);
+  };
+}
+const noneInFilter = (filter, filters) => `No ${esc(filterName(filter, filters).replace(/^Songs/, "songs"))} are ready. <button data-act="allSongs">Show all songs</button>`;
+
 const nothingFound = (query) => `No song found for “<span dir="auto">${esc(query.trim())}</span>”. Try part of the title, the singer, or words from the lyrics.`;
 const foundLine = (line) => (line ? `<div class="found small" dir="auto">“${esc(line)}”</div>` : "");
 
@@ -300,7 +348,7 @@ async function viewLibrary() {
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
-    ${searchBox("find")}
+    ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
   const songsEl = document.getElementById("songs");
@@ -314,13 +362,18 @@ async function viewLibrary() {
   let turn = 0, typing = null;
   find.oninput = () => { clearTimeout(typing); typing = setTimeout(refresh, 150); };
   roomForKeyboard(find, songsEl);
+  const filter = songFilter("songs");
+  const showFilters = filterControls(document.getElementById("filters"), filter, () => refresh());
+  let filters = null;
 
   async function refresh() {
     clearTimeout(timer);
     const asked = ++turn, query = find.value;
     try {
-      const res = await api(songsUrl(query)), { songs, runtime } = res;
+      const res = await api(songsUrl(query, filter)), { songs, runtime } = res;
       if (asked !== turn || !alive) return;  // typed on meanwhile
+      filters = res.filters;
+      showFilters(filters);
       aiBox.innerHTML = aiCard(runtime);
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
       const waiting = sessionGet("openWhenReady");
@@ -336,6 +389,7 @@ async function viewLibrary() {
       const list = res.found ? foundSongs(res) : lastFirst(songs, last).map((song) => ({ song, line: null }));
       const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
+        filter.on ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
         `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
       if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
       if (ended) {  // a song just ended: Enter sings it again
@@ -359,6 +413,7 @@ async function viewLibrary() {
   songsEl.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-act]");
     if (!btn) return;
+    if (btn.dataset.act === "allSongs") { filter.set("", ""); clearTimeout(timer); refresh(); return; }
     const id = btn.closest(".song").dataset.id;
     if (btn.dataset.act === "tv") { playOnScreen(id); return; }
     if (btn.dataset.act === "warnings") {
@@ -1352,6 +1407,7 @@ function backgroundPanel(song, button, panel, changed) {
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
+  filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
@@ -1465,7 +1521,8 @@ async function viewTvLibrary() {
       <div class="tvl-head">
         <header class="tvl-top">
           <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
-          <div class="tvl-right"><button class="tvl-find" id="tvFind">${icon("search")}Search</button>
+          <div class="tvl-right"><button class="tvl-find" id="tvFilter">${icon("filter")}<span id="tvFilterText">All songs</span></button>
+            <button class="tvl-find" id="tvFind">${icon("search")}Search</button>
             <div class="tvl-clock" id="tvClock">${clockText()}</div></div>
         </header>
         <section class="tvl-hero" id="hero"></section>
@@ -1474,6 +1531,7 @@ async function viewTvLibrary() {
     </div>
     <div class="tva" id="adder" role="dialog" aria-label="Add a new song" hidden></div>
     <div class="tvs" id="finder" role="dialog" aria-label="Find a song" hidden></div>
+    <div class="tvs tvf" id="picker" role="dialog" aria-label="Choose which songs to show" hidden></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
@@ -1578,6 +1636,41 @@ async function viewTvLibrary() {
 
   // "Search": letters on the left, the songs found on the right.
   const finder = document.getElementById("finder"), findBtn = document.getElementById("tvFind");
+  const picker = document.getElementById("picker"), filterBtn = document.getElementById("tvFilter");
+  const filter = songFilter("tv");
+  let filters = null;
+  function showFilterButton() {
+    document.getElementById("tvFilterText").textContent = filter.on ? filterName(filter, filters) : "All songs";
+    if (picking()) drawPicker();
+  }
+  // Filter: which songs to show, by language and singer, chosen with the remote.
+  const picking = () => !picker.hidden;
+  function drawPicker() {
+    const at = document.activeElement?.dataset;
+    const chip = (kind, value, text, count, chosen) => `<button class="tvk tvf-chip" data-kind="${kind}" data-v="${esc(value)}" aria-pressed="${chosen}" dir="auto">${esc(text)}${count === undefined ? "" : `<span>${count}</span>`}</button>`;
+    const langs = filters?.languages || [], singers = filters?.singers || [];
+    picker.innerHTML = `<div class="tvf-box"><h1>${icon("filter")}Show songs</h1>
+      <h2>Language</h2><div class="tvf-chips">${chip("language", "", "All languages", undefined, !filter.language)}${langs.map((x) => chip("language", x.code, x.name, x.count, x.code === filter.language)).join("")}</div>
+      <h2>Singer</h2><div class="tvf-chips">${chip("singer", "", "All singers", undefined, !filter.singer)}${singers.map((x) => chip("singer", x.key, x.name, x.count, x.key === filter.singer)).join("")}</div>
+      <button class="tva-done" id="tvfDone">Done</button></div>`;
+    const back = at?.kind ? [...picker.querySelectorAll(".tvf-chip")].find((c) => c.dataset.kind === at.kind && c.dataset.v === at.v) : null;
+    (back || picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector(".tvf-chip")).focus({ preventScroll: true });
+  }
+  function openPicker() { picker.hidden = false; drawPicker(); }
+  function closePicker() { picker.hidden = true; picker.innerHTML = ""; filterBtn.focus({ preventScroll: true }); }
+  filterBtn.onclick = openPicker;
+  picker.onclick = async (e) => {
+    if (e.target.closest("#tvfDone")) { closePicker(); return; }
+    const c = e.target.closest(".tvf-chip");
+    if (!c) return;
+    if (c.dataset.kind === "language") filter.set(c.dataset.v, filter.singer); else filter.set(filter.language, c.dataset.v);
+    await load();  // new counts, and the songs behind the panel
+  };
+  function pickerKey(e) {
+    const dir = DPAD[e.key];
+    if (dir) { e.preventDefault(); spatialMove(dir, ".tvf-chip, #tvfDone", picker); }
+    else if (e.key === "Escape") closePicker();
+  }
   const finding = () => !finder.hidden;
   let query = "", found = [], lastKeyEl = null;
   const ask = searcher((list) => {
@@ -1648,7 +1741,8 @@ async function viewTvLibrary() {
 
   // Back: closes what is open; far down in the list, goes up to the first song.
   window.karaokeBack = () => {
-    if (adding()) closeAdder();
+    if (picking()) closePicker();
+    else if (adding()) closeAdder();
     else if (finding()) closeFinder();
     else if (scroller.parentElement.classList.contains("deep")) (rows.querySelector(".tvc:not(.add)") || rows.querySelector(".tvc")).focus({ preventScroll: true });
     else return false;
@@ -1667,7 +1761,8 @@ async function viewTvLibrary() {
   async function load() {
     try {
       let seconds, perRow;
-      ({ songs, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api("/api/songs"));
+      ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api(songsUrl("", filter)));
+      showFilterButton();
       if (perRow) rows.style.setProperty("--per-row", perRow);
       if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
     } catch (e) {
@@ -1682,15 +1777,15 @@ async function viewTvLibrary() {
     showNews();
     const ready = lastFirst(songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at), last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
-    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)])]);
+    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
-    const onFindBtn = document.activeElement === findBtn;
+    const onFindBtn = document.activeElement === findBtn || document.activeElement === filterBtn || picking();
     const focusedId = (rows.contains(document.activeElement) && document.activeElement.dataset.id) || heroId || last;
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     rows.innerHTML = [
-      `<section class="tvl-row"><h2>${ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${count}</span></h2><div class="tvl-grid">${addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
+      `<section class="tvl-row"><h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2><div class="tvl-grid">${addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
       busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map((x) => card(x)).join("")}</div></section>` : "",
     ].join("");
     // Start on a song, not on "Add a new song" in front of it.
@@ -1709,12 +1804,16 @@ async function viewTvLibrary() {
       if (!document.activeElement?.closest?.(".tvk, .tvs .tvc")) (lastKeyEl?.isConnected ? lastKeyEl : finder.querySelector(".tvk")).focus();
       return;
     }
+    if (picking()) {
+      if (!picker.contains(document.activeElement)) (picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector("button"))?.focus();
+      return;
+    }
     if (document.activeElement?.closest?.(".tvl-rows .tvc, .tvl-find")) return;
     (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
   };
   window.addEventListener("focus", refocus);
   scroller.addEventListener("focusin", (e) => {
-    if (e.target === findBtn) return;
+    if (e.target === findBtn || e.target === filterBtn) return;
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
     showRow(c, "smooth");
@@ -1737,11 +1836,17 @@ async function viewTvLibrary() {
       return;
     }
     if (finding()) { finderKey(e); return; }
+    if (picking()) { pickerKey(e); return; }
     if (e.key === "BrowserSearch" || e.key === "/") { e.preventDefault(); openFinder(); return; }
     const dir = DPAD[e.key], el = document.activeElement;
     if (!dir) return;
     e.preventDefault();
-    if (el === findBtn) { if (dir === "down" || dir === "left") (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true }); return; }
+    if (el === findBtn || el === filterBtn) {
+      if (dir === "down") (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+      else if (dir === "left" && el === findBtn) filterBtn.focus({ preventScroll: true });
+      else if (dir === "right" && el === filterBtn) findBtn.focus({ preventScroll: true });
+      return;
+    }
     if (!rows.contains(el)) { refocus(); return; }
     const to = gridNext(dir, [...rows.querySelectorAll(".tvc")], el) || (dir === "up" ? findBtn : null);
     to?.focus({ preventScroll: true });
@@ -2332,11 +2437,16 @@ async function viewEditor(id) {
   const song = await api(`/api/songs/${id}`);
   const text = song.lyrics ? song.lyrics.data.lines.map((l) => l.words.map((w) => w.text).join(" ")).join("\n") : "";
   $app.innerHTML = `<div class="editor">
-    <div class="row"><a class="btn" href="#/">←</a><h1 dir="auto" style="margin:0">${esc(song.title)}</h1></div>
+    <div class="row"><a class="btn" href="#/">←</a><h1 dir="auto" style="margin:0" id="songTitle">${esc(song.title)}</h1></div>
     <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
     You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
     ${song.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}
     ${song.lyrics ? `<div class="muted small">Current: ${esc(provenance(song.lyrics))}</div>` : `<div class="notice">No lyrics yet.</div>`}
+    <form class="row lang-row" id="info"><label for="infoTitle">Title</label>
+      <input id="infoTitle" dir="auto" required value="${esc(song.title)}">
+      <label for="infoSinger">Singer</label>
+      <input id="infoSinger" dir="auto" value="${esc(song.artist || "")}" placeholder="Not known">
+      <button id="infoSave" hidden>Save</button></form>
     <div class="row lang-row"><label for="lang">Sung in</label>
       <select id="lang"><option value="">${song.language ? "Find out again" : "Not known yet"}</option>${Object.entries(song.languages).map(([c, n]) => `<option value="${c}" ${c === song.language ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
       <span class="muted small">${esc({ ai: "Recognized by listening.", human: "Chosen by you.", agent: "Chosen by an agent.", setting: "Chosen for all songs in Settings.", lyrics: "Recognized from the lyrics." }[song.language_source] || "")} Choosing another language writes the words down again.</span></div>
@@ -2365,6 +2475,21 @@ async function viewEditor(id) {
       if (e.status === 409 && json.expected_version) toast("These lyrics were changed elsewhere. Reload the page to see the latest version.", "err");
       else report(e, failed);
     }
+  };
+  // Title and singer, as listed and filtered by. Save appears once something changed.
+  const info = document.getElementById("info"), infoSave = document.getElementById("infoSave");
+  const infoTitle = document.getElementById("infoTitle"), infoSinger = document.getElementById("infoSinger");
+  info.oninput = () => { infoSave.hidden = infoTitle.value === song.title && infoSinger.value === (song.artist || ""); };
+  info.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const saved = await api(`/api/songs/${id}/info`, { method: "PUT", json: { title: infoTitle.value, artist: infoSinger.value } });
+      Object.assign(song, { title: saved.title, artist: saved.artist });
+      infoTitle.value = saved.title; infoSinger.value = saved.artist || "";
+      document.getElementById("songTitle").textContent = saved.title;
+      infoSave.hidden = true;
+      toast("Saved", "ok");
+    } catch (e) { report(e, "Could not save the title and singer"); }
   };
   document.getElementById("lang").onchange = async (ev) => {
     const name = ev.target.selectedOptions[0].textContent, code = ev.target.value || null;
@@ -2476,7 +2601,7 @@ async function viewRemote() {
     </div>
     <div class="ctl-group singer" id="rv">🎤 Singer ${singerControl(15)}</div>
     <div id="rback" hidden><h2>Background</h2><div class="card bg-picker"></div></div>
-    <h2>Play on big screen</h2>${searchBox("rfind")}<div class="songs" id="rsongs"></div>`;
+    <h2>Play on big screen</h2>${searchBox("rfind")}${filterBar("rfilters")}<div class="songs" id="rsongs"></div>`;
   const send = (m) => api("/api/remote", { json: m }).then((r) => {
     if (!r.delivered) toast("No screen is listening. Open Karaoke on the computer or the TV first.", "err");
   }).catch((e) => report(e, "Remote command failed"));
@@ -2490,19 +2615,25 @@ async function viewRemote() {
     clearTimeout(sending);
     sending = setTimeout(() => send({ action: "vocals", value: v / 100 }), 80);  // while sliding
   });
-  const all = await api("/api/songs"), { songs } = all;
+  const filter = songFilter("remote");
+  const all = await api(songsUrl("", filter)), { songs } = all;
   const list = document.getElementById("rsongs"), find = document.getElementById("rfind");
-  const showSongs = (found, query = "") => {
+  const showFilters = filterControls(document.getElementById("rfilters"), filter, () => ask(find.value, 0));
+  const showSongs = (found, query = "", res = all) => {
+    showFilters(res.filters);
     list.innerHTML = found.filter(({ song }) => song.status === "ready").map(({ song: s, line }) =>
       `<div class="song">${songPic(s)}<div class="info"><div class="title" dir="auto">${esc(s.title)}</div><div class="muted small" dir="auto">${esc(s.artist || "")}</div>${foundLine(line)}</div>
        <button data-id="${s.id}">Play there</button></div>`).join("")
-      || `<div class="muted">${query.trim() ? nothingFound(query) : "No ready songs yet."}</div>`;
+      || `<div class="muted">${query.trim() ? nothingFound(query) : filter.on ? noneInFilter(filter, res.filters) : "No ready songs yet."}</div>`;
   };
+  const ask = searcher(showSongs, (e) => report(e, "Could not search"), filter);
   showSongs(foundSongs(all));
-  const ask = searcher(showSongs, (e) => report(e, "Could not search"));
   find.oninput = () => ask(find.value);
   roomForKeyboard(find, list);
-  list.onclick = (e) => { const b = e.target.closest("button[data-id]"); if (b) playOnScreen(b.dataset.id); };
+  list.onclick = (e) => {
+    if (e.target.closest("[data-act=allSongs]")) { filter.set("", ""); ask(find.value, 0); return; }
+    const b = e.target.closest("button[data-id]"); if (b) playOnScreen(b.dataset.id);
+  };
   const now = document.getElementById("now"), rback = document.getElementById("rback");
   let picker = null, picked = null;  // for the song on the big screen
   const showPicker = (id) => {

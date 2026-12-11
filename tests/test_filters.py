@@ -1,0 +1,77 @@
+"""Choosing which songs to list: by the language they are sung in and by their singer."""
+
+from fastapi.testclient import TestClient
+
+from karaoke import server
+from karaoke.lyrics import from_plain_text
+from karaoke.service import singer_key
+
+
+def add(service, sid, artist, language=None, status="ready", lyrics=None):
+    service.db.add_song(sid, sid, artist, f"/{sid}.mp3", None, False, 60.0, status)
+    if language:
+        service.db.update_song(sid, language=language, language_source="ai")
+    if lyrics:
+        service.db.save_lyrics(sid, from_plain_text(lyrics).to_dict(), "human", None, None, None)
+
+
+def test_spellings_of_a_singer_are_one():
+    assert singer_key("Googoosh") == singer_key(" googoosh") == singer_key("GOOGOOSH")
+    assert singer_key("Céline Dion") == singer_key("Celine  Dion")
+    assert singer_key("Siavash") != singer_key("Siavash Ghomayshi")
+    assert singer_key(None) == singer_key("") == ""
+
+
+def test_songs_by_language_and_singer(service):
+    add(service, "pol", "Googoosh", "fa")
+    add(service, "panjereh", "googoosh", "fa")
+    add(service, "old", "Dariush", lyrics="بوی گندم")  # from before languages: by its letters
+    add(service, "heart", "Céline Dion", "en")
+    add(service, "infiel", "Marília Mendonça", "pt")
+    add(service, "new", "Googoosh", status="processing")  # language not known yet
+    with TestClient(server.create_app(service, start_pipeline=False)) as c:
+        def listed(**params):
+            res = c.get("/api/songs", params=params).json()
+            return sorted(s["id"] for s in res["songs"]), res["filters"]
+
+        ids, filters = listed()
+        assert len(ids) == 6
+        assert filters["languages"] == [{"code": "fa", "name": "Persian", "count": 3},
+                                        {"code": "en", "name": "English", "count": 1},
+                                        {"code": "pt", "name": "Portuguese", "count": 1}]
+        # The spelling with capitals; in the order of their names.
+        assert [(x["name"], x["count"]) for x in filters["singers"]] == [
+            ("Céline Dion", 1), ("Dariush", 1), ("Googoosh", 2), ("Marília Mendonça", 1)]
+
+        ids, filters = listed(language="fa")
+        assert ids == ["new", "old", "panjereh", "pol"]  # and the one being prepared
+        assert [x["name"] for x in filters["singers"]] == ["Dariush", "Googoosh"]
+
+        ids, filters = listed(singer="googoosh")
+        assert ids == ["new", "panjereh", "pol"]
+        assert filters["languages"] == [{"code": "fa", "name": "Persian", "count": 2}]
+
+        # A singer with no songs in the language is still the one chosen.
+        ids, filters = listed(language="en", singer="googoosh")
+        assert ids == ["new"]
+        assert filters["singers"][-1] == {"key": "googoosh", "name": "Googoosh", "count": 0}
+
+        # Searching looks only in the songs listed.
+        res = c.get("/api/songs", params={"q": "pol", "language": "en"}).json()
+        assert res["found"] == []
+        assert c.get("/api/songs", params={"language": "xx"}).status_code == 400
+
+
+def test_title_and_singer_can_be_changed(service):
+    add(service, "moein", "TaranehEnterprise", "fa")
+    with TestClient(server.create_app(service, start_pipeline=False)) as c:
+        url = "/api/songs/moein/info"
+        got = c.put(url, json={"title": " Safar ", "artist": " Moein "}).json()
+        assert (got["title"], got["artist"]) == ("Safar", "Moein")
+        res = c.get("/api/songs", params={"singer": "moein"}).json()
+        assert [s["id"] for s in res["songs"]] == ["moein"]
+        assert c.put(url, json={"title": "Safar", "artist": ""}).json()["artist"] is None
+        assert c.put(url, json={"title": "  ", "artist": "Moein"}).status_code == 400
+        assert c.put(url, json={"title": "Safar", "artist": 5}).status_code == 400
+        assert c.put("/api/songs/nope/info", json={"title": "x"}).status_code == 404
+    assert service.db.song("moein")["title"] == "Safar"

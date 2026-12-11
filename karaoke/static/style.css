@@ -67,6 +67,10 @@ h2 { font-size: 17px; margin: 24px 0 10px; }
 /* stays in reach while a long list scrolls */
 .finder { position: sticky; top: 57px; z-index: 5; margin-top: 16px; padding: 6px 0; scroll-margin-top: 57px; background: var(--bg); }
 .finder input { width: 100%; font-size: 16px; }
+.filters { display: flex; gap: 8px; margin-top: 6px; }
+.filters select { flex: 1 1 0; min-width: 0; }
+.filters[hidden], #infoSave[hidden] { display: none; }
+#info input { flex: 1 1 12rem; min-width: 0; }
 .found { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .songs { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .song { display: flex; gap: 12px; align-items: center; background: var(--panel);
@@ -382,6 +386,17 @@ body.tv .tvk:focus { background: var(--tv-text); color: var(--tv-bg); transform:
 .tvs-found .tvl-grid { --per-row: 3; padding: 1rem 4rem 1rem 2rem; }
 .tvs-note { padding: 14rem 6rem 0 4rem; text-align: center; font-size: 1.6rem; line-height: 1.6; color: var(--tv-muted); }
 .tvs-note.err { color: #ff9a9a; }
+
+/* "Filter": which songs to show */
+.tvf { justify-content: center; overflow-y: auto; scrollbar-width: none; }
+.tvf::-webkit-scrollbar { display: none; }
+.tvf-box { width: min(76rem, 90%); padding: 3rem 0; }
+.tvf-box h1 { display: flex; align-items: center; gap: 1rem; margin: 0; font-size: 2.2rem; font-weight: 800; }
+.tvf-box h2 { margin: 2rem 0 .9rem; font-size: 1.3rem; font-weight: 700; color: var(--tv-muted); }
+.tvf-chips { display: flex; flex-wrap: wrap; gap: .8rem; margin-bottom: 1rem; }
+body.tv .tvf-chip { height: 3.6rem; padding: 0 1.5rem; border-radius: 2rem; font-size: 1.45rem; }
+.tvf-chip span { margin-inline-start: .7rem; font-weight: 500; opacity: .6; }
+body.tv .tvf-chip[aria-pressed=true] { box-shadow: inset 0 0 0 .2rem var(--tv-text); }
 
 /* "Add a new song": the QR code for phones */
 .tva { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;

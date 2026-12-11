@@ -207,12 +207,14 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     # songs ---------------------------------------------------------------------------
     @app.get("/api/songs")
-    def list_songs(q: str = ""):
-        """q: also search, by title, singer or lyrics; found = [{id, line}], the best first."""
-        songs = svc.list_songs()
+    def list_songs(q: str = "", language: str = "", singer: str = ""):
+        """q: also search, by title, singer or lyrics; found = [{id, line}], the best first.
+        language (code) and singer (key): only their songs; filters: what can be chosen."""
+        songs, filters = svc.filter_songs(svc.list_songs(), language, singer)
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
         return {"songs": songs, "found": svc.search(q, songs) if q.strip() else None,
+                "filters": filters,
                 "runtime": pipeline.runtime.status,
                 "refresh_seconds": svc.settings["song_list_refresh_seconds"],
                 "tv_songs_per_row": svc.settings["tv_songs_per_row"]}
@@ -300,6 +302,12 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     async def process(song_id: str, req: Request):
         data = await body(req)
         return svc.process(song_id, data.get("from_step", "extract"))
+
+    @app.put("/api/songs/{song_id}/info")
+    async def put_info(song_id: str, req: Request):
+        """Body: {title, artist}. The song's title and singer, as listed and searched for."""
+        data = await body(req)
+        return svc.set_info(song_id, data.get("title"), data.get("artist"))
 
     @app.put("/api/songs/{song_id}/language")
     async def put_language(song_id: str, req: Request):

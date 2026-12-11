@@ -107,7 +107,7 @@ function singer() {
 async function typing() {
   const shown = [], api = (url) => new Promise((r) => setTimeout(() => r({ songs: [], found: [], url }), answers.shift()));
   const answers = input.typed.map(([, ms]) => ms);
-  const searcher = new Function("api", grab("const songsUrl", ";\n") + grab("function foundSongs(", "\n}\n") + grab("function searcher(", "\n}\n") + "return searcher;")(api);
+  const searcher = new Function("api", grab("function songsUrl(", "\n}\n") + grab("function foundSongs(", "\n}\n") + grab("function searcher(", "\n}\n") + "return searcher;")(api);
   const ask = searcher((_found, query) => shown.push(query), () => shown.push("failed"));
   for (const [query] of input.typed) { ask(query, 0); await new Promise((r) => setTimeout(r, 10)); }
   await new Promise((r) => setTimeout(r, 60));

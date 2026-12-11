@@ -310,6 +310,12 @@ Type in **Find a song** above the list (computer, phone, and the phone's Remote 
   same song (`karaoke/search.py` compares how words sound);
 - **words that are sung**, from the fourth letter on (Settings → Display). The line is shown.
 
+To list only the songs in one language or of one singer, choose them under the search box
+(computer and phone), or press **Filter** next to **Search** on the TV. Each screen remembers its
+choice. Songs being prepared are always listed. Spellings of a singer that differ only in
+capitals or accents count as one ("Googoosh" and "googoosh"); to fix a singer or a title, for
+example a channel's name instead of the singer's, edit it on the song's **✎ Lyrics** page.
+
 ### Files and videos
 
 Audio (`.mp3 .m4a .wav .flac .ogg .opus`) and video (`.mp4 .mkv .webm .mov`) both work.
@@ -442,7 +448,7 @@ another address, the TV goes back to looking and reconnects by itself.
 
 | Remote button | What it does |
 | --- | --- |
-| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** is above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
+| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** and **Filter** are above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |
