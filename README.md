@@ -311,8 +311,8 @@ Type in **Find a song** above the list (computer, phone, and the phone's Remote 
 - **words that are sung**, from the fourth letter on (Settings → Display). The line is shown.
 
 To list only the songs in one language or of one singer, choose them under the search box
-(computer and phone), or press **Filter** next to **Search** on the TV. Each screen remembers its
-choice. Songs being prepared are always listed. Spellings of a singer that differ only in
+(computer and phone), or press **Filter** next to **Search** on the TV: its songs are listed
+right under the choices, so ▼ to one and OK sings it. Each screen remembers its choice. Songs being prepared are always listed. Spellings of a singer that differ only in
 capitals or accents count as one ("Googoosh" and "googoosh"); to fix a singer or a title, for
 example a channel's name instead of the singer's, edit it on the song's **✎ Lyrics** page.
 

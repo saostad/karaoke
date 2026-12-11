@@ -388,11 +388,14 @@ body.tv .tvk:focus { background: var(--tv-text); color: var(--tv-bg); transform:
 .tvs-note.err { color: #ff9a9a; }
 
 /* "Filter": which songs to show */
-.tvf { justify-content: center; overflow-y: auto; scrollbar-width: none; }
+.tvf { --per-row: 4; display: block; overflow-y: auto; scrollbar-width: none; }
 .tvf::-webkit-scrollbar { display: none; }
-.tvf-box { width: min(76rem, 90%); padding: 3rem 0; }
+.tvf-box { padding: 3rem 4rem 0; }
+.tvf-head { display: flex; align-items: center; justify-content: space-between; }
 .tvf-box h1 { display: flex; align-items: center; gap: 1rem; margin: 0; font-size: 2.2rem; font-weight: 800; }
-.tvf-box h2 { margin: 2rem 0 .9rem; font-size: 1.3rem; font-weight: 700; color: var(--tv-muted); }
+.tvf-box h2 { display: flex; justify-content: space-between; margin: 2rem 0 .9rem; font-size: 1.3rem; font-weight: 700; color: var(--tv-muted); }
+.tvf-box h2 span { font-weight: 500; }
+.tvf-songs { padding-bottom: 4rem; }
 .tvf-chips { display: flex; flex-wrap: wrap; gap: .8rem; margin-bottom: 1rem; }
 body.tv .tvf-chip { height: 3.6rem; padding: 0 1.5rem; border-radius: 2rem; font-size: 1.45rem; }
 .tvf-chip span { margin-inline-start: .7rem; font-weight: 500; opacity: .6; }

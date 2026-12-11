@@ -1643,32 +1643,46 @@ async function viewTvLibrary() {
     document.getElementById("tvFilterText").textContent = filter.on ? filterName(filter, filters) : "All songs";
     if (picking()) drawPicker();
   }
-  // Filter: which songs to show, by language and singer, chosen with the remote.
+  // Filter: which songs to show, by language and singer, chosen with the remote. The songs
+  // it leaves are right below the choices: ▼ to one, OK sings it.
   const picking = () => !picker.hidden;
+  let pickerHtml = "";
   function drawPicker() {
     const at = document.activeElement?.dataset;
     const chip = (kind, value, text, count, chosen) => `<button class="tvk tvf-chip" data-kind="${kind}" data-v="${esc(value)}" aria-pressed="${chosen}" dir="auto">${esc(text)}${count === undefined ? "" : `<span>${count}</span>`}</button>`;
     const langs = filters?.languages || [], singers = filters?.singers || [];
-    picker.innerHTML = `<div class="tvf-box"><h1>${icon("filter")}Show songs</h1>
+    const ready = lastFirst(songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at), last);
+    const html = `<div class="tvf-box"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><button class="tva-done" id="tvfDone">Done</button></div>
       <h2>Language</h2><div class="tvf-chips">${chip("language", "", "All languages", undefined, !filter.language)}${langs.map((x) => chip("language", x.code, x.name, x.count, x.code === filter.language)).join("")}</div>
       <h2>Singer</h2><div class="tvf-chips">${chip("singer", "", "All singers", undefined, !filter.singer)}${singers.map((x) => chip("singer", x.key, x.name, x.count, x.key === filter.singer)).join("")}</div>
-      <button class="tva-done" id="tvfDone">Done</button></div>`;
-    const back = at?.kind ? [...picker.querySelectorAll(".tvf-chip")].find((c) => c.dataset.kind === at.kind && c.dataset.v === at.v) : null;
+      <h2>${ready.length ? `${esc(filterName(filter, filters))}<span>${ready.length} ${ready.length === 1 ? "song" : "songs"} · ▼ to choose one</span>` : "No songs are ready for this choice"}</h2></div>
+      ${ready.length ? `<div class="tvl-grid tvf-songs">${ready.map((x) => card(x)).join("")}</div>` : ""}`;
+    if (html === pickerHtml) return;  // the list refreshes every few seconds: keep the place
+    pickerHtml = html;
+    picker.innerHTML = html;
+    const back = at?.kind ? [...picker.querySelectorAll(".tvf-chip")].find((c) => c.dataset.kind === at.kind && c.dataset.v === at.v)
+      : at?.id ? picker.querySelector(`.tvc[data-id="${at.id}"]`) : null;
     (back || picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector(".tvf-chip")).focus({ preventScroll: true });
   }
-  function openPicker() { picker.hidden = false; drawPicker(); }
-  function closePicker() { picker.hidden = true; picker.innerHTML = ""; filterBtn.focus({ preventScroll: true }); }
+  function openPicker() { picker.hidden = false; pickerHtml = ""; drawPicker(); picker.scrollTop = 0; }
+  function closePicker() { picker.hidden = true; picker.innerHTML = ""; pickerHtml = ""; filterBtn.focus({ preventScroll: true }); }
   filterBtn.onclick = openPicker;
   picker.onclick = async (e) => {
     if (e.target.closest("#tvfDone")) { closePicker(); return; }
+    const song = e.target.closest(".tvc");
+    if (song) { sing(byId(song.dataset.id)); return; }
     const c = e.target.closest(".tvf-chip");
     if (!c) return;
     if (c.dataset.kind === "language") filter.set(c.dataset.v, filter.singer); else filter.set(filter.language, c.dataset.v);
-    await load();  // new counts, and the songs behind the panel
+    await load();  // new counts and songs, here and behind the panel
   };
+  picker.addEventListener("focusin", (e) => {
+    if (e.target.matches(".tvc")) e.target.scrollIntoView({ block: "center", behavior: "smooth" });
+    else picker.scrollTo({ top: 0, behavior: "smooth" });  // the choices are at the top
+  });
   function pickerKey(e) {
     const dir = DPAD[e.key];
-    if (dir) { e.preventDefault(); spatialMove(dir, ".tvf-chip, #tvfDone", picker); }
+    if (dir) { e.preventDefault(); spatialMove(dir, ".tvf-chip, #tvfDone, .tvc", picker); }
     else if (e.key === "Escape") closePicker();
   }
   const finding = () => !finder.hidden;
@@ -1763,7 +1777,7 @@ async function viewTvLibrary() {
       let seconds, perRow;
       ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api(songsUrl("", filter)));
       showFilterButton();
-      if (perRow) rows.style.setProperty("--per-row", perRow);
+      if (perRow) { rows.style.setProperty("--per-row", perRow); picker.style.setProperty("--per-row", perRow); }
       if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
     } catch (e) {
       rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the Karaoke server</h2><p>${esc(e.message)} Trying again…</p></div>`;
