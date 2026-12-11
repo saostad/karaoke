@@ -748,7 +748,10 @@ class StemPlayer {
   constructor(options) {
     this.ctx = new (window.AudioContext || window.webkitAudioContext)(options);
     this.gainI = this.ctx.createGain(); this.gainV = this.ctx.createGain();
-    this.gainI.connect(this.ctx.destination); this.gainV.connect(this.ctx.destination);
+    // All of it, for a fade-in: music and voice, whatever the Singer slider says.
+    this.gainAll = this.ctx.createGain(); this.gainAll.connect(this.ctx.destination);
+    this.gainI.connect(this.gainAll); this.gainV.connect(this.gainAll);
+    this.fadeIn = 0;  // seconds: the next start comes up from silence (once)
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
     this.onended = null;
     this.onerror = null;  // the sound stopped by itself (see TvStemPlayer)
@@ -784,11 +787,20 @@ class StemPlayer {
   }
   get time() { return this.playing ? this.ctx.currentTime - this.startedAt : this.offset; }
   setVocals(v) { this.gainV.gain.value = v; }
+  // The sound starts at `at` (the audio clock): full, or from silence over this.fadeIn seconds.
+  rampUp(at) {
+    const g = this.gainAll.gain;
+    g.cancelScheduledValues(0);
+    g.setValueAtTime(this.fadeIn > 0 ? 0 : 1, at);
+    if (this.fadeIn > 0) g.linearRampToValueAtTime(1, at + this.fadeIn);
+    this.fadeIn = 0;
+  }
   async play() {
     if (this.playing) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
     const at = this.ctx.currentTime + 0.05;
+    this.rampUp(at);
     this.sources = [["instrumental", this.gainI], ["vocals", this.gainV]].map(([k, g]) => {
       const s = this.ctx.createBufferSource(); s.buffer = this.buffers[k]; s.connect(g);
       s.start(at, Math.min(this.offset, s.buffer.duration)); return s;
@@ -904,6 +916,7 @@ class TvStemPlayer extends StemPlayer {
       if (run !== this.run) return;  // moved or closed meanwhile
       // On a whole sample, so the pieces are played as they are and not resampled.
       this.startedAt = (Math.ceil((this.ctx.currentTime + 0.05) * STEM_RATE) - begin) / STEM_RATE;
+      this.rampUp(this.startedAt + begin / STEM_RATE);
       this.playing = true;
       this.schedule(n, piece, begin);
       this.fill(run, begin);
@@ -2232,7 +2245,8 @@ async function viewPlayer(id) {
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
   // The start of the singing, a few seconds early (Settings → Display: skip the intro).
   const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);
-  function startOver() { seekTo(singStart()); }
+  // Songs come up from silence when they start, and when they start over.
+  function startOver() { player.fadeIn = cfg.fade_in_seconds; seekTo(singStart()); }
   function setVocals(v) {
     player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));
@@ -2392,6 +2406,7 @@ async function viewPlayer(id) {
   const prevCleanup = cleanup;
   cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
   const skipped = singStart();
+  player.fadeIn = cfg.fade_in_seconds;  // for the first ▶, whenever that is
   if (skipped) {
     seekTo(skipped);
     toast(`Skipped ${fmt(skipped)} of music before the singing. ⏪ goes back.`);

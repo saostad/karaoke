@@ -454,10 +454,14 @@ FIELDS: tuple[Field, ...] = (
           "Songs start a few seconds before the first words are sung (see below), instead of "
           "at the beginning of a long intro. Start over goes there too; ⏪ goes back into the "
           "intro.", group="Display"),
-    Field("skip_intro_seconds", "Start this long before the singing (s)", 5.0, "float",
-          "With the intro skipped: how many seconds of music play before the first words, so "
-          "everyone is ready. Songs whose singing starts sooner play from the beginning.",
-          min=0.0, max=60.0, group="Display"),
+    Field("skip_intro_seconds", "Start this long before the singing (s)", 10.0, "float",
+          "With the intro skipped: how many seconds of music play before the first words: the "
+          "fade-in below, then time for everyone to get ready. Songs whose singing starts "
+          "sooner play from the beginning.", min=0.0, max=60.0, group="Display"),
+    Field("fade_in_seconds", "Fade the music in over (s)", 3.0, "float",
+          "When a song starts, and on Start over, the music comes up from silence to its full "
+          "volume in this time, instead of starting loud. 0 starts at full volume.",
+          min=0.0, max=15.0, group="Display"),
     Field("countdown_enabled", "Count down before singing starts again", True, "bool",
           "After the intro and after each long instrumental part, the player counts down "
           "(3, 2, 1) where the lyrics are, with the next line right under it, so the singers "

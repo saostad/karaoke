@@ -20,7 +20,9 @@ async function song() {
   let wall = 0, timerId = 0;
   const timers = new Map();
   const later = (fn, ms) => { timers.set(++timerId, { fn, at: wall + ms / 1000 }); return timerId; };
-  const param = () => ({ value: 1, setValueAtTime() {}, linearRampToValueAtTime() {} });
+  // An AudioParam that keeps what is planned for it: [what, value, when].
+  const param = () => ({ value: 1, plan: [], cancelScheduledValues() { this.plan = []; },
+    setValueAtTime(v, t) { this.plan.push(["set", v, t]); }, linearRampToValueAtTime(v, t) { this.plan.push(["ramp", v, t]); } });
   const SAMPLES = Math.round(input.seconds * 44100), SKIP = 1105;
   const log = { plays: [], holds: 0, late: 0, ended: false, errors: [] };
   class Ctx {
@@ -53,6 +55,7 @@ async function song() {
   p.tracks = { instrumental: track(), vocals: track() };
   p.samples = SAMPLES; p.duration = SAMPLES / 44100;
   p.onended = () => { log.ended = true; }; p.onerror = (e) => log.errors.push(e.message);
+  p.fadeIn = input.fadeIn ?? 0;
   const settle = () => new Promise((r) => setImmediate(r));
   const until = async (end) => {
     for (;;) {
@@ -67,8 +70,17 @@ async function song() {
   };
   p.play();
   for (const [at, to] of input.seeks || []) { await until(at); p.seek(to); p.seek(to); log.plays = []; }
+  // The plan for the whole song's volume once each start has begun, and when the sound starts.
+  const volume = [];
+  if (input.restarts) {
+    await until(0.5); volume.push({ plan: p.gainAll.gain.plan, sound: p.startedAt });
+    for (const [at, fade] of input.restarts) {
+      await until(at); if (fade !== null) p.fadeIn = fade; p.seek(0);  // null: a plain move
+      await until(at + 0.5); volume.push({ plan: p.gainAll.gain.plan, sound: p.startedAt });
+    }
+  }
   await until(input.until ?? input.seconds + 30);
-  return { ...log, startedAt: p.startedAt, time: p.time, playing: p.playing, piece: 384 * 1152 };
+  return { ...log, volume, startedAt: p.startedAt, time: p.time, playing: p.playing, piece: 384 * 1152 };
 }
 
 // A video next to a song that moves 60 s ahead after 5 s. Each jump takes input.jump seconds,

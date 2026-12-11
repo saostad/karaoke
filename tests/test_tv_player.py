@@ -122,7 +122,7 @@ def test_singer_buttons_take_small_steps_when_the_voice_is_low():
 
 def test_songs_start_a_few_seconds_before_the_singing():
     before = FIELDS_BY_KEY["skip_intro_seconds"].default
-    assert FIELDS_BY_KEY["skip_intro"].default is True and before == 5.0
+    assert FIELDS_BY_KEY["skip_intro"].default is True and before == 10.0
 
     def line(*starts):
         return {"words": [{"text": "la", "start": t, "end": t + 0.5} for t in starts]}
@@ -136,4 +136,16 @@ def test_songs_start_a_few_seconds_before_the_singing():
         {"lines": [], "offset_ms": 0, "skip": True, "before": before},  # no lyrics
         {"lines": intro, "offset_ms": 0, "skip": True, "before": 0},
     ]
-    assert run("intro", songs=songs) == [37.0, 37.5, 0, 0, 0, 42.0]
+    assert run("intro", songs=songs) == [32.0, 32.5, 0, 0, 0, 42.0]
+
+
+def test_the_music_fades_in_when_a_song_starts_and_starts_over():
+    assert FIELDS_BY_KEY["fade_in_seconds"].default == 3.0
+    out = run("song", seconds=20, decode={}, fadeIn=3, restarts=[[8, 3], [12, None]], until=14)
+    first, again, seek = out["volume"]
+    for start in (first, again):  # from silence when the sound starts, to full 3 s later
+        sound = start["sound"]
+        assert start["plan"] == [["set", 0, pytest.approx(sound)],
+                                 ["ramp", 1, pytest.approx(sound + 3)]]
+    assert again["sound"] > first["sound"] + 7
+    assert seek["plan"] == [["set", 1, pytest.approx(seek["sound"])]]  # full volume
