@@ -874,6 +874,8 @@ class StemPlayer {
     this.onended = null;
     this.onerror = null;  // the sound stopped by itself (see TvStemPlayer)
     this.headphones = null;  // a HeadphoneMix while the singer uses headphones
+    this.taking = null;  // a VoiceTake while the singer is recorded
+    this.mine = null;  // the singer's recording, played with the song: { buffer, shift (s), input }
   }
   async download(urls, tell) {  // { track: its MP3 file }; tell(track, bytes so far, all bytes)
     const keys = Object.keys(urls);
@@ -926,13 +928,19 @@ class StemPlayer {
     this.sources[0].onended = () => {
       if (this.playing && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
     };
+    const from = this.offset - (this.mine?.shift || 0);
+    if (this.mine && from < this.mine.buffer.duration) {
+      const s = this.ctx.createBufferSource(); s.buffer = this.mine.buffer; s.connect(this.mine.input);
+      s.start(at + Math.max(0, -from), Math.max(0, from)); this.sources.push(s);
+    }
     this.startedAt = at - this.offset; this.playing = true;
+    this.taking?.started(at, this.startedAt);
     if (this.headphones) {
       this.headphones.ctx.resume().catch((e) => report(e, "The headphones could not start"));
       this.headphones.start();
     }
   }
-  stopSources() { this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
+  stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
   pause() { if (!this.playing) return; this.offset = this.time; this.stopSources(); this.playing = false; }
   seek(t) {
     const was = this.playing; this.pause();
@@ -1286,6 +1294,383 @@ function headphonePanel(player, button, panel) {
   };
 }
 
+// ---------- recording the singer ----------
+// Voice effects for recordings (Settings → Recording; config.py lists the same names). polish:
+// what a studio does to every voice: the rumble and boom out, clarity and air in, and an even
+// level. reverb: [seconds the room takes to go quiet, share]; echo: [seconds between repeats,
+// how much each repeat keeps, share]. The effect amount scales the shares.
+const VOICE_EFFECTS = {
+  none: { label: "No effects" },
+  studio: { label: "Studio", polish: true, reverb: [1.4, 0.18] },
+  hall: { label: "Concert hall", polish: true, reverb: [3.2, 0.35] },
+  echo: { label: "Echo", polish: true, reverb: [1.2, 0.12], echo: [0.34, 0.3, 0.3] },
+};
+const POLISH = [["highpass", 90, 0.7, 0], ["peaking", 300, 1, -2], ["peaking", 3500, 0.9, 3], ["highshelf", 10000, 0.7, 3]];  // type, Hz, Q, dB
+
+// A room for the voice: noise that dies away (60 dB in `seconds`), a little different in each
+// ear. Always the same noise, so a recording sounds the same every time it is played or saved.
+function roomSound(ctx, seconds) {
+  const rate = ctx.sampleRate, n = Math.ceil(seconds * rate), early = Math.round(0.015 * rate);
+  const room = ctx.createBuffer(2, n, rate);
+  let x = 0x9e3779b9;
+  for (let c = 0; c < 2; c++) {
+    const d = room.getChannelData(c);
+    for (let i = early; i < n; i++) {
+      x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+      d[i] = ((x >>> 0) / 2147483648 - 1) * Math.exp((-6.9 * (i - early)) / (n - early));
+    }
+  }
+  return room;
+}
+
+// The effect `name` as sound nodes: { input, output }. amount: 0…2, how much room and echo.
+function voiceChain(ctx, name, amount) {
+  const fx = VOICE_EFFECTS[name] || VOICE_EFFECTS.none;
+  const input = ctx.createGain(), output = ctx.createGain();
+  let last = input;
+  const add = (node) => { last.connect(node); last = node; return node; };
+  if (fx.polish) {
+    for (const [type, hz, q, db] of POLISH) {
+      const f = add(ctx.createBiquadFilter());
+      f.type = type; f.frequency.value = hz; f.Q.value = q; f.gain.value = db;
+    }
+    const c = add(ctx.createDynamicsCompressor());
+    c.threshold.value = -24; c.knee.value = 12; c.ratio.value = 4; c.attack.value = 0.005; c.release.value = 0.2;
+    add(ctx.createGain()).gain.value = 2;  // what the compressor took away (6 dB)
+  }
+  last.connect(output);
+  if (fx.reverb && amount > 0) {
+    const [seconds, share] = fx.reverb, room = ctx.createConvolver(), wet = ctx.createGain();
+    room.buffer = roomSound(ctx, seconds); wet.gain.value = share * amount;
+    last.connect(room); room.connect(wet); wet.connect(output);
+  }
+  if (fx.echo && amount > 0) {
+    const [seconds, keep, share] = fx.echo;
+    const delay = ctx.createDelay(2), dull = ctx.createBiquadFilter(), back = ctx.createGain(), wet = ctx.createGain();
+    delay.delayTime.value = seconds; dull.type = "lowpass"; dull.frequency.value = 3500;
+    back.gain.value = keep; wet.gain.value = share * amount;
+    last.connect(delay); delay.connect(dull); dull.connect(back); back.connect(delay); dull.connect(wet); wet.connect(output);
+  }
+  return { input, output };
+}
+
+// The singer's voice, recorded while the song plays: a sample for each moment of the song. A
+// part that is sung again replaces what was there.
+class VoiceTake {
+  constructor(seconds, rate) {
+    this.rate = rate; this.data = new Float32Array(Math.ceil(seconds * rate));
+    this.runs = [];  // { from, to, startedAt }: from `from` to `to` (context time), song time = context time − startedAt
+    this.spans = [];  // [from, to] of the song, in seconds: what was sung
+  }
+  started(from, startedAt) { this.runs.push({ from, to: Infinity, startedAt }); }
+  stopped(at) { for (const r of this.runs) if (r.to === Infinity) r.to = at; }
+  // Samples from the microphone, the first at context frame `frame`. The singer sang them
+  // `late` seconds earlier: what the speakers and the microphone delay the sound by.
+  add(frame, samples, late) {
+    const t0 = frame / this.rate - late, t1 = t0 + samples.length / this.rate;
+    for (const r of this.runs) {
+      const a = Math.max(t0, r.from), b = Math.min(t1, r.to);
+      if (b <= a) continue;
+      let part = samples.subarray(Math.round((a - t0) * this.rate), Math.round((b - t0) * this.rate));
+      let at = Math.round((a - r.startedAt) * this.rate);
+      if (at < 0) { part = part.subarray(-at); at = 0; }
+      part = part.subarray(0, Math.max(0, this.data.length - at));
+      if (!part.length) continue;
+      this.data.set(part, at);
+      this.mark(at / this.rate, (at + part.length) / this.rate);
+    }
+  }
+  mark(a, b) {
+    const all = [...this.spans, [a, b]].sort((x, y) => x[0] - y[0]), out = [];
+    for (const s of all) {
+      const end = out.at(-1);
+      if (end && s[0] <= end[1] + 0.01) end[1] = Math.max(end[1], s[1]); else out.push([...s]);
+    }
+    this.spans = out;
+  }
+  get sung() { return this.spans.reduce((sum, [a, b]) => sum + b - a, 0); }
+  get first() { return this.spans[0]?.[0] ?? 0; }
+  toBuffer(ctx) {
+    const b = ctx.createBuffer(1, this.data.length, this.rate);
+    b.copyToChannel(this.data, 0);
+    return b;
+  }
+}
+
+// Collects the microphone's sound with the context frame it came in at. Runs in the browser's
+// sound thread, from a blob, so it needs no file of its own on the website.
+const TAKE_CHUNK = 4096;  // samples sent at a time (85 ms)
+const TAKER = `registerProcessor("karaoke-taker", class extends AudioWorkletProcessor {
+  constructor() { super(); this.fresh(); }
+  fresh() { this.samples = new Float32Array(${TAKE_CHUNK}); this.n = 0; }
+  send() {
+    this.port.postMessage({ frame: this.frame, samples: this.samples.subarray(0, this.n) }, [this.samples.buffer]);
+    this.fresh();
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    if (this.n && currentFrame !== this.frame + this.n) this.send();
+    if (!this.n) this.frame = currentFrame;
+    this.samples.set(ch, this.n); this.n += ch.length;
+    if (this.n + ch.length > this.samples.length) this.send();
+    return true;
+  }
+});`;
+let takerUrl = null;
+const takerReady = new WeakMap();  // AudioContext → its addModule
+function addTaker(ctx) {
+  takerUrl ||= URL.createObjectURL(new Blob([TAKER], { type: "text/javascript" }));
+  if (!takerReady.has(ctx)) takerReady.set(ctx, ctx.audioWorklet.addModule(takerUrl));
+  return takerReady.get(ctx);
+}
+
+// The recording as heard: the music (and the original singer, as loud as 🎤 Singer) with the
+// voice through its effect, or the voice alone. Made faster than it plays.
+async function mixTake({ buffers, take, shift, effect, amount, voice, singer, music }) {
+  const rate = take.rate, ctx = new OfflineAudioContext(2, take.data.length, rate);
+  const limit = ctx.createDynamicsCompressor();  // no clipping where it all comes together
+  limit.threshold.value = -2; limit.knee.value = 0; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.1;
+  limit.connect(ctx.destination);
+  const play = (buffer, gain, at = 0, from = 0) => {
+    const s = ctx.createBufferSource(), g = ctx.createGain();
+    s.buffer = buffer; g.gain.value = gain; s.connect(g); g.connect(limit); s.start(at, from);
+    return g;
+  };
+  if (music) {
+    play(buffers.instrumental, 1);
+    if (singer > 0) play(buffers.vocals, singer);
+  }
+  const chain = voiceChain(ctx, effect, amount), out = ctx.createGain();
+  out.gain.value = voice; chain.output.connect(out); out.connect(limit);
+  const s = ctx.createBufferSource();
+  s.buffer = take.toBuffer(ctx); s.connect(chain.input); s.start(Math.max(0, shift), Math.max(0, -shift));
+  const mixed = await ctx.startRendering();
+  // The limiter lets the odd peak through: then all of it a little quieter, so nothing clips.
+  const chans = Array.from({ length: mixed.numberOfChannels }, (_, c) => mixed.getChannelData(c));
+  const peak = Math.max(...chans.map((d) => d.reduce((m, x) => Math.max(m, Math.abs(x)), 0)));
+  if (peak > MIX_PEAK) for (const d of chans) for (let i = 0; i < d.length; i++) d[i] *= MIX_PEAK / peak;
+  return mixed;
+}
+const MIX_PEAK = 0.98;  // the loudest a downloaded recording gets (1 = the most a file holds)
+
+// A sound file anyone can play: 16-bit WAV.
+function wavFile(buf) {
+  const ch = buf.numberOfChannels, n = buf.length, size = n * ch * 2, file = new ArrayBuffer(44 + size), v = new DataView(file);
+  const text = (at, s) => { for (let i = 0; i < s.length; i++) v.setUint8(at + i, s.charCodeAt(i)); };
+  text(0, "RIFF"); v.setUint32(4, 36 + size, true); text(8, "WAVE"); text(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, buf.sampleRate, true);
+  v.setUint32(28, buf.sampleRate * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true);
+  text(36, "data"); v.setUint32(40, size, true);
+  const out = new Int16Array(file, 44), chans = Array.from({ length: ch }, (_, c) => buf.getChannelData(c));
+  for (let i = 0, p = 0; i < n; i++) {
+    for (let c = 0; c < ch; c++, p++) {
+      const x = Math.max(-1, Math.min(1, chans[c][i]));
+      out[p] = x < 0 ? Math.round(x * 0x8000) : Math.round(x * 0x7fff);
+    }
+  }
+  return file;
+}
+
+// The player's ● button and panel: records the singer from the microphone while the song plays.
+// Afterwards the recording plays along with the song, with a voice effect, and can be
+// downloaded. It is kept only while the song is open. `ctl`: { play(), pause(), seek(t) } of
+// the player. Returns { isOpen(), hide(), toggle(), ended(), unsaved(), close() }.
+function recordPanel(player, button, panel, badge, song, cfg, ctl) {
+  const saved = (k, dflt) => localStorageGet(`record.${k}`, dflt);
+  const save = (k, v) => localStorageSet(`record.${k}`, String(v));
+  const choice = {
+    effect: VOICE_EFFECTS[saved("effect", "")] ? saved("effect", "") : cfg.record_effect,
+    amount: Number(saved("amount", cfg.record_effect_amount)),
+    voice: Number(saved("voice", cfg.record_voice_volume)),
+    shift: Number(saved("shift", "0")),  // ms: + plays the voice later
+    echo: saved("echo", cfg.record_echo_cancellation ? "1" : "0") === "1",
+    what: saved("what", "song"),
+    hear: true,
+  };
+  const unsupported = !navigator.mediaDevices?.getUserMedia
+    ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
+    : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
+  let take = null, mic = null, recording = false, starting = false, busy = false, keep = true, guessed = false, closed = false;
+  // The recording plays through: mineIn → the effect → mineOut → the speakers.
+  const mineIn = player.ctx.createGain(), mineOut = player.ctx.createGain();
+  mineOut.connect(player.gainAll);
+  let chain = null;
+  function effect() {
+    mineIn.disconnect(); chain?.output.disconnect();
+    chain = voiceChain(player.ctx, choice.effect, choice.amount / 100);
+    mineIn.connect(chain.input); chain.output.connect(mineOut);
+  }
+  const hearing = () => { mineOut.gain.value = choice.hear && !recording ? choice.voice / 100 : 0; };
+  effect(); hearing();
+  function again() { if (player.playing) ctl.seek(player.time); }  // the sound starts again with the change
+  function setMine() {
+    player.mine = take ? { buffer: take.toBuffer(player.ctx), shift: choice.shift / 1000, input: mineIn } : null;
+    again();
+  }
+  // The voice the microphone takes in now was sung this long ago.
+  function late() {
+    const track = mic?.stream.getAudioTracks()[0];
+    return (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + (track?.getSettings().latency || 0) - (player.headphones?.lead || 0);
+  }
+  function release(m) {
+    if (!m) return;
+    m.node.port.onmessage = null;
+    m.source.disconnect(); m.node.disconnect(); m.hush.disconnect();
+    m.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+  }
+  const beforeUnload = (e) => { if (take && !keep) e.preventDefault(); };
+  window.addEventListener("beforeunload", beforeUnload);
+
+  async function start() {
+    if (recording || starting || closed) return;
+    if (unsupported) { panel.hidden = false; show(); return; }
+    starting = true;
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: choice.echo, noiseSuppression: false, autoGainControl: false } });
+      await addTaker(player.ctx);
+      if (closed) { stream.getTracks().forEach((t) => t.stop()); return; }
+      const source = player.ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(player.ctx, "karaoke-taker"), hush = player.ctx.createGain();
+      hush.gain.value = 0; source.connect(node); node.connect(hush); hush.connect(player.ctx.destination);  // the browser runs only what is heard
+      const track = stream.getAudioTracks()[0], known = typeof track.getSettings().latency === "number" && "outputLatency" in player.ctx;
+      if (!known && !guessed) {
+        guessed = true;
+        console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
+      }
+      take ||= new VoiceTake(player.duration, player.ctx.sampleRate);
+      node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late());
+      mic = { stream, source, node, hush };
+      track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
+      recording = true; keep = false;
+      player.taking = take;
+      hearing(); panel.hidden = true; show();
+      if (player.playing) take.started(player.ctx.currentTime, player.startedAt);
+      else await ctl.play();
+    } catch (e) {
+      if (!mic) stream?.getTracks().forEach((t) => t.stop());
+      report(new Error(e.name === "NotAllowedError" ? "allow the microphone for this page in the browser's address bar, then try again"
+        : e.name === "NotFoundError" ? "no microphone is connected" : e.message), "Can't record");
+      if (recording) stop();
+    } finally { starting = false; }
+  }
+  function stop() {
+    if (!recording) return;
+    recording = false; player.taking = null; take.stopped(player.ctx.currentTime);
+    if (player.playing) ctl.pause();
+    const m = mic; mic = null;
+    show();
+    // What the microphone heard last is still on its way.
+    setTimeout(() => {
+      release(m);
+      if (closed) return;
+      setMine(); hearing();
+      panel.hidden = false; show();
+    }, (TAKE_CHUNK / player.ctx.sampleRate + late()) * 1000 + 200);
+  }
+  async function download() {
+    busy = true; show();
+    try {
+      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
+        voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([wavFile(mixed)], { type: "audio/wav" }));
+      a.download = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      keep = true;
+      toast("Your recording is in your downloads.", "ok");
+    } catch (e) { report(e, "Could not make the sound file"); } finally { busy = false; show(); }
+  }
+
+  function show() {
+    button.classList.toggle("live", recording);
+    button.classList.toggle("on", !!take && !recording);
+    button.innerHTML = icon(recording ? "stop" : "record");
+    const say = recording ? "Stop recording (R)" : "Record your singing (R)";
+    button.title = say; button.setAttribute("aria-label", say);
+    badge.hidden = !recording;
+    if (panel.hidden) return;
+    const head = `<h3>${take && !recording ? "Your recording" : "Record your singing"}</h3>`;
+    if (unsupported) { panel.innerHTML = `${head}<p>${unsupported}</p>`; return; }
+    if (recording) { panel.innerHTML = `${head}<p>Recording. Press ■ or R to stop.</p>`; return; }
+    if (!take) {
+      panel.innerHTML = `${head}
+        <p class="muted small">Sing along while the song plays: the microphone records your voice. Then hear yourself with the song, add a studio sound and download it.</p>
+        <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> The music comes from speakers: keep it out of the recording</label>
+        <p class="muted small">Headphones give the clearest recording, as the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the original voice isn't recorded too.</p>
+        <button class="primary" data-rec="start">${icon("record")} Start recording</button>`;
+      return;
+    }
+    const option = (v, label, now) => `<option value="${v}" ${v === now ? "selected" : ""}>${esc(label)}</option>`;
+    panel.innerHTML = `${head}
+      <p class="muted small">You sang ${fmt(take.sung)} of the song. Play it to hear yourself with the music.${keep ? "" : " It's kept only while this song is open: download it to keep it."}</p>
+      <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear my recording with the song</label>
+      <label>Effect <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
+      <label>Effect amount <input type="range" data-rec="amount" min="0" max="200" value="${choice.amount}" ${choice.effect === "none" ? "disabled" : ""}></label>
+      <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
+      <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
+        <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
+      ${guessed ? `<div class="notice">This browser doesn't tell how late its microphone is. If your voice is ahead of the music or behind it, move it with Timing.</div>` : ""}
+      <div class="ex-row"><select data-rec="what" aria-label="What to download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select>
+        <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${busy ? "Making the file…" : "Download"}</button></div>
+      <div class="ex-row"><button data-rec="listen">${icon("play")} From the start</button><button data-rec="start">${icon("record")} Record again</button><button data-rec="delete">Delete</button></div>
+      <p class="muted small">Record again sings over the song from where it is now: what you sing replaces that part.</p>`;
+  }
+  panel.onchange = (e) => {
+    const k = e.target.dataset.rec;
+    if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
+    if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
+    if (k === "what") { choice.what = e.target.value; save(k, choice.what); }
+  };
+  panel.oninput = (e) => {
+    const k = e.target.dataset.rec;
+    if (k !== "amount" && k !== "voice") return;
+    choice[k] = Number(e.target.value); save(k, choice[k]);
+    if (k === "amount") effect(); else hearing();
+  };
+  panel.onclick = (e) => {
+    const by = e.target.closest("[data-shift]")?.dataset.shift;
+    if (by) {
+      choice.shift = Math.max(-1000, Math.min(1000, choice.shift + Number(by))); save("shift", choice.shift);
+      if (player.mine) player.mine.shift = choice.shift / 1000;
+      again(); show();
+    }
+    const act = e.target.closest("[data-rec]")?.dataset.rec;
+    if (act === "start") start();
+    if (act === "save") download();
+    if (act === "listen") {
+      choice.hear = true; hearing(); panel.hidden = true; show();
+      ctl.seek(Math.max(0, take.first - 2));
+      if (!player.playing) ctl.play();
+    }
+    if (act === "delete" && (keep || confirm("Delete your recording? It isn't downloaded."))) {
+      take = null; keep = true; setMine(); show();
+    }
+  };
+  button.onclick = () => { if (recording) stop(); else { panel.hidden = !panel.hidden; show(); } };
+  show();
+  return {
+    isOpen: () => !panel.hidden,
+    hide: () => { panel.hidden = true; },
+    toggle: () => (recording ? stop() : start()),
+    // The song is over: a recording stops, and one that isn't downloaded keeps the player open.
+    ended: () => {
+      if (recording) { stop(); return true; }
+      return !!take && !keep;
+    },
+    unsaved: () => recording || (!!take && !keep),
+    close: () => {
+      if (closed) return;
+      closed = true;
+      if (take && !keep) toast("Your recording was not downloaded, so it's gone.", "err");
+      recording = false; player.taking = null; player.mine = null;
+      release(mic); mic = null;
+      window.removeEventListener("beforeunload", beforeUnload);
+    },
+  };
+}
+
 // "Save as video": an MP4 of the song with the lyrics in it, for playing without Karaoke. The
 // server makes it (karaoke/export.py), so this page can be left meanwhile.
 // `now` tells what the player is set to: { singer: 0..1, offset_ms }; `background`: its name.
@@ -1548,6 +1933,8 @@ const ICON = {
   list: "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z",
   mic: "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
   minus: "M19 13H5v-2h14v2z",
+  record: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
+  stop: "M6 6h12v12H6z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
@@ -2175,16 +2562,19 @@ async function viewPlayer(id) {
       ${WEB ? "" : `<a class="btn" href="#/edit/${id}">✎ Lyrics</a>`}
     </div>
     <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
+    <div class="rec-badge" id="recBadge" hidden>${icon("record")} Recording</div>
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
       <div class="hp-panel" id="exPanel" hidden></div>
       <div class="hp-panel" id="bgPanel" hidden></div>
+      <div class="hp-panel" id="recPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
         <button class="play-btn" id="play" disabled>▶</button>
         <span id="clock" class="muted small">0:00</span>
         <span class="spacer"></span>
         <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
+        <button class="fs-btn" id="rec" ${PHONE_APP ? "hidden" : ""}></button>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
@@ -2205,7 +2595,7 @@ async function viewPlayer(id) {
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, recorder = null;
   player.setVocals(savedVocals);
 
   // UI updates shared by the computer and TV layouts
@@ -2243,7 +2633,7 @@ async function viewPlayer(id) {
   }
   cleanup = () => {
     alive = false; stopUpNext(); backdrop.close(); backgrounds?.close();
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); player.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close(); player.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
     sendState(false, true);
@@ -2414,6 +2804,7 @@ async function viewPlayer(id) {
   }
   player.onended = async () => {
     showPlaying(); backdrop.pause();
+    if (recorder?.ended()) { sendState(true); return; }  // a recording to hear or download first
     if (autoNext && !panels().length && (TV || document.activeElement !== seekEl) && await playNext()) return;
     afterEnd();
   };
@@ -2454,7 +2845,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
-  const panels = () => [headphones, saving, backgrounds].filter((p) => p?.isOpen());
+  const panels = () => [headphones, saving, backgrounds, recorder].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -2525,10 +2916,15 @@ async function viewPlayer(id) {
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
     saving = WEB ? null : exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
     backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
-    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }) };
+    recorder = PHONE_APP ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
+      play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
+    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
+    stage.querySelector(".stage-top a[href='#/']").onclick = (e) => {
+      if (recorder?.unsaved() && !confirm("Leave this song? Your recording isn't downloaded, so it will be lost.")) e.preventDefault();
+    };
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
     let touch = false, at = "";
@@ -2585,6 +2981,7 @@ async function viewPlayer(id) {
     wake();
     if (e.code === "Space") { e.preventDefault(); toggle(); }
     if (e.code === "KeyF" && !e.repeat) toggleFullScreen();
+    if (e.code === "KeyR" && !e.repeat) recorder?.toggle();
     if (slider) return;  // the arrow keys move it
     if (e.code === "ArrowRight") seekTo(player.time + 5);
     if (e.code === "ArrowLeft") seekTo(player.time - 5);

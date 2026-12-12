@@ -37,6 +37,8 @@ class Field:
 
 # The animations of visuals.STYLES (tests/test_web.py checks they are the same).
 WEB_BACKGROUNDS = ("waves", "bars", "ring", "stars")
+# The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
+VOICE_EFFECTS = ("none", "studio", "hall", "echo")
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
                 "genius.com", "lyricstranslate.com", "navahang.com")
@@ -445,6 +447,22 @@ FIELDS: tuple[Field, ...] = (
     Field("autoplay_wait_seconds", "Autoplay: wait before the next song (seconds)", 8, "int",
           "Its name shows meanwhile, with Play now and Stop. 0 starts it at once.", min=0,
           max=60, group="Display"),
+    Field("record_effect", "Voice effect for recordings", "studio", "choice",
+          "How a singer recorded with the player's ● button sounds at first: none = just the "
+          "voice; studio = a clear, even voice in a small room; hall = a concert hall; echo = "
+          "the voice repeats. Each browser remembers what was last picked in the ● panel.",
+          choices=VOICE_EFFECTS, group="Recording"),
+    Field("record_effect_amount", "Effect amount (%)", 100, "int",
+          "How much room and echo the effect adds. 0 = only the clearer, even voice.",
+          min=0, max=200, group="Recording"),
+    Field("record_voice_volume", "Recorded voice volume (%)", 100, "int",
+          "How loud the recording is next to the music, when it plays and in the file.",
+          min=0, max=200, group="Recording"),
+    Field("record_echo_cancellation", "Keep the speakers' music out of recordings", False,
+          "bool", "For singing with the music on speakers: the browser takes out what the "
+          "microphone hears of them, which makes the voice a little less clear. With "
+          "headphones it isn't needed. Each browser remembers its own choice.",
+          group="Recording"),
     Field("songs_after_end", "Go back to the songs when a song ends", True, "bool",
           "The song that was just sung is the first one there, ready to be sung again. Off: the "
           "player stays open at the start of the song.", group="Display"),

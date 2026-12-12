@@ -1,0 +1,124 @@
+"""Recording the singer (karaoke/static/app.js, run with node): where the voice is placed in the
+song, the voice effects and the downloaded sound file."""
+
+import base64
+import json
+import shutil
+import struct
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from karaoke import config
+
+APP_JS = Path(__file__).resolve().parent.parent / "karaoke" / "static" / "app.js"
+
+SIM = Path(__file__).with_name("record_sim.js")
+
+
+def run(**job):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the page's JavaScript")
+    got = subprocess.run([node, str(SIM), str(APP_JS), json.dumps(job)],
+                         capture_output=True, text=True, encoding="utf-8")
+    assert got.returncode == 0, got.stderr
+    return json.loads(got.stdout)
+
+
+def take(*steps, seconds=30, rate=1000):
+    return run(take={"seconds": seconds, "rate": rate, "steps": list(steps)})
+
+
+def test_the_voice_lands_where_it_was_sung_in_the_song():
+    # The song plays from context time 10 at its 5th second. What the microphone brings in at
+    # 10.3 was sung 0.2 s earlier, at 10.1: the song's 5.1 s.
+    got = take({"started": [10, 5]}, {"add": [9900, 100, 0.5, 0.2]}, {"add": [10300, 100, 1, 0.2]})
+    assert got["runs"] == [[5100, 5200, 1]]  # the first part was sung before recording started
+    assert got["spans"] == [[5.1, 5.2]] and got["first"] == 5.1
+
+
+def test_pausing_and_moving_in_the_song_keeps_each_part_in_its_place():
+    got = take({"started": [10, 5]}, {"stopped": 11},  # the song's 5…6 s, then a pause
+               {"started": [12, -8]},  # moved: its 20th second plays at context time 12
+               {"add": [10900, 200, 1, 0]},  # 10.9…11.1: only until the pause
+               {"add": [11500, 100, 3, 0]},  # paused: nothing
+               {"add": [12000, 100, 2, 0]})
+    assert got["runs"] == [[5900, 6000, 1], [20000, 20100, 2]]
+    assert got["spans"] == [[5.9, 6.0], [20.0, 20.1]]
+
+
+def test_a_part_sung_again_replaces_what_was_there():
+    got = take({"started": [0, 0]}, {"add": [2000, 1000, 1, 0]}, {"stopped": 4},
+               {"started": [10, 7.5]}, {"add": [10000, 1000, 2, 0]})  # 2.5…3.5 s again
+    assert got["runs"] == [[2000, 2500, 1], [2500, 3500, 2]]
+    assert got["sung"] == pytest.approx(1.5)
+
+
+def test_nothing_is_written_past_the_end_of_the_song():
+    got = take({"started": [0, 0]}, {"add": [1900, 300, 1, 0]}, seconds=2)
+    assert got["runs"] == [[1900, 2000, 1]]
+
+
+def test_the_effects_are_the_ones_settings_offer():
+    assert run()["effects"] == list(config.VOICE_EFFECTS)
+    field = next(f for f in config.FIELDS if f.key == "record_effect")
+    assert field.choices == config.VOICE_EFFECTS and field.default in config.VOICE_EFFECTS
+
+
+def paths(got, a, b, seen=()):
+    """Every route through the graph from node a to node b (cycles taken once)."""
+    if a == b:
+        return [[b]]
+    return [[a, *p] for n in got["graph"][a]["to"] if n not in seen
+            for p in paths(got, n, b, (*seen, a))]
+
+
+def test_no_effects_leaves_the_voice_as_it_is():
+    got = run(chain={"name": "none", "amount": 1})
+    assert paths(got, got["input"], got["output"]) == [[got["input"], got["output"]]]
+
+
+def test_the_studio_voice_is_cleaned_up_and_sounds_in_a_room():
+    got = run(chain={"name": "studio", "amount": 1})
+    kinds = [[got["graph"][n]["kind"] for n in p] for p in paths(got, got["input"], got["output"])]
+    straight = ["gain", "filter", "filter", "filter", "filter", "compressor", "gain", "gain"]
+    assert sorted(kinds) == sorted([straight, straight[:-1] + ["room", "gain", "gain"]])
+    room = next(n for n in got["graph"] if n["kind"] == "room")["room"]
+    assert room[0] == 1400 and room[2] < room[1] / 500  # 1.4 s that die away
+    wet = [i for i, n in enumerate(got["graph"]) if n["kind"] == "gain" and n["gain"] == 0.18]
+    assert next(n for n in got["graph"] if n["kind"] == "room")["to"] == wet
+
+
+def reach(got, a):
+    seen, todo = set(), [a]
+    while todo:
+        for m in got["graph"][todo.pop()]["to"]:
+            if m not in seen:
+                seen.add(m)
+                todo.append(m)
+    return seen
+
+
+def test_the_echo_repeats_and_amount_zero_leaves_out_room_and_echo():
+    got = run(chain={"name": "echo", "amount": 2})
+    delay = next(i for i, n in enumerate(got["graph"]) if n["kind"] == "delay")
+    assert got["graph"][delay]["delay"] == 0.34
+    assert delay in reach(got, delay) and got["output"] in reach(got, delay)  # comes round again
+    wet = [n["gain"] for n in got["graph"] if n["kind"] == "gain" and n["gain"] in (0.24, 0.6)]
+    assert sorted(wet) == [0.24, 0.6]  # room and echo shares, twice as much
+    dry = run(chain={"name": "echo", "amount": 0})
+    assert {n["kind"] for n in dry["graph"]} == {"gain", "filter", "compressor"}
+
+
+def test_the_download_is_a_wav_file_any_player_reads():
+    got = run(wav={"rate": 8000, "channels": [[0.5, -1, 2], [0, -0.25, -3]]})
+    data = base64.b64decode(got["wav"])
+    riff, size, wave, fmt, fmt_size, pcm, ch, rate, per_second, block, bits, tag, n = struct.unpack(
+        "<4sI4s4sIHHIIHH4sI", data[:44])
+    assert (riff, wave, fmt, tag) == (b"RIFF", b"WAVE", b"fmt ", b"data")
+    assert (size, fmt_size, pcm, ch, rate, per_second, block, bits, n) == (
+        36 + 12, 16, 1, 2, 8000, 32000, 4, 16, 12)
+    # left, right in turn; out-of-range sound is held at the loudest a file can be
+    assert struct.unpack("<6h", data[44:]) == (16384, 0, -32768, -8192, 32767, -32768)

@@ -392,6 +392,35 @@ press **Earlier**. It works in Chrome and Edge on the computer that runs Karaoke
 **Open Karaoke**). Chrome asks for the microphone, because it shows sound outputs only to pages
 that may use it; Karaoke doesn't listen.
 
+### Record your singing
+
+Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. The song plays and
+the microphone records your voice, with the lyrics as usual. A red **● Recording** stays on screen
+while it records. Press **■** or R to stop. Then:
+
+- **Play** the song to hear yourself with the music, or press **From the start**.
+- **Effect**: **Studio** (a clearer, even voice in a small room), **Concert hall**, **Echo** or
+  **No effects**. You can change it while you listen. **Effect amount** sets how much room and
+  echo there is, and **My voice** sets how loud you are next to the music.
+- **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
+  allows for the delay of the speakers and the microphone where the browser reports it.
+- **Download** saves a WAV file: the song with your voice (and the original singer, as loud as
+  🎤 Singer), or only your voice.
+- **Record again** records from where the song is now. What you sing replaces that part, so you
+  can redo one line without redoing the whole song.
+
+A recording stays in the browser only while that song is open, so download it to keep it.
+Karaoke asks before you leave a recording you haven't downloaded. Headphones give the cleanest
+recording, because the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the
+original voice isn't recorded too, and tick **The music comes from speakers** to have the browser
+take the music out (the voice gets a little less clear).
+
+Browsers allow the microphone only on a secure page. That means the computer that runs Karaoke
+(**Open Karaoke**, or `http://localhost:8765`) or the web player on your website. It isn't
+available on another device that opens the computer's address, and it isn't in the phone app.
+Settings → Recording sets the effect, effect amount and voice volume a new recording starts with.
+Each browser remembers what you last chose.
+
 ### Background
 
 The **Background** button (the picture icon at the bottom right of the player) changes what is behind

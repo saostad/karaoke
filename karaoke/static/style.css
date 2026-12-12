@@ -210,6 +210,21 @@ body.guest main { max-width: 560px; }
 @media (max-width: 480px) { .controls .row { column-gap: 8px; } .fs-btn { width: 38px; } }
 #hp.on, #ex.on { color: var(--ok); }
 #hp.bad { color: var(--warn); }
+/* ● Record: red and beating while it records; green when there is a recording to hear. */
+#rec.on { color: var(--ok); }
+#rec.live, .rec-badge { color: #ff4d5e; }
+#rec.live, .rec-badge .ic { animation: rec-beat 1.2s ease-in-out infinite; }
+@keyframes rec-beat { 50% { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { #rec.live, .rec-badge .ic { animation: none; } }
+/* While the bars are hidden, so the singer still sees it records. */
+.rec-badge { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex;
+  align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: rgb(0 0 0 / .55); pointer-events: none; opacity: 0; transition: opacity .3s; }
+.stage.idle .rec-badge { opacity: 1; }
+.rec-badge[hidden] { display: none; }
+.hp-panel .rec-check { display: flex; gap: 8px; }
+.hp-panel .rec-check input { width: auto; }
+.ex-row button .ic { vertical-align: -2px; }
 .hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }

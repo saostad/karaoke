@@ -55,6 +55,7 @@ PLAYER_SETTINGS = (
     "visual_strength", "visual_tv_fps", "visual_tv_width", "visual_width",
     "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
+    "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
 )
 
 
