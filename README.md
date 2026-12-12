@@ -363,6 +363,12 @@ When a song ends, the song list comes back with that song first and selected: pr
 TV) to sing it again, or choose another one or **Add a new song**. Full screen stays on. Settings →
 Display → Go back to the songs when a song ends.
 
+**Autoplay** (the player's ⏭ button) plays the next song when one ends: the next one down in the
+list you picked it from (search results and filters included), and after the last one the first.
+Its name shows for a few seconds first, with **Play now** and **Stop** (Stop: back to the songs).
+Each screen remembers whether it is on; Settings → Display sets how it starts and how long to wait.
+It works on the web player too.
+
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
 and only the next lines stay, dimmed (both times are in Settings → Display).
 

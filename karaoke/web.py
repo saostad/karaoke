@@ -54,7 +54,7 @@ PLAYER_SETTINGS = (
     "songs_after_end", "tv_controls_hide_seconds", "video_ahead_mb", "visual_fps",
     "visual_strength", "visual_tv_fps", "visual_tv_width", "visual_width",
     "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
-    "tv_songs_per_row", "open_player_when_ready",
+    "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
 )
 
 

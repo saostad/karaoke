@@ -106,6 +106,21 @@ const routes = [
 ];
 
 let songEnded = false;  // the player closed because its song was over: the list starts on it
+
+// Autoplay: the songs in the order the list shows them (search results, filter), without the one
+// sung last moved to the top, so the song after this one is the next one down.
+function keepPlayOrder(songs) { sessionSet("playOrder", JSON.stringify(songs.map((x) => x.id))); }
+async function songAfter(id) {
+  let order = null;
+  try { order = JSON.parse(sessionGet("playOrder") || "null"); } catch (e) { console.warn("[karaoke] autoplay order unreadable", e); }
+  if (!Array.isArray(order) || !order.includes(id)) {  // opened from elsewhere: all the songs, newest first
+    const { songs } = await api("/api/songs");
+    order = songs.filter((x) => x.status === "ready").map((x) => x.id);
+  }
+  const at = order.indexOf(id);
+  const next = order[(at + 1) % order.length];
+  return next && next !== id ? api(`/api/songs/${next}`) : null;  // after the last one: the first
+}
 // The song that was opened last comes first in the list, ready to be sung again.
 function lastFirst(songs, id) {
   return [...songs.filter((s) => s.id === id), ...songs.filter((s) => s.id !== id)];
@@ -400,6 +415,7 @@ async function viewLibrary() {
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
       const list = res.found ? foundSongs(res) : lastFirst(songs, last).map((song) => ({ song, line: null }));
+      keepPlayOrder((res.found ? list.map((x) => x.song) : songs).filter((x) => x.status === "ready"));
       const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
         filter.on ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
@@ -1515,6 +1531,7 @@ function backgroundPanel(song, button, panel, changed) {
 const ICON = {
   filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
+  next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
   rew: "M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z",
@@ -1895,7 +1912,9 @@ async function viewTvLibrary() {
       return;
     }
     showNews();
-    const ready = lastFirst(songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at), last);
+    const inOrder = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
+    keepPlayOrder(inOrder);
+    const ready = lastFirst(inOrder, last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
@@ -2134,6 +2153,7 @@ async function viewPlayer(id) {
           <b id="offVal"></b>
           <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
         <button class="tvb" data-tv="back" id="backBtn">${icon("background")}</button>
+        <button class="tvb" data-tv="auto" id="auto">${icon("next")}</button>
       </div>
     </div>
     <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><b id="ready"></b><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
@@ -2160,6 +2180,7 @@ async function viewPlayer(id) {
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
+        <button class="fs-btn" id="auto">${icon("next")}</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
       </div>
@@ -2212,7 +2233,7 @@ async function viewPlayer(id) {
     } catch (e) { if (alive) report(e, "Could not change the background"); }
   }
   cleanup = () => {
-    alive = false; backdrop.close(); backgrounds?.close();
+    alive = false; stopUpNext(); backdrop.close(); backgrounds?.close();
     cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); player.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
@@ -2324,8 +2345,56 @@ async function viewPlayer(id) {
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
-  player.onended = () => {
-    showPlaying(); backdrop.pause();
+  // Autoplay: on this screen, as chosen here with its button, else as in Settings → Display.
+  let autoNext = localStorageGet("autoplay", cfg.autoplay_next ? "1" : "0") === "1", upNext = null;
+  function showAuto() {
+    const b = $("auto"), say = `Autoplay ${autoNext ? "on" : "off"}`;
+    b.setAttribute("aria-pressed", autoNext);
+    b.setAttribute("aria-label", say);
+    if (TV) b.dataset.label = say; else b.title = `${say}: ${autoNext ? "the next song plays" : "nothing plays"} when this one ends`;
+  }
+  function toggleAuto() {
+    autoNext = !autoNext;
+    localStorageSet("autoplay", autoNext ? "1" : "0");
+    showAuto();
+    if (!autoNext) stopUpNext();
+    if (!TV) toast(autoNext ? "Autoplay on: the next song plays when this one ends." : "Autoplay off.");
+  }
+  showAuto();
+  function stopUpNext() {
+    if (!upNext) return;
+    clearInterval(upNext.timer); upNext.el.remove(); upNext = null;
+  }
+  // "Next: <song> in 5…", with Play now and Stop. Stop: what happens without autoplay.
+  async function playNext() {
+    let next;
+    try { next = await songAfter(id); } catch (e) {
+      report(e, "Autoplay: could not find the next song");
+      return false;
+    }
+    if (!next || !alive) return false;
+    let left = Math.ceil(cfg.autoplay_wait_seconds);
+    const go = () => { stopUpNext(); playNow = next.id; location.hash = `#/play/${next.id}`; };
+    if (!left) { go(); return true; }
+    const el = document.createElement("div");
+    el.className = "up-next";
+    el.innerHTML = `<div class="muted small">Next song</div><div class="up-title" dir="auto">${esc(next.title)}</div>
+      <div class="muted small" dir="auto">${esc(next.artist || "")}</div>
+      <div class="row"><button class="primary" data-up="now">${icon("play")} Play now <span class="up-left">${left}</span></button><button data-up="stop">Stop</button></div>`;
+    stage.append(el);
+    upNext = { el, timer: setInterval(() => {
+      left -= 1;
+      if (left <= 0) go(); else el.querySelector(".up-left").textContent = left;
+    }, 1000) };
+    el.onclick = (ev) => {
+      const b = ev.target.closest("[data-up]");
+      if (!b) return;
+      if (b.dataset.up === "now") go(); else { stopUpNext(); afterEnd(); }
+    };
+    el.querySelector("[data-up=now]").focus();
+    return true;
+  }
+  function afterEnd() {
     // Back to the songs, unless someone is using a panel or moving the slider here.
     if (cfg.songs_after_end && !panels().length && (TV || document.activeElement !== seekEl)) {
       songEnded = true; location.hash = "#/";
@@ -2333,6 +2402,11 @@ async function viewPlayer(id) {
     }
     sendState(true);
     if (TV) showBar("[data-tv=restart]");
+  }
+  player.onended = async () => {
+    showPlaying(); backdrop.pause();
+    if (autoNext && !panels().length && (TV || document.activeElement !== seekEl) && await playNext()) return;
+    afterEnd();
   };
   player.onerror = (e) => { showPlaying(); backdrop.pause(); report(e, "Playback failed"); };
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
@@ -2370,7 +2444,7 @@ async function viewPlayer(id) {
 
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
-  const onBars = (el) => !!el.closest(".stage-top, .controls");
+  const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
   const panels = () => [headphones, saving, backgrounds].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
@@ -2406,6 +2480,7 @@ async function viewPlayer(id) {
     early: () => nudgeOffset(-100),
     late: () => nudgeOffset(100),
     back: nextBackground,
+    auto: toggleAuto,
   };
   async function nextBackground() {
     try {
@@ -2429,6 +2504,7 @@ async function viewPlayer(id) {
       if (b.dataset.tv !== "songs") showBar();
     };
     window.karaokeBack = () => {
+      if (upNext) { stopUpNext(); afterEnd(); return true; }
       if (barOpen() && player.playing) { hideBar(); return true; }
       location.hash = "#/"; return true;
     };
@@ -2443,6 +2519,7 @@ async function viewPlayer(id) {
     const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
+    $("auto").onclick = toggleAuto;
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
     let touch = false, at = "";
@@ -2468,6 +2545,14 @@ async function viewPlayer(id) {
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   const onKey = (e) => {
+    if (upNext) {  // "Next song": its buttons take the keys; OK or Enter presses the one in focus
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        const bs = [...upNext.el.querySelectorAll("button")];
+        bs[(bs.indexOf(document.activeElement) + 1) % bs.length].focus();
+      } else if (e.key === "Escape") { stopUpNext(); afterEnd(); }
+      return;
+    }
     const slider = e.target.matches?.("input[type=range]");  // TV app sends media keys to document
     if (!slider && e.target.matches?.("input, textarea, select")) return;
     if (e.key === "MediaPlayPause" || e.key === "MediaPlay" || e.key === "MediaPause") { e.preventDefault(); toggle(); return; }

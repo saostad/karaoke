@@ -519,3 +519,16 @@ body.tv .toast { font-size: 1.2rem; padding: .8rem 1.6rem; border-radius: 2rem; 
 .requests { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }
 .request { display: flex; gap: 8px; align-items: flex-start; padding-top: 10px; border-top: 1px solid var(--line); }
 .request .info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* Autoplay (app.js playNext): the next song's name over the stage, and the ⏭ button when on */
+.up-next { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 30;
+  width: min(92vw, 460px); padding: 16px 20px; border-radius: 16px; text-align: center;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
+.up-next .up-title { font-size: 1.3em; font-weight: 700; margin: 4px 0 2px; overflow-wrap: anywhere; }
+.up-next .row { justify-content: center; gap: 10px; margin-top: 12px; }
+.up-next button { display: inline-flex; align-items: center; gap: 6px; }
+.up-next .ic { width: 1.1em; height: 1.1em; }
+.up-left { opacity: .8; font-variant-numeric: tabular-nums; }
+.tvp .up-next { font-size: 1.6rem; }
+.tvp .up-next button:focus { background: var(--tv-text); color: var(--tv-bg); }
+#auto[aria-pressed="false"] { opacity: .45; }

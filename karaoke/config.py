@@ -438,6 +438,13 @@ FIELDS: tuple[Field, ...] = (
           "On a computer or phone, the player's buttons, the song's name and the mouse pointer "
           "hide after this long while a song plays. Move the mouse or tap the screen to show "
           "them again. 0 keeps them on screen.", min=0.0, max=60.0, group="Display"),
+    Field("autoplay_next", "Autoplay: play the next song when one ends", False, "bool",
+          "The next one down in the list the song was picked from (search results and filters "
+          "included); after the last, the first. Each screen can turn it on or off with the "
+          "player's ⏭ button, which it remembers.", group="Display"),
+    Field("autoplay_wait_seconds", "Autoplay: wait before the next song (seconds)", 8, "int",
+          "Its name shows meanwhile, with Play now and Stop. 0 starts it at once.", min=0,
+          max=60, group="Display"),
     Field("songs_after_end", "Go back to the songs when a song ends", True, "bool",
           "The song that was just sung is the first one there, ready to be sung again. Off: the "
           "player stays open at the start of the song.", group="Display"),
