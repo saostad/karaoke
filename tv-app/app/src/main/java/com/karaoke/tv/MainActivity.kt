@@ -139,6 +139,25 @@ class MainActivity : Activity() {
         if (mode == Mode.BLOCKED && mayUseNetwork()) search() // allowed in the phone's settings
     }
 
+    /** Back in the app: the page may play again (it waits for OK or ▶; nothing starts by itself). */
+    override fun onStart() {
+        super.onStart()
+        web.onResume()
+        if (connected) tellPageAway(false) // not a page left under "Lost the Karaoke server"
+    }
+
+    /** Left the app (Home, another app, the screen went off): like any other app, the song
+     *  pauses and nothing plays in the background. */
+    override fun onStop() {
+        tellPageAway(true)
+        web.onPause()
+        super.onStop()
+    }
+
+    /** window.karaokeAway in karaoke/static/app.js: pause, and start nothing until back. */
+    private fun tellPageAway(away: Boolean) =
+        web.evaluateJavascript("window.karaokeAway && window.karaokeAway($away)", null)
+
     // Android 17 and newer ask the user before an app may reach devices on the local network.
     private fun mayUseNetwork() = Build.VERSION.SDK_INT < 37 ||
         checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
@@ -509,6 +528,7 @@ class MainActivity : Activity() {
         val myAttempt = ++attempt
         stopDiscovery()
         if (lost) {
+            tellPageAway(true) // the page stays under the panel: it must not play on unseen
             showPanel("Lost the Karaoke server",
                 "Looking for it again. $hereStart reconnects by itself when the server is back.")
         } else {

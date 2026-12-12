@@ -17,6 +17,13 @@ const webApi = WEB ? webServer() : null;
 if (WEB) document.querySelectorAll('.topbar nav a:not([href="#/"])').forEach((a) => a.remove());
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
+// Left the TV or phone app (Home, another app, the screen went off), or it lost the server and
+// covers the page: as in any other app, the song pauses and nothing starts until it is back.
+// The app says so (karaokeAway); the page also sees itself hidden.
+let appLeft = false, onAway = null;
+const appAway = () => (TV || PHONE_APP) && (appLeft || document.hidden);
+window.karaokeAway = (left) => { appLeft = !!left; if (appAway()) onAway?.(); };
+document.addEventListener("visibilitychange", () => { if (appAway()) onAway?.(); });
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
@@ -128,7 +135,7 @@ function lastFirst(songs, id) {
 
 async function route() {
   if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
-  if (cleanup) { try { cleanup(); } catch (e) { console.error(e); } cleanup = null; }
+  if (cleanup) { try { cleanup(); } catch (e) { report(e, "Could not close the last page"); } cleanup = null; }
   document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
   document.querySelectorAll(".topbar nav a").forEach((a) =>
@@ -978,7 +985,8 @@ function mp3Frames(b) {
 // 46 MB per minute, and a TV's browser runs out of memory on a long one and crashes. The
 // pieces join exactly; each fades into the next for FADE samples, where both are the same.
 const STEM_RATE = 44100;  // what the vocal separation writes
-const PIECE = 384 * MP3_FRAME, FADE = 441, AHEAD = 10;  // samples; samples; seconds
+// LATE_START: a piece that comes late starts this long from now, where the song is then.
+const PIECE = 384 * MP3_FRAME, FADE = 441, AHEAD = 10, LATE_START = 0.05;  // samples; samples; s; s
 class TvStemPlayer extends StemPlayer {
   constructor() {
     super({ sampleRate: STEM_RATE });
@@ -1013,8 +1021,21 @@ class TvStemPlayer extends StemPlayer {
     return this.pieces.get(n);
   }
   schedule(n, piece, begin) {
-    const start = Math.max(n * PIECE, begin), end = Math.min((n + 1) * PIECE, this.samples), last = end === this.samples;
+    const end = Math.min((n + 1) * PIECE, this.samples), last = end === this.samples;
     const when = (sample) => this.startedAt + sample / STEM_RATE;
+    // Late (the TV app was in the background, where Android runs the page's timers seldom): from
+    // where the song is now, not from the piece's start, which would play over what follows.
+    const first = Math.max(n * PIECE, begin), late = this.ctx.currentTime > when(first);  // its time has passed
+    const start = late ? Math.max(first, Math.min(end, Math.ceil((this.ctx.currentTime + LATE_START - this.startedAt) * STEM_RATE))) : first;
+    if (late) {
+      console.warn("[karaoke] a piece of the song came late; it plays from where the song is", { fallback: true, piece: n, skipped: (start - first) / STEM_RATE });
+      this.onskip?.((start - first) / STEM_RATE);
+    }
+    if (start >= end) {  // all of it is over
+      this.next = n + 1;
+      if (last && !this.sources.length && this.playing) { this.halt(); this.offset = 0; this.onended?.(); }
+      return;
+    }
     for (const [k, out] of [["instrumental", this.gainI], ["vocals", this.gainV]]) {
       if (!piece[k]) continue;
       const { buffer, from } = piece[k];
@@ -2632,8 +2653,10 @@ async function viewPlayer(id) {
     } catch (e) { if (alive) report(e, "Could not change the background"); }
   }
   cleanup = () => {
-    alive = false; stopUpNext(); backdrop.close(); backgrounds?.close();
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close(); player.close();
+    alive = false; onAway = null;
+    try { player.close(); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
+    stopUpNext(); backdrop.close(); backgrounds?.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
     window.KaraokeTV?.keepAwake?.(false);
     document.removeEventListener("fullscreenchange", showFullScreen);
     sendState(false, true);
@@ -2733,6 +2756,7 @@ async function viewPlayer(id) {
   raf = requestAnimationFrame(tick);
 
   async function toggle() {
+    if (appAway() && !player.playing) return;  // not while the app is in the background
     // Started from a phone, a browser may hold the sound back until someone clicks here.
     const blocked = setTimeout(() => {
       if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
@@ -2773,7 +2797,7 @@ async function viewPlayer(id) {
     }
     if (!next || !alive) return false;
     let left = Math.ceil(cfg.autoplay_wait_seconds);
-    const go = () => { stopUpNext(); playNow = next.id; location.hash = `#/play/${next.id}`; };
+    const go = () => { stopUpNext(); if (appAway()) return; playNow = next.id; location.hash = `#/play/${next.id}`; };
     if (!left) { go(); return true; }
     const el = document.createElement("div");
     el.className = "up-next";
@@ -2809,6 +2833,17 @@ async function viewPlayer(id) {
     afterEnd();
   };
   player.onerror = (e) => { showPlaying(); backdrop.pause(); report(e, "Playback failed"); };
+  let skipTold = false;
+  player.onskip = () => {  // the TV app was in the background or too busy (TvStemPlayer.schedule)
+    if (skipTold) return;
+    skipTold = true;
+    toast("The TV was busy, so a moment of the song was skipped.", "err");
+  };
+  onAway = () => {
+    stopUpNext();
+    if (!player.playing && !player.starting) return;
+    player.pause(); backdrop.pause(); showPlaying(); sendState(true);
+  };
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
   // The start of the singing, a few seconds early (Settings → Display: skip the intro).
   const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);

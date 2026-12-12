@@ -72,6 +72,21 @@ def test_the_song_waits_for_a_piece_that_is_late():
     check_joins(got, 0, 60 * 44100)
 
 
+def test_pieces_that_come_late_play_where_the_song_is_not_over_it():
+    # In the background, Android wakes the page once a minute: the pieces for that minute come
+    # late. They must not all play at once, from their own start, over the rest of the song.
+    got = run("song", seconds=180, decode={}, throttle=[20, 140, 60])
+    assert got["ended"] and not got["errors"]
+    plays = got["plays"][::2]  # both tracks are the same
+    for p in plays:  # each sample is heard at its own time in the song
+        assert (p["heard"] - got["startedAt"]) * 44100 == pytest.approx(p["from"], abs=1)
+    pairs = list(zip(plays, plays[1:], strict=False))
+    for a, b in pairs:  # one after the other, at most the fade between them
+        assert a["from"] + a["length"] <= b["from"] + 441 + 1
+    missed = sum(b["from"] - (a["from"] + a["length"] - 441) for a, b in pairs)
+    assert missed > 60 * 44100  # what played while nobody was there to schedule it is skipped
+
+
 def test_video_catches_up_when_jumping_takes_the_tv_long():
     # It used to jump again as soon as a jump was done, and showed a frame per second.
     got = run("video", seconds=40, jump=1.4, speed=1)

@@ -19,7 +19,8 @@ function frames() {
 async function song() {
   let wall = 0, timerId = 0;
   const timers = new Map();
-  const later = (fn, ms) => { timers.set(++timerId, { fn, at: wall + ms / 1000 }); return timerId; };
+  // steady: not a page timer (decoding), which Android doesn't hold back in the background
+  const later = (fn, ms, steady = false) => { timers.set(++timerId, { fn, at: wall + ms / 1000, steady }); return timerId; };
   // An AudioParam that keeps what is planned for it: [what, value, when].
   const param = () => ({ value: 1, plan: [], cancelScheduledValues() { this.plan = []; },
     setValueAtTime(v, t) { this.plan.push(["set", v, t]); }, linearRampToValueAtTime(v, t) { this.plan.push(["ramp", v, t]); } });
@@ -35,15 +36,16 @@ async function song() {
     createBufferSource() {
       const s = { connect() {}, stop() { s.end = -1; }, start: (when, offset, length) => {
         if (when < this.currentTime) log.late++;
-        s.end = when + length; this.live.push(s);
-        log.plays.push({ when, from: s.buffer.first * 1152 - SKIP + offset * 44100, length: length * 44100,
+        const heard = Math.max(when, this.currentTime);  // a start in the past is now
+        s.end = heard + length; this.live.push(s);
+        log.plays.push({ when, heard, from: s.buffer.first * 1152 - SKIP + offset * 44100, length: length * 44100,
           warmup: offset * 44100, fits: (offset + length) * 44100 <= s.buffer.frames * 1152 + 0.01 });
       } };
       return s;
     }
     decodeAudioData({ a, b }) {
       const n = Math.max(0, Math.round((a * 1152) / (384 * 1152)));
-      return new Promise((r) => later(() => r({ first: a, frames: b - a }), (input.decode[n] ?? 0.2) * 1000));
+      return new Promise((r) => later(() => r({ first: a, frames: b - a }), (input.decode[n] ?? 0.2) * 1000, true));
     }
   }
   const Player = new Function("window", "setTimeout", "clearTimeout", "console",
@@ -57,12 +59,16 @@ async function song() {
   p.onended = () => { log.ended = true; }; p.onerror = (e) => log.errors.push(e.message);
   p.fadeIn = input.fadeIn ?? 0;
   const settle = () => new Promise((r) => setImmediate(r));
+  // input.throttle = [from, to, every]: meanwhile the page's timers run only every `every`
+  // seconds, as Android does with an app in the background.
+  const [tFrom, tTo, every] = input.throttle || [0, 0, 0];
+  const due = ({ at: t, steady }) => (steady || t < tFrom || t >= tTo ? t : Math.min(tTo, tFrom + Math.ceil((t - tFrom) / every) * every));
   const until = async (end) => {
     for (;;) {
       await settle();
-      const next = [...timers].sort((x, y) => x[1].at - y[1].at)[0];
-      wall = Math.min(end, next ? next[1].at : Infinity, wall + 0.25);
-      if (next && next[1].at <= wall) { timers.delete(next[0]); next[1].fn(); }
+      const next = [...timers].sort((x, y) => due(x[1]) - due(y[1]))[0];
+      wall = Math.min(end, next ? due(next[1]) : Infinity, wall + 0.25);
+      if (next && due(next[1]) <= wall) { timers.delete(next[0]); next[1].fn(); }
       for (const s of p.ctx.live.filter((x) => x.end <= p.ctx.currentTime)) { p.ctx.live = p.ctx.live.filter((x) => x !== s); if (s.end >= 0) s.onended?.(); }
       log.most = Math.max(log.most || 0, p.pieces.size + p.ctx.live.length / 2);
       if (wall >= end) return;

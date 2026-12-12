@@ -564,6 +564,12 @@ UDP broadcast on port 48765 that the server answers with its port), so it works 
 that drop one of them, and the server can run on any port. If the server stops or moves to
 another address, the TV goes back to looking and reconnects by itself.
 
+Like any other app, leaving it (Home, another app, the TV or phone screen going off) pauses the
+song, and nothing plays in the background or starts until you're back. Press OK (▶ on a phone)
+to go on. A song also pauses while the app has lost the server. If the TV is ever too busy to
+keep up, the song goes on from where it should be (with a short note on screen) instead of
+falling behind.
+
 | Remote button | What it does |
 | --- | --- |
 | D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** and **Filter** are above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
