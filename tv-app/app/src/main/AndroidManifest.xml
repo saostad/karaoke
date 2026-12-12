@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Android 17+: asked for at the first start; without it the server can't be reached. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Android Auto (car/CarService): playing the songs kept on the phone, also with the
+         screen off; the notification has the player's buttons. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- One app for Android TVs and for phones and tablets. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -36,5 +41,34 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Android Auto: the songs kept on the phone (car/). -->
+        <activity
+            android:name=".car.CarSongsActivity"
+            android:exported="true"
+            android:label="@string/car_songs">
+            <!-- "Play <song> on Karaoke" (Google Assistant, also in the car). -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".car.CarService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
+        <!-- The songs' pictures for the car's song list (read-only, only those). -->
+        <provider
+            android:name=".car.CarArt"
+            android:authorities="${applicationId}.carart"
+            android:exported="true" />
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
     </application>
 </manifest>

@@ -126,7 +126,7 @@ jobs:
           else
             echo "::warning::No release signing key in this run (a pull request from a fork); the APK is unsigned and only checked to build."
           fi
-          ./gradlew --no-daemon assembleRelease lintRelease -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
+          ./gradlew --no-daemon assembleRelease lintRelease testDebugUnitTest -PversionName="$VERSION" -PversionCode="${{ github.run_number }}"
           rm -f "$RUNNER_TEMP/release.p12"
           mkdir -p ../apk-out
           if [ -n "$KEYSTORE_BASE64" ]; then

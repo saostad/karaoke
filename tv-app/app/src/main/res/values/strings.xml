@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">Karaoke</string>
     <string name="share_label">Make karaoke</string>
+    <string name="car_songs">Songs for the car</string>
 </resources>

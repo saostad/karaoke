@@ -16,6 +16,7 @@ android {
         targetSdk = 37
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "0.1.0-dev"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -45,4 +46,16 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// Android Auto (car/): the songs kept on the phone, played with Media3 (checked 2026-12-11:
+// 1.11.1 is the latest stable). Tests run on the computer: `./gradlew testReleaseUnitTest`.
+dependencies {
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-session:1.11.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20260814") // Android's own org.json is only stubs there
+    // On a phone or emulator: `./gradlew connectedDebugAndroidTest` (the car's player as Android Auto uses it).
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

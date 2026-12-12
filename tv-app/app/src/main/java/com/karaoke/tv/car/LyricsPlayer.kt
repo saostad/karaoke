@@ -1,0 +1,134 @@
+package com.karaoke.tv.car
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.Log
+import androidx.media3.common.ForwardingSimpleBasePlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import java.io.ByteArrayOutputStream
+import org.json.JSONObject
+
+/** The lyrics as a picture: the song's name, the line being sung, and the next one. */
+@OptIn(UnstableApi::class)
+class LyricCard(private val px: Int) {
+    private fun paint(size: Float, color: Int, bold: Boolean = false) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = size
+        this.color = color
+        typeface = Typeface.create("sans-serif", if (bold) Typeface.BOLD else Typeface.NORMAL)
+    }
+
+    private fun layout(text: String, p: TextPaint, lines: Int): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, p, (px * 0.88f).toInt())
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR) // Persian reads right to left
+            .setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(0f, 1.1f).build()
+
+    fun draw(song: String, now: String?, next: String?): ByteArray {
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawRect(0f, 0f, px.toFloat(), px.toFloat(), Paint().apply {
+            shader = LinearGradient(0f, 0f, px.toFloat(), px.toFloat(), Color.rgb(0x1e, 0x14, 0x42), Color.rgb(0x07, 0x06, 0x0c), Shader.TileMode.CLAMP)
+        })
+        val head = layout(song, paint(px * 0.045f, Color.argb(0x9e, 0xf6, 0xf4, 0xfb)), 1)
+        val big = layout(now ?: "♪", paint(px * if (now == null) 0.16f else 0.085f, if (now == null) Color.rgb(0xff, 0xd5, 0x4a) else Color.WHITE, bold = true), 4)
+        val small = next?.let { layout(it, paint(px * 0.055f, Color.argb(0x9e, 0xf6, 0xf4, 0xfb)), 2) }
+        fun put(l: StaticLayout, y: Float) { c.save(); c.translate(px * 0.06f, y); l.draw(c); c.restore() }
+        put(head, px * 0.06f)
+        val gap = px * 0.05f
+        val body = big.height + (small?.let { gap + it.height } ?: 0f)
+        val top = maxOf(px * 0.16f, (px - body) / 2f)
+        put(big, top)
+        small?.let { put(it, top + big.height + gap) }
+        return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it); bmp.recycle() }.toByteArray()
+    }
+}
+
+/**
+ * The car's player as Android Auto sees it: while a song plays, its title is the line being
+ * sung (the largest text on the car's screen), the song's name goes under it, and its picture is
+ * a card with that line and the next one. Android Auto draws a media app's screen itself, so
+ * this is how lyrics reach it.
+ */
+@OptIn(UnstableApi::class)
+class LyricsPlayer(private val exo: ExoPlayer, private val store: Store, private val card: LyricCard,
+                   private val everyMs: Long) : ForwardingSimpleBasePlayer(exo) {
+    private val main = Handler(Looper.getMainLooper())
+    private var lyricsFor: String? = null
+    private var lyrics: Lyrics? = null
+    private var shown: Shown? = null
+    private var art: ByteArray? = null
+    private val tick = object : Runnable {
+        override fun run() { update(); main.postDelayed(this, everyMs) }
+    }
+
+    init {
+        exo.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                update()
+                // As on the other screens: start a little before the singing (Skip the intro).
+                val start = lyrics?.startMs() ?: 0
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && start > 0 && exo.currentPosition < 1000) exo.seekTo(start)
+            }
+        })
+        main.post(tick)
+    }
+
+    fun stopLyrics() = main.removeCallbacks(tick)
+
+    private fun load(id: String?) {
+        lyricsFor = id
+        lyrics = null
+        val kept = id?.let { store.song(it) } ?: return
+        lyrics = try {
+            Lyrics.of(JSONObject(kept.song.readText()), store.rules)
+        } catch (e: Exception) {
+            // Shown: the car shows the song's name and "♪" instead of the words.
+            Log.w(LOG, "fallback: the song plays without lyrics, they can't be read (song=$id, fallback=true)", e)
+            null
+        }
+    }
+
+    private fun update() {
+        val id = exo.currentMediaItem?.mediaId
+        if (id != lyricsFor) load(id)
+        val now = lyrics?.at(exo.currentPosition / 1000.0) ?: Shown(null, null)
+        if (now == shown && art != null) return
+        shown = now
+        val meta = exo.currentMediaItem?.mediaMetadata
+        art = card.draw(listOfNotNull(meta?.title, meta?.artist).joinToString(" · "),
+            now.now, now.next ?: if (lyrics == null && id != null) "No lyrics for this song on the phone" else null)
+        invalidateState()
+    }
+
+    override fun getState(): State {
+        val s = super.getState()
+        val words = shown ?: return s
+        val base = s.currentMetadata
+        val m = base.buildUpon()
+            .setTitle(words.now ?: base.title)
+            .setArtist(if (words.now != null) listOfNotNull(base.title, base.artist).joinToString(" · ") else base.artist)
+            .setArtworkData(art, MediaMetadata.PICTURE_TYPE_FRONT_COVER).setArtworkUri(null)
+            .build()
+        return s.buildUpon().setPlaylist(s.timeline, s.currentTracks, m).build()
+    }
+
+    private companion object { const val LOG = "KaraokeCar" }
+}

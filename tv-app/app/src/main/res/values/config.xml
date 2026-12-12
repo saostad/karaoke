@@ -10,6 +10,18 @@
     <!-- Fade from the connecting screen to the karaoke screen once the page has loaded. -->
     <integer name="reveal_fade_ms">450</integer>
 
+    <!-- Android Auto (car/): downloading songs from the web player, and playing them. -->
+    <integer name="car_connect_timeout_ms">10000</integer>
+    <integer name="car_read_timeout_ms">30000</integer>
+    <!-- The singer's voice when a song starts in the car, and each press of Louder/Quieter
+         (percent of the original), as on the other screens (static/app.js). -->
+    <integer name="car_singer_start">15</integer>
+    <integer name="car_singer_step">10</integer>
+    <!-- How often the lyrics on the car screen are checked against the music. -->
+    <integer name="car_lyrics_check_ms">100</integer>
+    <!-- The lyrics card shown as the song's picture on the car screen (pixels, square). -->
+    <integer name="car_card_px">720</integer>
+
     <!-- Protocol values shared with the server (karaoke/discovery.py); not settings. The
          server's own address and port are not here: they come from its answer. -->
     <string name="service_type">_karaoke._tcp</string>

@@ -357,7 +357,8 @@ async function viewLibrary() {
   $app.innerHTML = `
     <div class="row"><h1>Songs</h1><span class="spacer"></span>
       <span ${WEB ? "hidden" : ""}><button id="scan">Scan inbox folder</button>
-      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></span>
+      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button>
+      ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car">🚗 Songs for the car</button>` : ""}</span>
       ${WEB ? `<button id="ask" hidden>🎵 Request a song</button>` : ""}</div>
     ${WEB ? `<div id="askBox"></div>` : ""}
     <div ${WEB ? "hidden" : ""}>
@@ -466,6 +467,14 @@ async function viewLibrary() {
       clearTimeout(timer); refresh();
     } catch (e) { report(e, "Action failed"); }
   });
+
+  // The Android app's songs kept for Android Auto, from the web player (tv-app car/).
+  const car = document.getElementById("car");
+  if (car) car.onclick = async () => {
+    let url = "";
+    try { url = (await api("/api/web")).url; } catch (e) { report(e, "Could not get the web player's address; the phone asks for it"); }
+    window.KaraokeTV.carSongs(url || "");
+  };
 
   document.getElementById("scan").onclick = async () => {
     try {

@@ -500,6 +500,32 @@ simply singing along with no mic, works better.
 If the phone cannot connect, macOS may be blocking incoming connections: System Settings →
 Network → Firewall → allow `python`.
 
+## In the car (Android Auto)
+
+The Android app can keep songs on the phone for the car. They come from your web player (see "Web
+player"), so it needs one. On the phone, **🚗 Songs for the car** (on the Songs page, or on the app's
+"still looking" screen when you are away from home) lists the songs on the web player: tick the ones
+to keep (**Download all** keeps all of them), untick one to remove it. About 15 MB a song. Each time
+that screen opens, the songs kept are brought up to date: lyrics fixed on the computer and published
+come along, songs taken off the web player stay and say so.
+
+In the car, open **Karaoke** in Android Auto. The songs play without the internet, the music with the
+singer's voice (**Singer louder / quieter** on the car's screen; it starts at 15% and remembers what you
+choose). Picking a song plays the list from there, one after another. "Play *song* on Karaoke" works
+by voice too. Android Auto draws a music app's screen itself, so the lyrics are shown where it shows a
+song's name and picture: the line being sung is the title, and the picture is a card with that line and
+the next one. Watch the road: let a passenger read.
+
+Android Auto lists apps from outside the Play Store only once its **Unknown sources** setting is on:
+on the phone, open Android Auto's settings, tap **Version** ten times, then ⋮ → **Developer settings →
+Unknown sources**.
+
+How it works: `tv-app/app/src/main/java/com/karaoke/tv/car/` (Media3 1.11.1, checked 2026-12-11). One
+player reads both files of a song and gives each its own audio output, so they stay together when
+paused or moved; the voice's output is turned to the singer's level. Tests: `./gradlew testDebugUnitTest`
+(downloading and timing the lyrics), and on a phone or emulator `./gradlew connectedDebugAndroidTest`
+(the player as Android Auto uses it).
+
 ## Google TV / Android TV app
 
 `tv-app/` is a small Android app for TVs and phones (the phone part is above). Open it and it finds the Karaoke server on your network

@@ -51,6 +51,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import com.karaoke.tv.car.CarSongsActivity
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -98,6 +99,7 @@ class MainActivity : Activity() {
     private lateinit var connectBtn: Button
     private lateinit var addressBtn: Button
     private lateinit var allowBtn: Button
+    private lateinit var carBtn: Button
     private var mode = Mode.BUSY
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
@@ -320,6 +322,8 @@ class MainActivity : Activity() {
         connectBtn = pill("Connect") { connectManually() }
         addressBtn = pill("Enter the address") { showAddressForm() }
         allowBtn = pill("Allow") { allowNetwork() }
+        // Away from home there is no server, but the songs kept for the car are on the phone.
+        carBtn = pill(getString(R.string.car_songs)) { CarSongsActivity.open(this, null) }
         buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -327,6 +331,7 @@ class MainActivity : Activity() {
             addView(connectBtn)
             addView(addressBtn)
             addView(allowBtn)
+            addView(carBtn)
         }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -429,6 +434,7 @@ class MainActivity : Activity() {
         address.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         connectBtn.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         addressBtn.visibility = if (newMode == Mode.HELP) View.VISIBLE else View.GONE
+        carBtn.visibility = if (newMode == Mode.HELP && !isTv) View.VISIBLE else View.GONE
         buttons.visibility = if (newMode == Mode.BUSY) View.GONE else View.VISIBLE
         when (newMode) {
             Mode.HELP -> addressBtn.requestFocus()
@@ -483,6 +489,12 @@ class MainActivity : Activity() {
                     search(lost = true)
                 }
             }
+        }
+
+        /** Songs for the car (Android Auto): the page's button, with the web player's address. */
+        @JavascriptInterface
+        fun carSongs(site: String) {
+            main.post { CarSongsActivity.open(this@MainActivity, site) }
         }
 
         /** A song plays on this device: don't let its screen go dark. */
