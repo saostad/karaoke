@@ -382,6 +382,7 @@ async function viewLibrary() {
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
+    <div id="webNote"></div>
     <div id="requestsBox"></div>
     </div>
     ${searchBox("find")}${filterBar("filters")}
@@ -411,6 +412,8 @@ async function viewLibrary() {
       filters = res.filters;
       showFilters(filters);
       aiBox.innerHTML = aiCard(runtime);
+      // Publishing to the web player (often by itself) failed: say so here, where it is seen.
+      document.getElementById("webNote").innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a> has Publish; it also tries again by itself.</div>` : "";
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
       const waiting = sessionGet("openWhenReady");
       const mine = waiting && songs.find((s) => s.id === waiting);
@@ -3293,11 +3296,13 @@ function webCard(w) {
       <div class="ai-bar"><i style="width:${pct}%"></i></div>
       <div class="muted small">${w.total_bytes ? `${fmtBytes(w.done_bytes)} of ${fmtBytes(w.total_bytes)} sent` : esc(w.current || "")}</div></div>`;
   }
-  if (w.state === "error") return `<div class="notice err ai-card">Publishing failed: ${esc(w.error)} ${button("Try again")}</div>`;
-  const done = w.state === "done" ? `<div class="small">Published ${w.songs} song${w.songs === 1 ? "" : "s"}${w.sent ? `: sent ${w.sent} file${w.sent === 1 ? "" : "s"} (${fmtBytes(w.bytes)})` : ", nothing had changed"}${w.removed ? `, removed ${w.removed} no longer here` : ""}.</div>
+  const by = w.by === "auto" ? " by itself" : "";
+  const when = w.finished ? ` (${new Date(w.finished * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })})` : "";
+  if (w.state === "error") return `<div class="notice err ai-card">Publishing${by} failed${when}: ${esc(w.error)}${w.auto ? " It tries again by itself." : ""} ${button("Try again now")}</div>`;
+  const done = w.state === "done" ? `<div class="small">Published${by}${when}: ${w.songs} song${w.songs === 1 ? "" : "s"}${w.sent ? `: sent ${w.sent} file${w.sent === 1 ? "" : "s"} (${fmtBytes(w.bytes)})` : ", nothing had changed"}${w.removed ? `, removed ${w.removed} no longer here` : ""}.</div>
     ${w.notices.map((n) => `<div class="notice small" dir="auto">${esc(n)}</div>`).join("")}` : "";
   return `<div class="card ai-card"><strong>Web player: ${link}</strong>
-    <div class="muted small">Anyone with this address can sing the songs published there, on a phone, computer or TV browser, without this computer. Publishing sends the songs that are ready now, without their videos, and removes those you deleted here.</div>
+    <div class="muted small">Anyone with this address can sing the songs published there, on a phone, computer or TV browser, without this computer. Publishing sends the songs that are ready now, without their videos, and removes those you deleted here.${w.auto ? " New and changed songs are published by itself (turn it off below)." : ""}</div>
     ${done}${button("Publish songs to the web")}</div>`;
 }
 

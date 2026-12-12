@@ -561,6 +561,17 @@ FIELDS: tuple[Field, ...] = (
     Field("web_publish_timeout", "Publishing: wait for the website (seconds)", 120.0, "float",
           "How long to wait for the website to take one file before publishing stops with an "
           "error. A slow upload needs longer.", min=5.0, max=900.0, group="Web player"),
+    Field("web_auto_publish", "Publish new songs by itself", True, "bool",
+          "When a song is ready, or one is changed or deleted here, the web player gets the "
+          "change by itself, as Publish does. Only when the web player's address is set.",
+          group="Web player"),
+    Field("web_auto_publish_check_seconds", "Publishing by itself: look for changes every "
+          "(seconds)", 30.0, "float", "A change is published once it has looked the same twice "
+          "in a row, so a new song is on the web about a minute after it is ready.", min=5.0,
+          max=3600.0, group="Web player"),
+    Field("web_auto_publish_retry_seconds", "Publishing by itself: after a failure, try again "
+          "after (seconds)", 600.0, "float", "For example while there is no internet. Publish "
+          "tries at once.", min=30.0, max=86400.0, group="Web player"),
     Field("web_requests", "Song requests from the web player", True, "bool",
           "Visitors can ask for a song by its YouTube link. The requests are listed on the Songs "
           "page here, for you to add or dismiss. Changes when you next publish.",

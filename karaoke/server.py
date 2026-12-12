@@ -33,7 +33,7 @@ from .language import LANGUAGES
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
-from .web import Publisher, Requests
+from .web import AutoPublisher, Publisher, Requests
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -144,6 +144,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     remote = Remote()
     announcer = Announcer()
     web = Publisher(svc, pages_version())
+    auto_web = AutoPublisher(web)
     asked = Requests(svc, pages_version())
 
     @asynccontextmanager
@@ -151,6 +152,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         if start_pipeline:
             pipeline.start()
             exporter.start()
+            auto_web.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
                 await announcer.start(announce_port, lan_addresses())
@@ -160,6 +162,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             yield
         finally:
             if start_pipeline:
+                auto_web.stop()
                 await run_in_threadpool(exporter.stop)
             await announcer.stop()
 
@@ -219,6 +222,10 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         return {"songs": songs, "found": svc.search(q, songs) if q.strip() else None,
                 "filters": filters,
                 "runtime": pipeline.runtime.status,
+                # Publishing to the web player failed: the Songs page says so (it may have
+                # been publishing by itself, with nobody on the Settings page).
+                "web_error": web.status.get("error") if web.status["state"] == "error"
+                else None,
                 "refresh_seconds": svc.settings["song_list_refresh_seconds"],
                 "tv_songs_per_row": svc.settings["tv_songs_per_row"]}
 

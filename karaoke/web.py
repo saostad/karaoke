@@ -301,17 +301,42 @@ def publish(svc: Service, site: Website,
             "notices": notices}
 
 
+# What the website shows besides the songs: publishing again is needed when one of these changes.
+SITE_SETTINGS = (*PLAYER_SETTINGS, "web_background", "web_requests", "web_requests_max",
+                 "web_request_text_max", "web_request_check_seconds")
+
+
+def library_mark(svc: Service) -> str:
+    """Changes whenever publishing would send something: a song becomes ready, one that is ready
+    changes (lyrics, name, timing, background…) or is deleted, or a setting the website reads
+    changes. Cheap: it reads no song files."""
+    songs = sorted((s["id"], s["updated_at"]) for s in svc.db.songs() if s["status"] == "ready")
+    site = {k: svc.settings[k] for k in SITE_SETTINGS}
+    return hashlib.sha256(json.dumps([songs, site], default=str).encode()).hexdigest()
+
+
 class Publisher:
-    """Publishing in the background, for the Settings page: one at a time, with progress."""
+    """Publishing, one at a time with progress: in the background when Publish is pressed on the
+    Settings page, or by AutoPublisher. sent: library_mark of what was last published."""
 
     def __init__(self, svc: Service, version: str = "") -> None:
         self.svc, self.version = svc, version
         publish_key(svc.root)  # made now, so it can be given to the website before publishing
         self._lock = threading.Lock()
         self.status: dict[str, Any] = {"state": "idle"}
+        self.sent: str | None = None
 
     def info(self) -> dict[str, Any]:
-        return self.status | {"url": self.svc.settings["web_url"]}
+        return self.status | {"url": self.svc.settings["web_url"],
+                              "auto": self.svc.settings["web_auto_publish"]}
+
+    def _claim(self, by: str) -> bool:
+        with self._lock:
+            if self.status["state"] == "publishing":
+                return False
+            self.status = {"state": "publishing", "by": by, "done_bytes": 0, "total_bytes": 0,
+                           "current": "Looking at what is on the website…"}
+            return True
 
     def start(self) -> dict[str, Any]:
         from .service import ServiceError
@@ -319,30 +344,102 @@ class Publisher:
         if not self.svc.settings["web_url"]:
             raise ServiceError("Set the web player's address first (Settings → Web player).",
                                503)
-        with self._lock:
-            if self.status["state"] == "publishing":
-                raise ServiceError("Already publishing", 409)
-            self.status = {"state": "publishing", "done_bytes": 0, "total_bytes": 0,
-                           "current": "Looking at what is on the website…"}
+        if not self._claim("you"):
+            raise ServiceError("Already publishing", 409)
         threading.Thread(target=self._run, name="web-publish", daemon=True).start()
         return self.info()
 
-    def _run(self) -> None:
+    def publish_now(self, by: str) -> bool | None:
+        """Publish in this thread: True when it worked, False when it failed (status says why),
+        None when one is running already."""
+        return self._run() if self._claim(by) else None
+
+    def _run(self) -> bool:
+        by = self.status["by"]
+
         def progress(done: int, total: int, what: str) -> None:
             self.status = self.status | {"done_bytes": done, "total_bytes": total,
                                          "current": what}
 
         try:
+            mark = library_mark(self.svc)
             site = Website(self.svc.settings["web_url"], publish_key(self.svc.root),
                            self.svc.settings["web_publish_timeout"], self.version)
             result = publish(self.svc, site, progress)
-            self.status = {"state": "done", "finished": time.time(), **result}
+            self.sent = mark
+            self.status = {"state": "done", "by": by, "finished": time.time(), **result}
+            return True
         except WebError as exc:
-            self.status = {"state": "error", "error": str(exc), "finished": time.time()}
+            self.status = {"state": "error", "by": by, "error": str(exc),
+                           "finished": time.time()}
         except Exception as exc:  # shown on the Settings page; the details are in the log
-            log.exception("publishing to the web player failed", extra={"error": str(exc)})
-            self.status = {"state": "error", "finished": time.time(),
+            log.exception("publishing to the web player failed",
+                          extra={"error": str(exc), "by": by})
+            self.status = {"state": "error", "by": by, "finished": time.time(),
                            "error": "Publishing failed unexpectedly. The log has the details."}
+        return False
+
+
+class AutoPublisher:
+    """Publishes by itself (Settings → Web player → Publish new songs by itself): every
+    web_auto_publish_check_seconds it looks whether the library changed since the last publish,
+    and publishes once the change has settled (looked the same twice in a row), so a song that
+    is still being finished goes once. After a failure it waits web_auto_publish_retry_seconds
+    before trying again; the Settings and Songs pages say what went wrong meanwhile."""
+
+    def __init__(self, web: Publisher, clock: Callable[[], float] = time.monotonic) -> None:
+        self.web, self.svc, self.clock = web, web.svc, clock
+        self.seen: str | None = None  # the mark the last look found
+        self.failed_at: float | None = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def tick(self) -> bool | None:
+        """One look: True or False when it published (and how that went), else None."""
+        s = self.svc.settings
+        if not (s["web_auto_publish"] and s["web_url"]):
+            self.seen = None
+            return None
+        mark, before = library_mark(self.svc), self.seen
+        self.seen = mark
+        if mark == self.web.sent or mark != before:
+            return None  # nothing new, or it is still changing
+        if self.failed_at is not None and \
+                self.clock() - self.failed_at < s["web_auto_publish_retry_seconds"]:
+            return None
+        ok = self.web.publish_now("auto")
+        if ok is None:
+            return None  # Publish was pressed: the next look sees what that did
+        if ok:
+            self.failed_at = None
+            log.info("published the songs to the web player by itself")
+        else:
+            self.failed_at = self.clock()
+            log.warning("publishing by itself failed; it tries again later",
+                        extra={"fallback": True, "error": self.web.status.get("error"),
+                               "retry_seconds": s["web_auto_publish_retry_seconds"]})
+        return ok
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="web-auto-publish", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.svc.settings["web_auto_publish_check_seconds"]):
+            try:
+                self.tick()
+            except Exception as exc:  # e.g. the library can't be read; shown like a failure
+                log.exception("publishing by itself could not look at the library",
+                              extra={"error": str(exc)})
+                self.failed_at = self.clock()
+                if self.web.status["state"] != "publishing":
+                    self.web.status = {"state": "error", "by": "auto", "finished": time.time(),
+                                       "error": "Publishing by itself failed unexpectedly. "
+                                                "The log has the details."}
 
 
 class Requests:

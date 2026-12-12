@@ -219,6 +219,101 @@ def test_settings_page_publishes_in_the_background(library, monkeypatch):
     assert ("put", "catalog.json") in site.calls
 
 
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_new_and_changed_songs_are_published_by_themselves_once_settled(library, monkeypatch):
+    site = FakeWebsite()
+    monkeypatch.setattr(web, "Website", lambda *a: site)
+    library.settings.update({"web_url": "https://karaoke.example.com"})
+    auto = web.AutoPublisher(web.Publisher(library))
+    assert library.settings["web_auto_publish"] is True  # on unless turned off
+    assert [auto.tick(), site.calls] == [None, []]  # first look: maybe still changing
+    assert auto.tick() is True and ("put", "catalog.json") in site.calls
+    assert auto.web.status["by"] == "auto" and auto.web.status["songs"] == len(SONGS)
+    site.calls.clear()
+    assert [auto.tick(), auto.tick(), site.calls] == [None, None, []]  # nothing new: no calls
+
+    library.db.save_lyrics("pol", from_plain_text("پل\nیک پل").to_dict(), "human", None, None,
+                           None)
+    assert auto.tick() is None  # changed just now: wait one more look
+    assert auto.tick() is True and site.calls == [("put", "songs/pol.json"),
+                                                  ("put", "catalog.json")]
+    site.calls.clear()
+    library.delete_song("exile")
+    library.settings.update({"web_background": "bars"})  # the website reads it too
+    auto.tick()
+    auto.tick()
+    assert ("put", "catalog.json") in site.calls and site.calls[-1][0] == "delete"
+
+    site.calls.clear()
+    library.settings.update({"web_auto_publish": False})
+    library.db.update_song("rose", title="A Red Rose")
+    assert [auto.tick(), auto.tick(), site.calls] == [None, None, []]  # turned off
+
+
+def test_publishing_by_itself_says_why_it_failed_and_tries_again_later(library, monkeypatch):
+    site, down = FakeWebsite(), [True]
+
+    def files():
+        if down[0]:
+            raise web.WebError("Can't reach karaoke.example.com.")
+        return dict(site.there)
+
+    site.files = files
+    monkeypatch.setattr(web, "Website", lambda *a: site)
+    library.settings.update({"web_url": "https://karaoke.example.com",
+                             "web_auto_publish_retry_seconds": 600})
+    clock = Clock()
+    auto = web.AutoPublisher(web.Publisher(library), clock)
+    auto.tick()
+    assert auto.tick() is False
+    assert auto.web.info() | {"finished": 0} == {
+        "state": "error", "by": "auto", "error": "Can't reach karaoke.example.com.",
+        "finished": 0, "url": "https://karaoke.example.com", "auto": True}
+    clock.now += 599
+    down[0] = False
+    assert auto.tick() is None and site.calls == []  # waits before trying again
+    clock.now += 1
+    assert auto.tick() is True and ("put", "catalog.json") in site.calls
+
+
+def test_publishing_by_hand_counts_and_one_at_a_time(library, monkeypatch):
+    site = FakeWebsite()
+    monkeypatch.setattr(web, "Website", lambda *a: site)
+    library.settings.update({"web_url": "https://karaoke.example.com"})
+    auto = web.AutoPublisher(web.Publisher(library))
+    auto.tick()
+    assert auto.web.publish_now("you") is True  # as Publish on the Settings page
+    site.calls.clear()
+    assert [auto.tick(), auto.tick(), site.calls] == [None, None, []]  # already published
+    library.db.update_song("rose", title="A Red Rose")
+    auto.tick()
+    auto.web.status = {"state": "publishing", "by": "you"}  # Publish was pressed meanwhile
+    assert auto.tick() is None and site.calls == []
+
+
+def test_the_songs_page_says_when_publishing_failed(library, monkeypatch):
+    def unreachable(*_a):
+        raise web.WebError("Can't reach karaoke.example.com.")
+
+    monkeypatch.setattr(web, "Website", unreachable)
+    library.settings.update({"web_url": "https://karaoke.example.com"})
+    with TestClient(create_app(library, start_pipeline=False)) as c:
+        assert c.get("/api/songs").json()["web_error"] is None
+        c.post("/api/web/publish")
+        for _ in range(200):
+            if c.get("/api/web").json()["state"] != "publishing":
+                break
+            time.sleep(0.02)
+        assert c.get("/api/songs").json()["web_error"] == "Can't reach karaoke.example.com."
+
+
 # ---------- the pages on the website: static/web.js answers as the server would --------
 
 def website(svc):

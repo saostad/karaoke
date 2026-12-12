@@ -472,6 +472,14 @@ player → Background), so songs load fast. A song is about 16 MB.
 **Publish** in Settings → Web player copies the songs that are ready to the website. It sends only
 what changed since the last time, and removes songs you deleted here.
 
+Once the web player's address is set, Karaoke also publishes **by itself**: when a song becomes
+ready, or you change or delete one (or a setting the website uses), the change is on the website
+about a minute later. It looks every 30 seconds and publishes once the change has stayed the same
+for one look, so a song still being finished goes once. If it can't (no internet, say), Settings
+→ Web player and the Songs page say why, and it tries again after 10 minutes; **Publish** tries at
+once. **Publish new songs by itself** in Settings → Web player turns it off, and the next two
+settings change how often it looks and waits.
+
 **Song requests**: on the website, **🎵 Request a song** takes a YouTube video's link, with a name
 and a message if they like. The website checks with YouTube that the video exists, and says so if
 the song is there already. Requests wait in the bucket, where other visitors can't see them. Your
