@@ -536,6 +536,19 @@ FIELDS: tuple[Field, ...] = (
     Field("web_publish_timeout", "Publishing: wait for the website (seconds)", 120.0, "float",
           "How long to wait for the website to take one file before publishing stops with an "
           "error. A slow upload needs longer.", min=5.0, max=900.0, group="Web player"),
+    Field("web_requests", "Song requests from the web player", True, "bool",
+          "Visitors can ask for a song by its YouTube link. The requests are listed on the Songs "
+          "page here, for you to add or dismiss. Changes when you next publish.",
+          group="Web player"),
+    Field("web_requests_max", "Song requests: most kept waiting", 100, "int",
+          "When this many are waiting for you, the website asks visitors to try again later. "
+          "Changes when you next publish.", min=1, max=1000, group="Web player"),
+    Field("web_request_text_max", "Song requests: longest name or message (letters)", 200,
+          "int", "Changes when you next publish.", min=20, max=500, group="Web player"),
+    Field("web_request_check_seconds", "Song requests: wait for YouTube (seconds)", 5.0,
+          "float", "How long the website waits for YouTube to say what a requested video is. "
+          "If it doesn't answer, the request is kept with a note. Changes when you next "
+          "publish.", min=1.0, max=30.0, group="Web player"),
     # Desktop app (the Karaoke menu: menu bar on macOS, next to the clock on Windows)
     Field("open_browser", "Open Karaoke in the browser when it starts", True, "bool",
           "When you start Karaoke from its icon, the Start menu or the app menu, the Songs "

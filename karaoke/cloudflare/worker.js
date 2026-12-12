@@ -2,6 +2,8 @@
 // .github/workflows/ci.yml); this serves the songs from the R2 bucket: the song list, each song's
 // lyrics, music and picture, at the same paths. Karaoke on the computer publishes them
 // (karaoke/web.py) with the key only it and this Worker know. No song is made or changed here.
+// Visitors may ask for a song by its YouTube link (POST /requests); the requests wait in the
+// bucket, unseen by other visitors, until the computer adds or dismisses them.
 //
 // Bindings (wrangler.jsonc): BUCKET (R2); PUBLISH_KEY (secret).
 
@@ -15,6 +17,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname === PUBLISH || url.pathname.startsWith(`${PUBLISH}/`)) return await publish(request, env, url);
+      if (url.pathname === "/requests") return await ask(request, env);
       if (request.method !== "GET" && request.method !== "HEAD") return problem(405, "This website only plays the songs.");
       return await serve(request, env, url);
     } catch (e) {
@@ -87,10 +90,28 @@ async function publish(request, env, url) {
     let cursor;
     do {
       const page = await env.BUCKET.list({ cursor, limit: LIST_PAGE, include: ["customMetadata"] });
-      for (const o of page.objects) files[o.key] = o.customMetadata?.md5 ?? null;
+      for (const o of page.objects) if (!o.key.startsWith(REQUESTS)) files[o.key] = o.customMetadata?.md5 ?? null;
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     return Response.json({ files }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === `${PUBLISH}/requests` && request.method === "GET") {
+    const requests = [];
+    for (const o of await listed(env, REQUESTS, Infinity)) {
+      try { requests.push(JSON.parse(o.customMetadata.request)); } catch (e) {
+        console.error(JSON.stringify({ level: "error", message: "a song request can't be read", key: o.key, error: String(e) }));
+        requests.push({ video: o.key.split("/")[1], unreadable: true });
+      }
+    }
+    return Response.json({ requests }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === `${PUBLISH}/requests/delete` && request.method === "POST") {
+    const { videos } = await request.json().catch(() => ({}));
+    if (!Array.isArray(videos) || !videos.every((v) => typeof v === "string" && YOUTUBE_ID.test(v))) return problem(400, "Send {videos: [YouTube video ids]}");
+    const keys = [];
+    for (const v of videos) keys.push(...(await listed(env, `${REQUESTS}${v}/`, Infinity)).map((o) => o.key));
+    for (let i = 0; i < keys.length; i += LIST_PAGE) await env.BUCKET.delete(keys.slice(i, i + LIST_PAGE));
+    return Response.json({ deleted: keys.length });
   }
   if (url.pathname === `${PUBLISH}/delete` && request.method === "POST") {
     const { keys } = await request.json().catch(() => ({}));
@@ -114,5 +135,93 @@ async function publish(request, env, url) {
     }
     return Response.json({ key: saved.key, size: saved.size });
   }
-  return problem(405, "GET /_publish, PUT /_publish/<path> or POST /_publish/delete");
+  return problem(405, "GET /_publish, PUT /_publish/<path>, POST /_publish/delete, GET /_publish/requests or POST /_publish/requests/delete");
+}
+
+// ---------- song requests ----------
+// requests/<video>/<time>-<random>.json, one for each time someone asks; what was asked is also
+// in its customMetadata ("request"), so one list reads them all (R2: up to 8 KB a file).
+const REQUESTS = "requests/";
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+const watch = (video) => `https://www.youtube.com/watch?v=${video}`;  // as Karaoke keeps the links
+
+// The objects under a prefix, with their customMetadata; stops once it has `enough`.
+async function listed(env, prefix, enough) {
+  const out = [];
+  let cursor;
+  do {
+    const page = await env.BUCKET.list({ prefix, cursor, limit: LIST_PAGE, include: ["customMetadata"] });
+    out.push(...page.objects);
+    cursor = page.truncated && out.length < enough ? page.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
+// The YouTube video a link is for (a phone's share sheet may send "Title https://..."), or why not.
+function videoOf(text) {
+  const link = String(text ?? "").match(/https?:\/\/\S+/i)?.[0];
+  let u;
+  try { u = new URL(link); } catch { return { why: "That is not a link. Copy the YouTube video's link (Share → Copy link) and paste it here." }; }
+  const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, "");
+  let id = null;
+  if (host === "youtu.be") id = u.pathname.split("/")[1];
+  else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    id = u.pathname === "/watch" ? u.searchParams.get("v") : u.pathname.match(/^\/(?:shorts|live|embed|v)\/([^/]+)/)?.[1];
+    if (!id && u.searchParams.get("list")) return { why: "That is a playlist. Send the link of one song." };
+  } else return { why: "That is not a YouTube link. Only songs on YouTube can be asked for." };
+  return id && YOUTUBE_ID.test(id) ? { video: id } : { why: "That YouTube link is not for a video. Open the song's video and copy its link." };
+}
+
+// The video's name and channel, from YouTube's oEmbed answer.
+async function lookUp(video, seconds) {
+  const fallback = (why) => {
+    console.warn(JSON.stringify({ level: "warn", message: "song request kept without checking the video", video, why, fallback: true }));
+    return { title: null, channel: null, unchecked: why };
+  };
+  let res;
+  try {
+    res = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watch(video))}`, { signal: AbortSignal.timeout(seconds * 1000) });
+  } catch (e) { return fallback(`YouTube did not answer (${e?.name === "TimeoutError" ? "too slow" : "no connection"})`); }
+  if (res.status === 400 || res.status === 404) return { missing: true };
+  // 401, 403: private, or not allowed on other websites; the computer finds out when adding it.
+  if (!res.ok) return fallback(`YouTube did not say what this video is (error ${res.status})`);
+  try {
+    const j = await res.json();
+    return { title: String(j.title || "").slice(0, 300) || null, channel: String(j.author_name || "").slice(0, 200) || null };
+  } catch (e) { return fallback("YouTube's answer could not be read"); }
+}
+
+// POST /requests {url, name, note}: someone asks for a song. The rules come from the song list
+// the computer published (Settings → Web player).
+async function ask(request, env) {
+  if (request.method !== "POST") return problem(405, "Send a song request with POST.");
+  const published = await env.BUCKET.get("catalog.json");
+  if (published === null) return problem(503, "This website has no songs yet, so it can't take requests.");
+  const { requests: rules, songs } = await published.json();
+  if (!rules?.on) return problem(403, "This website doesn't take song requests.");
+  const most = (2 * rules.text_max + 2048) * 4;  // the link, name and message, in UTF-8
+  if (Number(request.headers.get("Content-Length") || 0) > most) return problem(413, "That is too long.");
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return problem(400, "Send {url, name, note}.");
+  const { video, why } = videoOf(body.url);
+  if (!video) return problem(400, why);
+  const text = {};
+  for (const [field, what] of [["name", "Your name"], ["note", "The message"]]) {
+    text[field] = String(body[field] ?? "").trim();
+    if ([...text[field]].length > rules.text_max) return problem(400, `${what} is too long: at most ${rules.text_max} letters.`);
+  }
+  const have = songs.find((s) => s.youtube === video);
+  if (have) return Response.json({ video, already: { id: have.id, title: have.title } });
+  if ((await listed(env, REQUESTS, rules.max)).length >= rules.max) {
+    return problem(503, "The list of song requests is full right now. Try again in a few days.");
+  }
+  const found = await lookUp(video, rules.check_seconds);
+  if (found.missing) return problem(404, "This video can't be found on YouTube. Check the link.");
+  const asked = { video, url: watch(video), title: found.title, channel: found.channel, ...text, at: new Date().toISOString(), ...(found.unchecked && { unchecked: found.unchecked }) };
+  const kept = JSON.stringify(asked);
+  await env.BUCKET.put(`${REQUESTS}${video}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}.json`, kept, {
+    httpMetadata: { contentType: "application/json" }, customMetadata: { request: kept },
+  });
+  console.log(JSON.stringify({ level: "info", message: "song requested", video }));
+  return Response.json({ video, title: found.title, already: null }, { status: 201 });
 }

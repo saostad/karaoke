@@ -428,7 +428,7 @@ Your songs can also be on a website of your own, so you and your friends can sin
 a phone, a computer or a TV's browser, without the Karaoke computer. Send someone the address and
 they can find songs (by title, singer or lyrics, and by language and singer), sing them with the
 voice as loud as they like, move the lyrics in time and choose the background. What they change is
-kept in their own browser. Songs can't be added or changed there.
+kept in their own browser. Songs can't be added or changed there, but visitors can ask for one.
 
 Only what the player needs is on the website: the music, the singer's voice, the timed lyrics and
 the song's picture. No videos: behind the lyrics an animation moves with the music (Settings → Web
@@ -436,6 +436,14 @@ player → Background), so songs load fast. A song is about 16 MB.
 
 **Publish** in Settings → Web player copies the songs that are ready to the website. It sends only
 what changed since the last time, and removes songs you deleted here.
+
+**Song requests**: on the website, **🎵 Request a song** takes a YouTube video's link, with a name
+and a message if they like. The website checks with YouTube that the video exists, and says so if
+the song is there already. Requests wait in the bucket, where other visitors can't see them. Your
+Songs page here lists them, with who asked and when: **Add** makes the karaoke as a pasted link
+does, **Dismiss** removes the request. Settings → Web player turns requests off and sets how many
+may wait (when that many do, the website asks visitors to try later) and the longest name or
+message; these change when you next publish.
 
 The website is a Cloudflare Worker with an R2 bucket (`karaoke/cloudflare/`). Cloudflare R2's free
 tier holds 10 GB (about 600 songs) and doesn't charge for downloads (checked 2026-12-11). Every push

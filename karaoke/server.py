@@ -33,7 +33,7 @@ from .language import LANGUAGES
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
-from .web import Publisher
+from .web import Publisher, Requests
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -144,6 +144,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     remote = Remote()
     announcer = Announcer()
     web = Publisher(svc, pages_version())
+    asked = Requests(svc, pages_version())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -232,6 +233,20 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def web_publish():
         """Copy the songs that are ready to the web player (in the background)."""
         return web.start()
+
+    @app.get("/api/web/requests")
+    def web_requests():
+        """The songs visitors of the web player asked for (web.Requests.list)."""
+        return asked.list()
+
+    @app.post("/api/web/requests/{video}/add")
+    def web_request_add(video: str):
+        """Add a requested song to the library, as a pasted link, and take the request off."""
+        return asked.add(video)
+
+    @app.delete("/api/web/requests/{video}")
+    def web_request_dismiss(video: str):
+        return asked.dismiss(video)
 
     # AI components (downloaded on demand; see runtime.py) ---------------------------
     @app.get("/api/runtime")

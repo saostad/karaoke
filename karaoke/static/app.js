@@ -342,7 +342,9 @@ async function viewLibrary() {
   $app.innerHTML = `
     <div class="row"><h1>Songs</h1><span class="spacer"></span>
       <span ${WEB ? "hidden" : ""}><button id="scan">Scan inbox folder</button>
-      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></span></div>
+      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button></span>
+      ${WEB ? `<button id="ask" hidden>🎵 Request a song</button>` : ""}</div>
+    ${WEB ? `<div id="askBox"></div>` : ""}
     <div ${WEB ? "hidden" : ""}>
     <div id="connectBox"></div>
     <form class="linkbar" id="linkForm">
@@ -357,6 +359,7 @@ async function viewLibrary() {
     </label>
     <div id="uploadStatus" class="muted small"></div>
     <div id="aiBox"></div>
+    <div id="requestsBox"></div>
     </div>
     ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
@@ -420,6 +423,7 @@ async function viewLibrary() {
   const stopListening = listenForSongs();
   cleanup = () => { alive = false; clearTimeout(timer); clearTimeout(typing); stopListening(); };
   refresh();
+  if (WEB) askForSongs(); else songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); refresh(); });
 
   songsEl.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("button[data-act]");
@@ -536,25 +540,103 @@ function openWhenReady(songs) {
 async function addLink(url) {
   // Returns true when at least one song was added (or was already in the library).
   try {
-    const res = await api("/api/songs/url", { json: { url } });
-    const fresh = res.songs.filter((s) => !s.already_added);
-    const retried = res.songs.filter((s) => s.retried);
-    const known = res.songs.length - fresh.length - retried.length;
-    for (const s of retried) toast(`“${s.title}” failed before. Trying it again…`);
-    if (fresh.length) {
-      toast(res.playlist ? `Added ${fresh.length} song(s) from “${res.playlist}”` :
-        `Added “${fresh[0].title}”. Downloading and making the karaoke…`, "ok");
-    }
-    if (known) toast(known === 1 && !res.playlist ? `“${res.songs[0].title}” is already in your library` :
-      `${known} song(s) were already in your library`);
-    for (const f of res.failed) toast(f.error, "err");
-    for (const w of res.warnings || []) toast(`YouTube: ${w}`);
-    openWhenReady(res.songs);
-    return res.songs.length > 0;
+    return added(await api("/api/songs/url", { json: { url } }));
   } catch (e) {
     report(e, "Could not add that link");
     return false;
   }
+}
+
+// What adding a link did (Service.add_url), told in toasts. True when a song is in the library.
+function added(res) {
+  const fresh = res.songs.filter((s) => !s.already_added);
+  const retried = res.songs.filter((s) => s.retried);
+  const known = res.songs.length - fresh.length - retried.length;
+  for (const s of retried) toast(`“${s.title}” failed before. Trying it again…`);
+  if (fresh.length) {
+    toast(res.playlist ? `Added ${fresh.length} song(s) from “${res.playlist}”` :
+      `Added “${fresh[0].title}”. Downloading and making the karaoke…`, "ok");
+  }
+  if (known) toast(known === 1 && !res.playlist ? `“${res.songs[0].title}” is already in your library` :
+    `${known} song(s) were already in your library`);
+  for (const f of res.failed) toast(f.error, "err");
+  for (const w of res.warnings || []) toast(`YouTube: ${w}`);
+  for (const n of res.notices || []) toast(n, "err");
+  openWhenReady(res.songs);
+  return res.songs.length > 0;
+}
+
+// ---------- song requests (Settings → Web player) ----------
+// On the web player: visitors ask for a song by its YouTube link (static/web.js sends it to the
+// website, which keeps it for the owner).
+async function askForSongs() {
+  const btn = document.getElementById("ask"), box = document.getElementById("askBox");
+  let rules;
+  try { rules = await api("/api/requests"); } catch (e) { report(e, "Could not check whether this website takes song requests"); return; }
+  if (!rules.on) return;
+  btn.hidden = false;
+  btn.onclick = () => {
+    if (box.innerHTML) { box.innerHTML = ""; return; }
+    box.innerHTML = `<form class="card ask-form" id="askForm">
+      <strong>Ask for a song</strong>
+      <div class="muted small">Paste the song's link from YouTube (Share → Copy link). The owner of this website sees your request and may add the song.</div>
+      <input type="text" id="askLink" placeholder="YouTube link" aria-label="YouTube link" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      <input type="text" id="askName" placeholder="Your name (optional)" aria-label="Your name" maxlength="${rules.text_max}" dir="auto" autocomplete="name">
+      <input type="text" id="askNote" placeholder="A message (optional)" aria-label="A message" maxlength="${rules.text_max}" dir="auto" autocomplete="off">
+      <div class="row"><button class="primary" id="askSend">Send request</button><button type="button" id="askClose">Close</button></div>
+      <div id="askMsg" aria-live="polite"></div></form>`;
+    const field = (id) => document.getElementById(id), msg = field("askMsg");
+    field("askLink").focus();
+    field("askClose").onclick = () => { box.innerHTML = ""; };
+    field("askForm").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const send = field("askSend");
+      send.disabled = true; send.textContent = "Sending…"; msg.innerHTML = "";
+      try {
+        const res = await api("/api/requests", { json: { url: field("askLink").value, name: field("askName").value, note: field("askNote").value } });
+        msg.innerHTML = res.already ? `<div class="notice">“${esc(res.already.title)}” is already here. <a href="#/play/${esc(res.already.id)}">▶ Sing it</a></div>`
+          : `<div class="notice ok">Thanks! Your request${res.title ? ` for “${esc(res.title)}”` : ""} was sent.</div>`;
+        field("askLink").value = ""; field("askNote").value = "";
+      } catch (e) {
+        console.error("[karaoke] song request not sent", e);
+        msg.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+      } finally { send.disabled = false; send.textContent = "Send request"; }
+    };
+  };
+}
+
+// On the computer: the songs asked for on the web player, to add or dismiss (web.Requests).
+async function songRequests(box, changed) {
+  if (!box) return;
+  async function show() {
+    let got;
+    try { got = await api("/api/web/requests"); } catch (e) {
+      console.error("[karaoke] song requests not checked", e);
+      box.innerHTML = `<div class="notice err ai-card">${esc(e.message)} <button data-req="again">Try again</button></div>`;
+      return;
+    }
+    const when = (at) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
+    box.innerHTML = got.requests.length ? `<div class="card requests"><strong>Song requests from ${esc(got.url.replace(/^https?:\/\//, ""))} (${got.requests.length})</strong>
+      ${got.requests.map((r) => `<div class="request" data-video="${esc(r.video)}">
+        <div class="info"><a href="${esc(r.url)}" target="_blank" rel="noopener" dir="auto">${esc(r.title || "A YouTube video")}</a>${r.channel ? ` <span class="muted small" dir="auto">${esc(r.channel)}</span>` : ""}
+          ${r.asked.map((a) => `<div class="small"><bdi>${esc(a.name || "Someone")}</bdi>${a.note ? `: “<bdi>${esc(a.note)}</bdi>”` : ""} <span class="muted">${when(a.at)}</span></div>`).join("")}
+          ${r.song ? `<div class="small">In your library: “${esc(r.song.title)}” (${esc(r.song.status)})</div>` : ""}
+          ${r.notices.map((n) => `<div class="notice small">${esc(n)}</div>`).join("")}</div>
+        ${r.song ? "" : `<button class="primary" data-req="add">Add</button>`}<button data-req="dismiss">${r.song ? "Done" : "Dismiss"}</button></div>`).join("")}</div>` : "";
+  }
+  box.onclick = async (ev) => {
+    const btn = ev.target.closest("button[data-req]");
+    if (!btn) return;
+    if (btn.dataset.req === "again") { show(); return; }
+    const video = btn.closest(".request").dataset.video;
+    btn.disabled = true;
+    try {
+      if (btn.dataset.req === "add") { btn.textContent = "Reading link…"; added(await api(`/api/web/requests/${video}/add`, { json: {} })); changed(); }
+      else await api(`/api/web/requests/${video}`, { method: "DELETE" });
+    } catch (e) { report(e, btn.dataset.req === "add" ? "Could not add the song" : "Could not dismiss the request"); }
+    show();
+  };
+  show();
 }
 
 async function viewAddLink(query) {

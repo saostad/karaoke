@@ -98,7 +98,7 @@ function keep(name, value) {
 }
 
 // ---------- the answers ----------
-export function webServer(get = (path) => fetch(path)) {
+export function webServer(get = (path, opts) => fetch(path, opts)) {
   let catalog = null, settings = null;
   const songs = new Map();
   async function json(path, what) {
@@ -170,6 +170,17 @@ export function webServer(get = (path) => fetch(path)) {
       else if (body.background != null) chosen.songs = { ...chosen.songs, [song.id]: body.background };
       keep("backgrounds", chosen);
       return backgrounds(song);
+    }
+    // Song requests: kept on the website for the owner (cloudflare/worker.js POST /requests).
+    if (url.pathname === "/api/requests" && method === "GET") return catalog.requests ?? { on: false };
+    if (url.pathname === "/api/requests" && method === "POST") {
+      let res;
+      try {
+        res = await get("/requests", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      } catch (e) { throw new Error("Can't send the request. Check the internet connection.", { cause: e }); }
+      const said = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(said.error || `The request was not sent (error ${res.status}). Try again.`), { status: res.status });
+      return said;
     }
     throw unavailable();
   };

@@ -1,8 +1,9 @@
 // Runs the web player's JavaScript in node for tests/test_web.py.
 //   node web_sim.js answer <web.js> <json: {files: {path: json}, calls: [[path, opts]], storage}>
 //     What static/web.js answers for the server, with the published files as the website.
-//   node web_sim.js worker <worker.js> <json: {key, objects: {key: text}, requests: [...]}>
-//     What karaoke/cloudflare/worker.js answers, with a bucket that behaves like R2.
+//   node web_sim.js worker <worker.js> <json: {key, objects: {key: text}, requests: [...], youtube}>
+//     What karaoke/cloudflare/worker.js answers, with a bucket that behaves like R2 and YouTube's
+//     oEmbed answering from youtube: {video: [status, body]} ("offline": no connection).
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -18,10 +19,14 @@ if (mode === "answer") {
       getItem() { throw new Error("SecurityError"); }, setItem() { throw new Error("SecurityError"); },
     } : { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
   });
-  const asked = [];
-  const answer = mod.webServer(async (path) => {
+  const asked = [], sent = [];
+  const answer = mod.webServer(async (path, init) => {
     asked.push(path);
-    if (data.offline) throw new TypeError("Failed to fetch");
+    if (data.offline || (init?.method === "POST" && data.postOffline)) throw new TypeError("Failed to fetch");
+    if (init?.method === "POST") {  // the website's answer: data.posted = [status, body]
+      sent.push({ path, type: init.headers["Content-Type"], body: JSON.parse(init.body) });
+      return new Response(JSON.stringify(data.posted[1]), { status: data.posted[0] });
+    }
     const body = data.files[path];
     return body === undefined ? new Response("{}", { status: 404 }) : new Response(JSON.stringify(body));
   });
@@ -29,7 +34,7 @@ if (mode === "answer") {
   for (const [path, opts] of data.calls) {
     try { out.push({ ok: await answer(path, opts || {}) }); } catch (e) { out.push({ error: e.message, status: e.status ?? null }); }
   }
-  console.log(JSON.stringify({ out, asked, storage: Object.fromEntries(store) }));
+  console.log(JSON.stringify({ out, asked, sent, storage: Object.fromEntries(store) }));
 }
 
 if (mode === "worker") {
@@ -59,19 +64,24 @@ if (mode === "worker") {
           length = end - offset + 1;
         }
       }
-      const body = new Blob([o.bytes.slice(offset, offset + length)]).stream();
-      return R2Object(key, o, { body, range: { offset, length } });
+      const part = new Blob([o.bytes.slice(offset, offset + length)]);
+      return R2Object(key, o, {  // R2ObjectBody: the body once, as a stream or read whole
+        body: part.stream(), range: { offset, length },
+        text: () => part.text(), json: async () => JSON.parse(await part.text()), arrayBuffer: () => part.arrayBuffer(),
+      });
     },
     async put(key, value, opts = {}) {
-      const bytes = new Uint8Array(value);
+      const bytes = typeof value === "string" ? new TextEncoder().encode(value) : new Uint8Array(value);
+      const meta = new TextEncoder().encode(Object.entries(opts.customMetadata || {}).flat().join("")).length;
+      if (meta > 8192) throw new Error("put: metadata too large (10012)");
       if (opts.md5 && opts.md5 !== md5(bytes)) throw new Error("put: The Content-MD5 you specified did not match what we received. (10037)");
       const o = { bytes, etag: md5(bytes), type: opts.httpMetadata?.contentType, custom: opts.customMetadata || {} };
       objects.set(key, o);
       return R2Object(key, o);
     },
-    async list({ cursor, limit, include } = {}) {
-      listCalls.push({ cursor: cursor ?? null, limit, include });
-      const keys = [...objects.keys()].sort(), from = cursor ? Number(cursor) : 0, page = 2;  // small pages: R2 may return fewer
+    async list({ prefix = "", cursor, limit, include } = {}) {
+      listCalls.push({ prefix, cursor: cursor ?? null, limit, include });
+      const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort(), from = cursor ? Number(cursor) : 0, page = 2;  // small pages: R2 may return fewer
       const objs = keys.slice(from, from + page).map((k) => {
         const o = R2Object(k, objects.get(k));
         if (!include?.includes("customMetadata")) delete o.customMetadata;
@@ -90,6 +100,17 @@ if (mode === "worker") {
     crypto.subtle.timingSafeEqual = (a, b) => a.byteLength === b.byteLength && Buffer.from(a).equals(Buffer.from(b));
   }
   const env = { BUCKET: bucket, ...(data.key && { PUBLISH_KEY: data.key }) };
+  const fetched = [], logs = [], print = console.log;
+  for (const level of ["log", "warn", "error"]) console[level] = (line) => logs.push({ level, ...JSON.parse(line) });  // the Worker logs JSON
+  globalThis.fetch = async (url, init = {}) => {  // the Worker's own requests: only YouTube's oEmbed
+    const u = new URL(url);
+    if (u.origin + u.pathname !== "https://www.youtube.com/oembed") throw new Error(`unexpected fetch ${url}`);
+    const video = new URL(u.searchParams.get("url")).searchParams.get("v");
+    fetched.push({ video, format: u.searchParams.get("format"), timed: init.signal instanceof AbortSignal });
+    const said = data.youtube?.[video];
+    if (said === "offline" || said === undefined) throw new TypeError("fetch failed");
+    return new Response(typeof said[1] === "string" ? said[1] : JSON.stringify(said[1]), { status: said[0] });
+  };
   const out = [];
   for (const r of data.requests) {
     const headers = new Headers(r.headers || {});
@@ -98,5 +119,7 @@ if (mode === "worker") {
     const body = r.method === "HEAD" ? "" : await res.text();
     out.push({ status: res.status, headers: Object.fromEntries(res.headers), body });
   }
-  console.log(JSON.stringify({ out, keys: [...objects.keys()].sort(), listCalls }));
+  const text = (k) => new TextDecoder().decode(objects.get(k).bytes);
+  const stored = Object.fromEntries([...objects.keys()].filter((k) => k.startsWith("requests/")).map((k) => [k, { body: JSON.parse(text(k)), meta: objects.get(k).custom }]));
+  print(JSON.stringify({ out, keys: [...objects.keys()].sort(), listCalls, fetched, stored, logs }));
 }

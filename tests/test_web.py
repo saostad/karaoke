@@ -357,3 +357,198 @@ def test_publishing_puts_lists_and_deletes():
     assert len(got["listCalls"]) == 2
     assert deleted["status"] == 200 and got["keys"] == ["media/old1/levels", "songs/ab12.json"]
     assert served["body"] == '{"a":1}' and served["headers"]["content-type"] == "application/json"
+
+
+# ---------- song requests ---------------------------------------------------------------
+
+def test_the_list_carries_the_request_rules_and_each_songs_video(library):
+    library.db.update_song("rose", source_url=web.WATCH + "AAAAAAAAAAA")
+    library.db.update_song("cafe", source_url="https://vimeo.com/123")
+    library.settings.update({"web_requests": False, "web_requests_max": 7,
+                             "web_request_text_max": 50, "web_request_check_seconds": 2.5})
+    _, catalog, _ = published(library)
+    assert catalog["requests"] == {"on": False, "max": 7, "text_max": 50, "check_seconds": 2.5}
+    videos = {s["id"]: s["youtube"] for s in catalog["songs"]}
+    assert videos["rose"] == "AAAAAAAAAAA" and videos["cafe"] is None and videos["pol"] is None
+
+
+CATALOG = {"songs": [{"id": "rose", "title": "A Red, Red Rose", "youtube": "AAAAAAAAAAA"}],
+           "requests": {"on": True, "max": 4, "text_max": 10, "check_seconds": 1}}
+AUTH = {"Authorization": "Bearer sekret"}
+
+
+def ask(url, name="", note=""):
+    return {"path": "/requests", "method": "POST", "body": json.dumps(
+        {"url": url, "name": name, "note": note}), "headers": {"Content-Type": "application/json"}}
+
+
+def test_visitors_ask_for_songs_by_their_youtube_links():
+    got = worker(key="sekret", objects={"catalog.json": json.dumps(CATALOG)}, youtube={
+        "BBBBBBBBBBB": [200, {"title": "Gole Sangam", "author_name": "Googoosh - Topic"}],
+        "CCCCCCCCCCC": [401, "Unauthorized"],
+        "DDDDDDDDDDD": [404, "Not Found"],
+        "EEEEEEEEEEE": "offline",
+    }, requests=[
+        ask("hello"), ask("https://vimeo.com/123"),
+        ask("https://www.youtube.com/playlist?list=PL123"),
+        ask("https://www.youtube.com/@googoosh"),
+        ask("https://youtu.be/AAAAAAAAAAA?si=x"),  # published already
+        ask("Gole Sangam https://youtu.be/BBBBBBBBBBB?si=share", "Sara", "please!"),
+        ask("https://www.youtube.com/watch?v=BBBBBBBBBBB", "x" * 11),
+        ask("https://m.youtube.com/watch?v=CCCCCCCCCCC&t=4"),
+        ask("https://www.youtube.com/shorts/DDDDDDDDDDD"),
+        ask("https://music.youtube.com/watch?v=EEEEEEEEEEE", "دنا", "یک پیام"),
+        {"path": "/requests"},
+        {"path": "/requests/BBBBBBBBBBB"},
+        {"path": "/_publish", "headers": AUTH},
+        {"path": "/_publish/requests", "headers": AUTH},
+        {"path": "/_publish/requests"},
+    ])
+    out = got["out"]
+    errors = [json.loads(r["body"])["error"] for r in out[:4]]
+    assert [r["status"] for r in out[:4]] == [400] * 4
+    assert "not a link" in errors[0] and "not a YouTube link" in errors[1]
+    assert "playlist" in errors[2] and "not for a video" in errors[3]
+    assert json.loads(out[4]["body"]) == {
+        "video": "AAAAAAAAAAA", "already": {"id": "rose", "title": "A Red, Red Rose"}}
+    assert out[5]["status"] == 201 and json.loads(out[5]["body"])["title"] == "Gole Sangam"
+    assert out[6]["status"] == 400 and "at most 10 letters" in out[6]["body"]
+    assert out[7]["status"] == 201 and json.loads(out[7]["body"])["title"] is None
+    assert out[8]["status"] == 404 and "can't be found on YouTube" in out[8]["body"]
+    assert out[9]["status"] == 201
+    assert [r["status"] for r in out[10:12]] == [405, 404]  # nobody else reads the requests
+    assert not any(k.startswith("requests/") for k in json.loads(out[12]["body"])["files"])
+    listed = sorted(json.loads(out[13]["body"])["requests"], key=lambda r: r["video"])
+    assert [r["video"] for r in listed] == ["BBBBBBBBBBB", "CCCCCCCCCCC", "EEEEEEEEEEE"]
+    first = listed[0]
+    assert {k: first[k] for k in ("url", "title", "channel", "name", "note")} == {
+        "url": "https://www.youtube.com/watch?v=BBBBBBBBBBB", "title": "Gole Sangam",
+        "channel": "Googoosh - Topic", "name": "Sara", "note": "please!"}
+    assert "unchecked" not in first and "error 401" in listed[1]["unchecked"]
+    assert "did not answer" in listed[2]["unchecked"] and listed[2]["name"] == "دنا"
+    assert out[14]["status"] == 401
+    assert {f["video"] for f in got["fetched"]} == {
+        "BBBBBBBBBBB", "CCCCCCCCCCC", "DDDDDDDDDDD", "EEEEEEEEEEE"}
+    assert all(f["timed"] and f["format"] == "json" for f in got["fetched"])
+    assert all(json.loads(v["meta"]["request"]) == v["body"] for v in got["stored"].values())
+    fallbacks = [x for x in got["logs"] if x.get("fallback")]
+    assert [(x["level"], x["video"]) for x in fallbacks] == [
+        ("warn", "CCCCCCCCCCC"), ("warn", "EEEEEEEEEEE")]
+
+
+def test_requests_stop_when_full_or_off_and_are_dismissed_by_video():
+    full = worker(key="sekret", objects={"catalog.json": json.dumps(CATALOG)},
+                  youtube={v * 11: [200, {"title": v}] for v in "BCDEF"},
+                  requests=[ask(f"https://youtu.be/{v * 11}") for v in "BCBDE"] + [
+                      {"path": "/_publish/requests/delete", "method": "POST", "headers": AUTH,
+                       "body": json.dumps({"videos": ["BBBBBBBBBBB"]})},
+                      ask("https://youtu.be/FFFFFFFFFFF"),
+                      {"path": "/_publish/requests/delete", "method": "POST", "headers": AUTH,
+                       "body": json.dumps({"videos": ["../catalog.json"]})}])
+    statuses = [r["status"] for r in full["out"]]
+    assert statuses == [201, 201, 201, 201, 503, 200, 201, 400]
+    assert "full" in full["out"][4]["body"]
+    assert json.loads(full["out"][5]["body"]) == {"deleted": 2}
+    assert sorted({k.split("/")[1] for k in full["keys"] if k.startswith("requests/")}) == [
+        "CCCCCCCCCCC", "DDDDDDDDDDD", "FFFFFFFFFFF"]
+    assert "catalog.json" in full["keys"]
+    off = worker(objects={"catalog.json": json.dumps(CATALOG | {"requests": {"on": False}})},
+                 requests=[ask("https://youtu.be/BBBBBBBBBBB")])
+    assert off["out"][0]["status"] == 403 and off["fetched"] == []
+    empty = worker(requests=[ask("https://youtu.be/BBBBBBBBBBB")])
+    assert empty["out"][0]["status"] == 503
+
+
+def test_the_web_page_sends_a_request_and_says_what_happened(library):
+    files = website(library)
+    got = node("answer", STATIC / "web.js", files=files, posted=[201, {"title": "Gole Sangam"}],
+               calls=[["/api/requests"],
+                      ["/api/requests", {"json": {"url": "https://youtu.be/BBBBBBBBBBB",
+                                                  "name": "Sara", "note": ""}}]])
+    assert got["out"][0]["ok"] == {"on": True, "max": 100, "text_max": 200, "check_seconds": 5.0}
+    assert got["out"][1]["ok"] == {"title": "Gole Sangam"}
+    assert got["sent"] == [{"path": "/requests", "type": "application/json", "body": {
+        "url": "https://youtu.be/BBBBBBBBBBB", "name": "Sara", "note": ""}}]
+    refused = node("answer", STATIC / "web.js", files=files,
+                   posted=[503, {"error": "The list of song requests is full right now."}],
+                   calls=[["/api/requests", {"json": {"url": "x"}}]])
+    assert refused["out"] == [{"error": "The list of song requests is full right now.",
+                               "status": 503}]
+    offline = node("answer", STATIC / "web.js", files=files, postOffline=True,
+                   calls=[["/api/requests", {"json": {"url": "x"}}]])
+    assert offline["out"][0]["error"] == "Can't send the request. Check the internet connection."
+
+
+class RequestsSite:
+    """The song requests on the website (web.Website.requests and drop_requests)."""
+
+    def __init__(self, requests, fail_drop=False):
+        self.waiting, self.dropped, self.fail_drop = list(requests), [], fail_drop
+
+    def requests(self):
+        return list(self.waiting)
+
+    def drop_requests(self, videos):
+        if self.fail_drop:
+            raise web.WebError("Can't reach karaoke.example.com.")
+        self.dropped += videos
+        self.waiting = [r for r in self.waiting if r["video"] not in videos]
+
+
+def asked_for(video, at, **more):
+    return {"video": video, "url": web.WATCH + video, "title": None, "channel": None,
+            "name": "", "note": "", "at": at} | more
+
+
+def test_the_songs_page_lists_requests_adds_and_dismisses_them(library, monkeypatch):
+    library.db.update_song("rose", source_url=web.WATCH + "AAAAAAAAAAA")
+    site = RequestsSite([
+        asked_for("BBBBBBBBBBB", "2026-12-01T10:00:00Z", title="Gole Sangam", name="Sara",
+                  note="please!"),
+        asked_for("AAAAAAAAAAA", "2026-12-02T10:00:00Z", title="Red Rose"),
+        asked_for("BBBBBBBBBBB", "2026-12-03T10:00:00Z", title="Gole Sangam"),
+        asked_for("CCCCCCCCCCC", "2026-12-02T12:00:00Z", unchecked="YouTube did not answer"),
+        {"video": "DDDDDDDDDDD", "unreadable": True},
+        {"video": "../x"},
+    ])
+    monkeypatch.setattr(web, "Website", lambda *a: site)
+    links = []
+
+    def add_url(url):
+        links.append(url)
+        return {"songs": [{"id": "new1", "title": "Gole Sangam"}], "failed": [],
+                "playlist": None, "warnings": []}
+
+    monkeypatch.setattr(library, "add_url", add_url)
+    with TestClient(create_app(library, start_pipeline=False)) as c:
+        assert c.get("/api/web/requests").json() == {"url": "", "requests": []}  # not set up
+        assert c.delete("/api/web/requests/BBBBBBBBBBB").status_code == 503
+        library.settings.update({"web_url": "https://karaoke.example.com"})
+        got = c.get("/api/web/requests").json()["requests"]
+        assert [r["video"] for r in got] == ["BBBBBBBBBBB", "CCCCCCCCCCC", "AAAAAAAAAAA",
+                                             "DDDDDDDDDDD"]
+        gole, unchecked, rose, unreadable = got
+        assert [a["name"] for a in gole["asked"]] == ["", "Sara"]  # the latest first
+        assert gole["title"] == "Gole Sangam" and gole["song"] is None
+        assert rose["song"] == {"id": "rose", "title": "A Red, Red Rose", "status": "ready"}
+        assert unchecked["notices"] == ["Not checked when asked for: YouTube did not answer."]
+        assert unreadable["asked"] == [] and "could not be read" in unreadable["notices"][0]
+        assert c.post("/api/web/requests/nope/add").status_code == 400
+        added = c.post("/api/web/requests/BBBBBBBBBBB/add").json()
+        assert links == [web.WATCH + "BBBBBBBBBBB"] and added["notices"] == []
+        assert site.dropped == ["BBBBBBBBBBB"]
+        assert c.delete("/api/web/requests/AAAAAAAAAAA").json() == {"dismissed": "AAAAAAAAAAA"}
+        assert [r["video"] for r in c.get("/api/web/requests").json()["requests"]] == [
+            "CCCCCCCCCCC", "DDDDDDDDDDD"]
+        site.fail_drop = True
+        added = c.post("/api/web/requests/CCCCCCCCCCC/add").json()
+        assert "still listed" in added["notices"][0]  # added all the same
+        res = c.delete("/api/web/requests/CCCCCCCCCCC")
+        assert res.status_code == 502 and "not dismissed" in res.json()["error"]
+
+        def unreachable():
+            raise web.WebError("Can't reach karaoke.example.com.")
+
+        site.requests = unreachable
+        res = c.get("/api/web/requests")
+        assert res.status_code == 502 and "Can't check the song requests" in res.json()["error"]

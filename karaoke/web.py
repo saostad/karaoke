@@ -8,6 +8,9 @@ the music, the singer's voice, the sound levels the animations move with, the pi
 are left out. It sends them through the website with a key only this computer and the website
 know: <data dir>/web-publish.key here, the PUBLISH_KEY secret there.
 
+Visitors can ask for songs by their YouTube links; `Requests` lists them here (the Songs page)
+and adds or dismisses them.
+
 `python -m karaoke.web pages DIR` writes the pages (the CI does, before deploying).
 """
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import secrets
 import shutil
 import sys
@@ -39,6 +43,8 @@ STATIC = Path(__file__).parent / "static"
 NOT_PAGES = {"tray-icon.png", "tray-template.png"}  # the desktop app's
 WEB_MARK = ('<html lang="en">', '<html lang="en" data-mode="web">')
 KEY_FILE = "web-publish.key"
+VIDEO = re.compile(r"[A-Za-z0-9_-]{11}")  # a YouTube video's id
+WATCH = "https://www.youtube.com/watch?v="  # how the library keeps YouTube links (download.py)
 # What the player and the song list read from the settings (cfg. and the answer to /api/songs
 # in static/app.js and web.js); tests/test_web.py checks it has all of them.
 PLAYER_SETTINGS = (
@@ -155,6 +161,7 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             "id": sid, "title": song["title"], "artist": song["artist"],
             "duration": song["duration"], "has_video": False, "status": "ready", "notices": [],
             "language": svc.language_of(song), "singer": singer_key(song["artist"]),
+            "youtube": youtube_id(song["source_url"]),  # the website says it is here already
             "find": {"title": search.words_of(song["title"]),
                      "artist": search.words_of(song["artist"] or ""),
                      "lines": [[ln.text, ln.plain] for ln in lines]},
@@ -170,8 +177,19 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
         "singers": [{"key": x["key"], "name": x["name"]} for x in choices["singers"]],
         "backgrounds": built_in, "background": default_back,
         "settings": {k: settings[k] for k in PLAYER_SETTINGS},
+        # For the website (cloudflare/worker.js) and the pages (the "Request a song" button).
+        "requests": {"on": settings["web_requests"], "max": settings["web_requests_max"],
+                     "text_max": settings["web_request_text_max"],
+                     "check_seconds": settings["web_request_check_seconds"]},
     })
     return files, catalog, notices
+
+
+def youtube_id(url: str | None) -> str | None:
+    """The video of a YouTube link as the library keeps it, else None."""
+    if url and url.startswith(WATCH) and VIDEO.fullmatch(url[len(WATCH):]):
+        return url[len(WATCH):]
+    return None
 
 
 def publish_key(root: Path) -> str:
@@ -236,6 +254,14 @@ class Website:
 
     def delete(self, keys: list[str]) -> None:
         self._call("POST", "/delete", json.dumps({"keys": keys}).encode(),
+                   {"Content-Type": "application/json"})
+
+    def requests(self) -> list[dict[str, Any]]:
+        """The song requests waiting: one for each time someone asked."""
+        return self._call("GET", "/requests")["requests"]
+
+    def drop_requests(self, videos: list[str]) -> None:
+        self._call("POST", "/requests/delete", json.dumps({"videos": videos}).encode(),
                    {"Content-Type": "application/json"})
 
 
@@ -316,6 +342,93 @@ class Publisher:
             log.exception("publishing to the web player failed", extra={"error": str(exc)})
             self.status = {"state": "error", "finished": time.time(),
                            "error": "Publishing failed unexpectedly. The log has the details."}
+
+
+class Requests:
+    """The songs visitors of the web player asked for, for the Songs page: listed with who asked
+    and whether the library has the song; added (then dismissed) or dismissed."""
+
+    def __init__(self, svc: Service, version: str = "") -> None:
+        self.svc, self.version = svc, version
+
+    def _site(self) -> Website:
+        s = self.svc.settings
+        return Website(s["web_url"], publish_key(self.svc.root), s["web_publish_timeout"],
+                       self.version)
+
+    def list(self) -> dict[str, Any]:
+        """{url, requests: [{video, url, title, channel, asked: [{name, note, at}], song,
+        notices}]}, the latest asked first. No address: nothing to list (url is empty)."""
+        from .service import ServiceError
+
+        if not self.svc.settings["web_url"]:
+            return {"url": "", "requests": []}
+        try:
+            got = self._site().requests()
+        except WebError as exc:
+            raise ServiceError(f"Can't check the song requests: {exc}", 502) from exc
+        songs: dict[str, dict[str, Any]] = {}
+        for r in got:
+            video = str(r.get("video") or "")
+            if not VIDEO.fullmatch(video):
+                log.error("the website sent a song request without a video",
+                          extra={"video": video[:20]})
+                continue
+            one = songs.setdefault(video, {"video": video, "url": WATCH + video, "title": None,
+                                           "channel": None, "asked": [], "notices": []})
+            if r.get("unreadable"):
+                one["notices"].append("A request for it could not be read on the website.")
+                continue
+            one["title"] = one["title"] or r.get("title")
+            one["channel"] = one["channel"] or r.get("channel")
+            one["asked"].append({k: r.get(k) or "" for k in ("name", "note", "at")})
+            if r.get("unchecked") and not one["title"]:
+                one["notices"].append(f"Not checked when asked for: {r['unchecked']}.")
+        out = []
+        for one in songs.values():
+            one["asked"].sort(key=lambda a: a["at"], reverse=True)
+            one["notices"] = list(dict.fromkeys(one["notices"]))
+            have = self.svc.db.song_by_url(one["url"])
+            one["song"] = have and {k: have[k] for k in ("id", "title", "status")}
+            out.append(one)
+        out.sort(key=lambda o: o["asked"][0]["at"] if o["asked"] else "", reverse=True)
+        return {"url": self.svc.settings["web_url"], "requests": out}
+
+    def _check(self, video: str) -> None:
+        from .service import ServiceError
+
+        if not VIDEO.fullmatch(video):
+            raise ServiceError("Not a YouTube video's id", 400)
+        if not self.svc.settings["web_url"]:
+            raise ServiceError("Set the web player's address first (Settings → Web player).",
+                               503)
+
+    def dismiss(self, video: str) -> dict[str, Any]:
+        from .service import ServiceError
+
+        self._check(video)
+        try:
+            self._site().drop_requests([video])
+        except WebError as exc:
+            raise ServiceError(f"The request was not dismissed: {exc}", 502) from exc
+        log.info("song request dismissed", extra={"video": video})
+        return {"dismissed": video}
+
+    def add(self, video: str) -> dict[str, Any]:
+        """Add the song to the library (as a pasted link is), then take the request off the
+        website. Returns what adding the link returns, with a notice if it is still there."""
+        self._check(video)
+        added = self.svc.add_url(WATCH + video)
+        added["notices"] = []
+        if added["songs"]:
+            try:
+                self._site().drop_requests([video])
+            except WebError as exc:
+                log.warning("song added, but its request is still on the website",
+                            extra={"video": video, "error": str(exc), "fallback": True})
+                added["notices"].append(f"The song was added, but its request is still listed: "
+                                        f"{exc}")
+        return added
 
 
 def main(argv: list[str]) -> int:
