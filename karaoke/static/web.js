@@ -101,6 +101,8 @@ function keep(name, value) {
 export function webServer(get = (path, opts) => fetch(path, opts)) {
   let catalog = null, settings = null;
   const songs = new Map();
+  const randomPicked = new Map();
+  let lastRandom = null;
   async function json(path, what) {
     let res;
     try { res = await get(path); } catch (e) {
@@ -114,18 +116,29 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
     if (!songs.has(id)) songs.set(id, await json(`/songs/${encodeURIComponent(id)}.json`, "this song"));
     return songs.get(id);
   };
-  function backgrounds(song) {
+  function backgrounds(song, fresh = false) {
     const chosen = mine("backgrounds"), all = chosen.all ?? null, own = chosen.songs?.[song?.id];
     const list = { choices: catalog.backgrounds, for_all: all ?? catalog.background, brightness: chosen.brightness ?? settings.background_brightness };
     if (song) {
-      const now = own ?? all ?? song.background;
+      let now = own ?? all ?? song.background;
+      if (own == null && all == null && (song.background === catalog.background || song.background === "original")) {
+        const visuals = list.choices.filter((c) => c.kind === "visual");
+        if (fresh && visuals.length) {
+          const pool = visuals.filter((c) => c.id !== lastRandom);
+          const pickFrom = pool.length ? pool : visuals;
+          const picked = pickFrom[Math.floor(Math.random() * pickFrom.length)].id;
+          randomPicked.set(song.id, picked);
+          lastRandom = picked;
+        }
+        if (randomPicked.has(song.id)) now = randomPicked.get(song.id);
+      }
       list.now = list.choices.some((c) => c.id === now) ? now : catalog.background;
       list.own = own != null;
     }
     return list;
   }
-  const backgroundNow = (song) => {
-    const list = backgrounds(song);
+  const backgroundNow = (song, fresh = false) => {
+    const list = backgrounds(song, fresh);
     return { ...list.choices.find((c) => c.id === list.now), brightness: list.brightness, notice: null };
   };
   const unavailable = () => Object.assign(new Error("This website only plays the songs. Add and change them in Karaoke on the computer."), { status: 405 });
@@ -152,7 +165,8 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
     if ((m = url.pathname.match(/^\/api\/songs\/(\w+)$/)) && method === "GET") {
       const song = await loadSong(m[1]);
       const offset = mine("offsets")[song.id];
-      return { ...song, offset_ms: offset ?? song.offset_ms, background_now: backgroundNow(song) };
+      const fresh = url.searchParams.get("play") === "1";
+      return { ...song, offset_ms: offset ?? song.offset_ms, background_now: backgroundNow(song, fresh) };
     }
     if ((m = url.pathname.match(/^\/api\/songs\/(\w+)\/offset$/)) && method === "PUT") {
       const offsets = mine("offsets");
@@ -166,8 +180,8 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
         throw Object.assign(new Error("This background is not in the list any more"), { status: 404 });
       }
       if (body.brightness != null) chosen.brightness = Math.min(1, Math.max(0, Number(body.brightness)));
-      if (body.background != null && body.for_all) { chosen.all = body.background; chosen.songs = {}; }
-      else if (body.background != null) chosen.songs = { ...chosen.songs, [song.id]: body.background };
+      if (body.background != null && body.for_all) { chosen.all = body.background; chosen.songs = {}; randomPicked.clear(); }
+      else if (body.background != null) { chosen.songs = { ...chosen.songs, [song.id]: body.background }; randomPicked.delete(song.id); }
       keep("backgrounds", chosen);
       return backgrounds(song);
     }

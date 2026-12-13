@@ -374,6 +374,25 @@ def test_the_web_answers_for_a_song_and_keeps_this_viewers_choices(library):
     assert set(got["storage"]) == {"karaoke.web.offsets", "karaoke.web.backgrounds"}
 
 
+def test_the_web_picks_random_animations_on_play(library):
+    got = node("answer", STATIC / "web.js", files=website(library), calls=[
+        ["/api/songs/pol?play=1"],
+        ["/api/backgrounds?song_id=pol"],
+        ["/api/songs/pol?play=1"],
+        ["/api/songs/rose?play=1"],  # has its own animation ("bars"): kept
+        ["/api/songs/pol/background", {"method": "PUT", "json": {"background": "plain"}}],
+        ["/api/songs/pol?play=1"],
+    ])
+    out = got["out"]
+    first = out[0]["ok"]["background_now"]["id"]
+    assert first in visuals.STYLES
+    assert out[1]["ok"]["now"] == first
+    second = out[2]["ok"]["background_now"]["id"]
+    assert second in visuals.STYLES and second != first
+    assert out[3]["ok"]["background_now"]["id"] == "bars"
+    assert out[5]["ok"]["background_now"]["id"] == "plain"
+
+
 def test_the_web_says_when_it_cant_load_or_remember(library):
     got = node("answer", STATIC / "web.js", files={}, offline=True, calls=[["/api/songs"]])
     assert got["out"] == [{"error": "Can't load the songs. Check the internet connection.",

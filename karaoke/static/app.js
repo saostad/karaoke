@@ -921,7 +921,7 @@ class StemPlayer {
       [k, await this.ctx.decodeAudioData(buf)])));
     this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
   }
-  get time() { return this.playing ? this.ctx.currentTime - this.startedAt : this.offset; }
+  get time() { return Math.max(0, this.playing ? this.ctx.currentTime - this.startedAt : this.offset); }
   setVocals(v) { this.gainV.gain.value = v; }
   // The sound starts at `at` (the audio clock): full, or from silence over this.fadeIn seconds.
   rampUp(at) {
@@ -935,21 +935,23 @@ class StemPlayer {
     if (this.playing) return;
     if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
+    const offset = Math.max(0, this.offset);
+    this.offset = offset;
     const at = this.ctx.currentTime + 0.05;
     this.rampUp(at);
     this.sources = [["instrumental", this.gainI], ["vocals", this.gainV]].map(([k, g]) => {
       const s = this.ctx.createBufferSource(); s.buffer = this.buffers[k]; s.connect(g);
-      s.start(at, Math.min(this.offset, s.buffer.duration)); return s;
+      s.start(at, Math.max(0, Math.min(offset, s.buffer.duration))); return s;
     });
     this.sources[0].onended = () => {
       if (this.playing && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
     };
-    const from = this.offset - (this.mine?.shift || 0);
+    const from = offset - (this.mine?.shift || 0);
     if (this.mine && from < this.mine.buffer.duration) {
       const s = this.ctx.createBufferSource(); s.buffer = this.mine.buffer; s.connect(this.mine.input);
       s.start(at + Math.max(0, -from), Math.max(0, from)); this.sources.push(s);
     }
-    this.startedAt = at - this.offset; this.playing = true;
+    this.startedAt = at - offset; this.playing = true;
     this.taking?.started(at, this.startedAt);
     if (this.headphones) {
       this.headphones.ctx.resume().catch((e) => report(e, "The headphones could not start"));
@@ -957,7 +959,7 @@ class StemPlayer {
     }
   }
   stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
-  pause() { if (!this.playing) return; this.offset = this.time; this.stopSources(); this.playing = false; }
+  pause() { if (!this.playing) return; this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false; }
   seek(t) {
     const was = this.playing; this.pause();
     this.offset = Math.max(0, Math.min(t, this.duration - 0.1));
@@ -1067,7 +1069,7 @@ class TvStemPlayer extends StemPlayer {
     const run = ++this.run;
     this.starting = true;
     try {
-      const begin = Math.round(this.offset * STEM_RATE), n = Math.floor(begin / PIECE);
+      const begin = Math.max(0, Math.round(this.offset * STEM_RATE)), n = Math.floor(begin / PIECE);
       const [piece] = await Promise.all([this.piece(n), this.ctx.resume()]);  // fill() may have just held it
       if (run !== this.run) return;  // moved or closed meanwhile
       // On a whole sample, so the pieces are played as they are and not resampled.
@@ -1102,7 +1104,7 @@ class TvStemPlayer extends StemPlayer {
     }
   }
   halt() { this.run++; this.starting = false; this.stopSources(); this.playing = false; }
-  pause() { if (this.playing) this.offset = this.time; this.halt(); }
+  pause() { if (this.playing) this.offset = Math.max(0, this.time); this.halt(); }
   seek(t) {
     const was = this.playing || this.starting;
     this.pause();
@@ -3052,7 +3054,7 @@ const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don'
 
 async function viewPlayer(id) {
   document.body.classList.add("stage-mode");
-  const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}${WEB ? "" : "?play=1"}`), getSettings()]);
+  const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}?play=1`), getSettings()]);
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   const lines = song.lyrics.data.lines;
   sessionSet("lastSung", id);
