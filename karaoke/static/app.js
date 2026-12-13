@@ -230,7 +230,7 @@ function searcher(show, failed, filter = null) {
   ask.stop = () => { turn++; clearTimeout(timer); };
   return ask;
 }
-const searchBox = (id) => `<div class="finder"><input type="search" id="${id}" placeholder="Find a song: title, singer or lyrics" aria-label="Find a song by title, singer or lyrics" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" dir="auto"></div>`;
+const searchBox = (id) => `<div class="finder">${icon("search", "find-ic")}<input type="search" id="${id}" placeholder="Search songs, singers or lyrics…" aria-label="Find a song by title, singer or lyrics" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" dir="auto"></div>`;
 // On a phone the search box moves to the top, or the keyboard would cover the songs found.
 function roomForKeyboard(box, list) {
   box.onkeydown = (e) => { if (e.key === "Enter") box.blur(); };  // puts the keyboard away
@@ -362,34 +362,52 @@ async function viewConnect() {
 
 async function viewLibrary() {
   $app.innerHTML = `
-    <div class="row"><h1>Songs</h1><span class="spacer"></span>
-      <span ${WEB ? "hidden" : ""}><button id="scan">Scan inbox folder</button>
-      <button id="connect" ${PHONE_APP ? `style="display:none"` : ""}>📱 Use your phone</button>
-      ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car">🚗 Songs for the car</button>` : ""}</span>
-      ${WEB ? `<button id="ask" hidden>🎵 Request a song</button>` : ""}</div>
+    <div class="lib-bar">
+      ${WEB ? `<h1 class="lib-title">Songs</h1><span class="spacer"></span><button id="ask" class="lib-btn primary" hidden>🎵 Request a song</button>`
+        : `<button id="addToggle" class="lib-btn primary" aria-expanded="false" aria-controls="addPanel">${icon("plus")} Add song</button>
+           <span class="spacer"></span>
+           <button id="scan" class="lib-btn" title="Scan inbox folder">${icon("restart")} Scan</button>
+           <button id="connect" class="lib-btn" title="Connect a phone or TV" ${PHONE_APP ? `style="display:none"` : ""}>📱 Phone</button>
+           ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car" class="lib-btn" title="Songs for the car">🚗 Car</button>` : ""}`}
+    </div>
     ${WEB ? `<div id="askBox"></div>` : ""}
     <div ${WEB ? "hidden" : ""}>
-    <div id="connectBox"></div>
-    <form class="linkbar" id="linkForm">
-      <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
-      <button class="primary" id="linkBtn">Make karaoke</button>
-    </form>
-    <label class="drop" id="drop">
-      <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
-      ${PHONE_APP ? "<strong>Send music or video files</strong> from this phone: tap to choose."
-        : "<strong>Drop music or video files here</strong>, or tap to choose."}<br>
-      <span class="small">${PHONE_APP ? "" : "Works from your phone too. "}The words of Persian, English, Spanish and Portuguese songs are written down automatically; put a .txt/.lrc with the same name in the inbox to supply lyrics.</span>
-    </label>
-    <div id="uploadStatus" class="muted small"></div>
-    <div id="aiBox"></div>
-    <div id="webNote"></div>
-    <div id="requestsBox"></div>
+      <div id="connectBox"></div>
+      <div class="card add-panel" id="addPanel" hidden>
+        <form class="linkbar" id="linkForm">
+          <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
+          <button class="primary" id="linkBtn">Make karaoke</button>
+        </form>
+        <label class="drop" id="drop">
+          <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
+          <span class="drop-main">${icon("plus")} <strong>${PHONE_APP ? "Choose audio or video files" : "Drop or choose audio / video files"}</strong></span>
+          <span class="drop-sub">Lyrics are transcribed automatically (or add a matching .txt/.lrc in inbox).</span>
+        </label>
+        <div id="uploadStatus" class="muted small"></div>
+      </div>
+      <div id="aiBox"></div>
+      <div id="webNote"></div>
+      <div id="requestsBox"></div>
     </div>
     ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
   const songsEl = document.getElementById("songs");
   const aiBox = document.getElementById("aiBox");
+  const addPanel = document.getElementById("addPanel");
+  const addToggle = document.getElementById("addToggle");
+  const setAddOpen = (open) => {
+    if (!addPanel || !addToggle) return;
+    addPanel.hidden = !open;
+    addToggle.setAttribute("aria-expanded", String(open));
+    addToggle.classList.toggle("open", open);
+    if (open) document.getElementById("link")?.focus();
+  };
+  if (addToggle) addToggle.onclick = () => setAddOpen(addPanel.hidden);
+  const onDragFiles = (e) => {
+    if (!WEB && addPanel?.hidden && [...(e.dataTransfer?.types || [])].includes("Files")) setAddOpen(true);
+  };
+  if (!WEB) window.addEventListener("dragenter", onDragFiles);
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); refresh(); });
   let timer = null, alive = true, shown = null, ended = songEnded;
   songEnded = false;
@@ -431,7 +449,8 @@ async function viewLibrary() {
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
         filter.on ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
         WEB ? `<div class="card muted">No songs have been published here yet.</div>` :
-        `<div class="card muted">No songs yet. Drop a file above, or put files in your inbox folder and press “Scan inbox folder”.</div>`;
+        `<div class="card muted">No songs yet. Tap “Add song” above to paste a YouTube link or upload files, or press “Scan”.</div>`;
+      if (!WEB && !songs.length && !query && !filter.on && addPanel?.hidden) setAddOpen(true);
       if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
       if (ended) {  // a song just ended: Enter sings it again
         ended = false;
@@ -448,7 +467,10 @@ async function viewLibrary() {
     }
   }
   const stopListening = listenForSongs();
-  cleanup = () => { alive = false; clearTimeout(timer); clearTimeout(typing); stopListening(); };
+  cleanup = () => {
+    alive = false; clearTimeout(timer); clearTimeout(typing); stopListening();
+    if (!WEB) window.removeEventListener("dragenter", onDragFiles);
+  };
   refresh();
   if (WEB) askForSongs(); else songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); refresh(); });
 
@@ -486,7 +508,8 @@ async function viewLibrary() {
     window.KaraokeTV.carSongs(url || "");
   };
 
-  document.getElementById("scan").onclick = async () => {
+  const scanBtn = document.getElementById("scan");
+  if (scanBtn) scanBtn.onclick = async () => {
     try {
       const res = await api("/api/songs/scan", { json: {} });
       toast(`Found ${res.songs.length} song(s) in ${res.folder}`, "ok");
@@ -495,7 +518,8 @@ async function viewLibrary() {
     } catch (e) { report(e, "Scan failed"); }
   };
 
-  document.getElementById("connect").onclick = async () => {
+  const connectBtn = document.getElementById("connect");
+  if (connectBtn) connectBtn.onclick = async () => {
     const box = document.getElementById("connectBox");
     if (box.innerHTML) { box.innerHTML = ""; return; }
     try {
