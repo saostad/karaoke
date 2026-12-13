@@ -151,18 +151,28 @@ h2 { font-size: 18px; margin: 22px 0 10px; letter-spacing: -.01em; }
   box-shadow: 0 8px 24px rgb(0 0 0 / .45);
   background: radial-gradient(120% 90% at 80% 10%, hsl(var(--h2) 75% 48% / .9), transparent 60%),
               linear-gradient(135deg, hsl(var(--h1) 65% 36%), hsl(var(--h2) 65% 18%)); }
-.hero-body { flex: 1; min-width: 0; }
+.hero-body { flex: 1; min-width: 0; padding-right: 28px; } /* clear of the corner button */
+/* Show another pick: a small round button in the card's corner, not a row of its own. */
+.hero-shuffle { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; padding: 0;
+  display: grid; place-items: center; border-radius: 50%; font-size: 15px; color: #fff;
+  background: rgb(0 0 0 / .28); border: 1px solid rgb(255 255 255 / .22); cursor: pointer; }
+.hero-shuffle:hover, .hero-shuffle:focus-visible { background: rgb(0 0 0 / .45); }
 .hero-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase;
   color: var(--sung); }
 .hero-title { font-size: 19px; font-weight: 800; line-height: 1.25; margin: 3px 0 2px;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hero-sub { font-size: 13px; color: rgb(243 238 254 / .78); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hero-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.hero-actions > * { white-space: nowrap; }
 .hero-actions .btn, .hero-actions button { min-height: 36px; padding: 6px 14px; border-radius: 999px;
   font-size: 13.5px; font-weight: 700; }
 .hero-actions .hero-play { background: var(--sung); border-color: var(--sung); color: #0c0916; }
 .hero-actions .hero-ghost { background: rgb(0 0 0 / .28); border-color: rgb(255 255 255 / .22); color: #fff; }
-@media (max-width: 480px) { .hero-art { width: 82px; height: 82px; } .hero-title { font-size: 17px; } }
+@media (max-width: 480px) {
+  .hero-card { gap: 12px; padding: 14px; }
+  .hero-art { width: 82px; height: 82px; } .hero-title { font-size: 17px; }
+  .hero-actions .btn, .hero-actions button { padding: 6px 12px; font-size: 13px; }
+}
 
 /* Horizontal shelves (carousels) */
 .shelf { margin-bottom: 22px; }

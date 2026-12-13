@@ -398,9 +398,9 @@ function heroCardHtml(s) {
       <div class="hero-actions">
         <a class="btn hero-play" href="#/play/${s.id}">▶ Sing now</a>
         ${!WEB && !BIG_SCREEN ? `<button class="hero-ghost" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
-        <button class="hero-ghost" id="heroShuffle" title="Show another pick" aria-label="Show another pick">${icon("restart")}</button>
       </div>
     </div>
+    <button class="hero-shuffle" id="heroShuffle" title="Show another pick" aria-label="Show another pick">${icon("restart")}</button>
   </div>`;
 }
 
