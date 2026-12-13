@@ -21,6 +21,13 @@
     <integer name="car_lyrics_check_ms">100</integer>
     <!-- The lyrics card shown as the song's picture on the car screen (pixels, square). -->
     <integer name="car_card_px">720</integer>
+    <!-- How often the car asks the web player whether its songs changed while Android Auto is
+         open (a "not modified" answer when they didn't), and never more often than the second. -->
+    <integer name="car_refresh_seconds">120</integer>
+    <integer name="car_refresh_min_seconds">20</integer>
+    <!-- Songs played in the car are kept on the phone up to this size; past it, the ones
+         played longest ago go first (Songs for the car can clear it all). -->
+    <integer name="car_cache_max_mb">6000</integer>
 
     <!-- Protocol values shared with the server (karaoke/discovery.py); not settings. The
          server's own address and port are not here: they come from its answer. -->

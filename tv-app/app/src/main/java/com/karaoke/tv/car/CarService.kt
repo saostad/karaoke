@@ -7,7 +7,10 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -28,32 +31,43 @@ import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.karaoke.tv.R
-import java.io.File
 import java.io.FileNotFoundException
-
-/** Where the songs for the car are kept on the phone. */
-fun carStore(context: Context) = Store(File(context.filesDir, "car"))
+import java.util.concurrent.Executors
 
 /**
- * Karaoke in Android Auto: the songs kept on the phone (Songs for the car), played without the
- * internet, with the lyrics on the car's screen (LyricsPlayer) and Singer louder / quieter
- * buttons. Shows top tabs (Home, Recents, Artists, Library) with artwork grids, and remembers
- * the last played song so Android Auto's dashboard widget is ready when the car starts.
+ * Karaoke in Android Auto: every song on the web player, as the website shows them (kept up to
+ * date while Android Auto is open), with the lyrics on the car's screen (LyricsPlayer) and Singer
+ * louder / quieter buttons. Songs downloaded on the phone (Songs for the car) play from it;
+ * the others stream and are kept as they play ([CarCache]), so none is fetched twice.
+ * Shows top tabs (Home, Recents, Artists, Library) with artwork grids, and remembers the last
+ * played song so Android Auto's dashboard widget is ready when the car starts.
  */
 @OptIn(UnstableApi::class)
 class CarService : MediaLibraryService() {
     private lateinit var store: Store
+    private lateinit var sync: Sync
     private lateinit var stems: Stems
     private lateinit var player: LyricsPlayer
     private var session: MediaLibrarySession? = null
     private val prefs by lazy { getSharedPreferences("car", MODE_PRIVATE) }
     private val step by lazy { resources.getInteger(R.integer.car_singer_step) / 100f }
+    private val main = Handler(Looper.getMainLooper())
+    private val asking = Executors.newSingleThreadExecutor() // the website's song list
+    private var askedAt = 0L
+    private val refreshTick = object : Runnable {
+        override fun run() {
+            refresh(force = true)
+            main.postDelayed(this, resources.getInteger(R.integer.car_refresh_seconds) * 1000L)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         store = carStore(this)
+        sync = Sync(store, HttpWeb(resources.getInteger(R.integer.car_connect_timeout_ms),
+            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android"), CarCache.copier(this))
         val start = prefs.getInt("singer", resources.getInteger(R.integer.car_singer_start)) / 100f
-        stems = Stems(this, start) { item -> store.song(item.mediaId)?.vocals?.takeIf { it.isFile } }
+        stems = Stems(this, start, ::voiceItem, CarCache.streaming(this))
         stems.player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(LOG, "a song for the car can't be played (song=${stems.player.currentMediaItem?.mediaId})", error)
@@ -70,10 +84,52 @@ class CarService : MediaLibraryService() {
                 }
             }
         })
-        player = LyricsPlayer(stems.player, store, LyricCard(resources.getInteger(R.integer.car_card_px)),
+        player = LyricsPlayer(stems.player, { id -> store.find(id)?.let { CarCache.songJson(this, store.site, it) } },
+            { store.rules }, LyricCard(resources.getInteger(R.integer.car_card_px)),
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
         session = MediaLibrarySession.Builder(this, player, Library())
             .setMediaButtonPreferences(buttons()).build()
+        main.post(refreshTick)
+    }
+
+    // ---------- the website's songs, kept up to date ----------
+    /**
+     * Ask the website whether its songs changed (a "not modified" answer when not); if they did,
+     * the car's lists show the new ones, and the downloaded songs are brought up to date.
+     */
+    private fun refresh(force: Boolean = false) {
+        val site = store.site
+        if (site.isEmpty() || asking.isShutdown) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - askedAt < resources.getInteger(R.integer.car_refresh_min_seconds) * 1000L) return
+        askedAt = now
+        asking.execute {
+            val changed = try { sync.refresh(site) } catch (e: Exception) {
+                Log.w(LOG, "fallback: the car shows the songs it last saw, the web player can't be asked (site=$site, fallback=true): ${e.message}")
+                return@execute
+            }
+            if (!changed) return@execute
+            Log.i(LOG, "the web player's songs changed; the car's lists are updated (site=$site, songs=${store.listed().size})")
+            main.post { libraryChanged() }
+            val listed = store.listed().associateBy { it.id }
+            carWork.execute {
+                for (k in store.songs()) {
+                    val song = listed[k.id] ?: continue
+                    try { sync.keep(site, song) } catch (e: Exception) {
+                        Log.w(LOG, "a downloaded song could not be brought up to date (song=${k.id}): ${e.message}")
+                    }
+                }
+                main.post { libraryChanged() }
+            }
+        }
+    }
+
+    private fun libraryChanged() {
+        val s = session ?: return
+        val songs = playableSongs()
+        for (id in listOf(CarBrowse.TAB_HOME, CarBrowse.TAB_RECENTS, CarBrowse.TAB_ARTISTS,
+                CarBrowse.TAB_LIBRARY, CarBrowse.DOWNLOADED)) s.notifyChildrenChanged(id, songs.size, null)
+        for (a in CarBrowse.artists(songs)) s.notifyChildrenChanged(a.id, a.songs.size, null)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -83,6 +139,8 @@ class CarService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(refreshTick)
+        asking.shutdown()
         savePlayback(stems.player.currentMediaItem?.mediaId,
             stems.player.currentPosition.coerceAtLeast(0L), recordHistory = false)
         player.stopLyrics()
@@ -179,19 +237,52 @@ class CarService : MediaLibraryService() {
             .build()).build()
     }
 
-    private fun item(k: Kept, groupTitle: String? = null): MediaItem = MediaItem.Builder()
+    /** A stem of a song: the file on the phone if downloaded, else on the website (through the cache). */
+    private fun stem(k: Kept, name: String, b: MediaItem.Builder): MediaItem.Builder {
+        val file = java.io.File(k.dir, name)
+        return if (file.isFile) b.setUri(Uri.fromFile(file))
+        else b.setUri(CarCache.url(store.site, k.id, name)).setCustomCacheKey(CarCache.key(k.id, name, k.md5[name]))
+    }
+
+    /** The singer's voice for a song being played (null: the song plays without it). */
+    private fun voiceItem(music: MediaItem): MediaItem? {
+        val k = store.find(music.mediaId) ?: return null
+        if (!k.vocals.isFile && (store.site.isEmpty() || k.gone)) return null
+        return stem(k, "vocals.mp3", MediaItem.Builder().setMediaId("${k.id}/vocals")).build()
+    }
+
+    private fun hasPicture(k: Kept) = k.thumb != null || (!k.pinned && (k.md5.isEmpty() || "thumb.jpg" in k.md5))
+
+    private fun item(k: Kept, groupTitle: String? = null): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
         .setMediaId(k.id)
-        .setUri(Uri.fromFile(k.instrumental))
         .setMediaMetadata(MediaMetadata.Builder()
             .setTitle(k.title).setArtist(k.artist)
-            .setArtworkUri(k.thumb?.let { CarArt.uri(this, k.id) })
+            .setArtworkUri(if (hasPicture(k)) CarArt.uri(this, k.id) else null)
             .setDurationMs((k.duration * 1000).toLong())
             .setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-            .apply { if (groupTitle != null) setExtras(Bundle().apply { putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle) }) }
+            .setExtras(Bundle().apply {
+                if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+                // The car marks the songs that play without the internet.
+                if (CarCache.offline(this@CarService, k)) putLong(EXTRA_DOWNLOAD_STATUS, STATUS_DOWNLOADED)
+            })
             .build())
         .build()
 
-    private fun playableSongs(): List<Kept> = store.songs().filter { it.instrumental.isFile }
+    /** Every song the car can play: downloaded ones, and the website's (streamed). */
+    private fun playableSongs(): List<Kept> =
+        store.library().filter { it.instrumental.isFile || (!it.gone && store.site.isNotEmpty()) }
+
+    private fun offlineSongs(): List<Kept> = playableSongs().filter { CarCache.offline(this, it) }
+
+    private fun downloadedFolder(count: Int): MediaItem =
+        MediaItem.Builder().setMediaId(CarBrowse.DOWNLOADED).setMediaMetadata(MediaMetadata.Builder()
+            .setTitle("Without internet")
+            .setSubtitle(if (count == 1) "1 song on this phone" else "$count songs on this phone")
+            .setArtworkUri(iconUri(R.drawable.ic_car_library))
+            .setIsBrowsable(true).setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            .setExtras(gridExtras())
+            .build()).build()
 
     private fun songs(): List<MediaItem> = playableSongs().map { item(it) }
 
@@ -237,6 +328,7 @@ class CarService : MediaLibraryService() {
 
         override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, parentId: String,
                                    page: Int, pageSize: Int, params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            refresh() // the car is looking: show it the website's newest songs soon
             val children: List<MediaItem> = when {
                 parentId == CarBrowse.ROOT -> tabs()
                 parentId == CarBrowse.RECENT_ROOT -> {
@@ -253,7 +345,9 @@ class CarService : MediaLibraryService() {
                 parentId.startsWith(CarBrowse.ARTIST_PREFIX) ->
                     CarBrowse.artistSongs(playableSongs(), parentId).map { item(it) }
                 parentId == CarBrowse.TAB_LIBRARY ->
-                    CarBrowse.libraryAlphabetical(playableSongs()).map { item(it) }
+                    listOf(downloadedFolder(offlineSongs().size)) +
+                        CarBrowse.libraryAlphabetical(playableSongs()).map { item(it) }
+                parentId == CarBrowse.DOWNLOADED -> offlineSongs().map { item(it) }
                 else -> return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
             }
             return Futures.immediateFuture(LibraryResult.ofItemList(paginate(children, page, pageSize), params))
@@ -261,7 +355,7 @@ class CarService : MediaLibraryService() {
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
             val found = tabs().firstOrNull { it.mediaId == mediaId }
-                ?: store.song(mediaId)?.let { item(it) }
+                ?: store.find(mediaId)?.let { item(it) }
             return Futures.immediateFuture(found?.let { LibraryResult.ofItem(it, null) }
                 ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
         }
@@ -281,7 +375,7 @@ class CarService : MediaLibraryService() {
                                           isForPlayback: Boolean): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val plan = CarBrowse.resumePlan(playableSongs(),
                 prefs.getString(PREF_LAST_SONG, null), prefs.getLong(PREF_LAST_POS_MS, 0L))
-                ?: return Futures.immediateFailedFuture(UnsupportedOperationException("No songs downloaded for the car"))
+                ?: return Futures.immediateFailedFuture(UnsupportedOperationException("No songs for the car yet: open Songs for the car on the phone"))
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
                 plan.songs.map { item(it) }, plan.startIndex, plan.positionMs))
         }
@@ -301,15 +395,15 @@ class CarService : MediaLibraryService() {
             if (wanted != null && all.any { it.mediaId == wanted }) {
                 return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(all, all.indexOfFirst { it.mediaId == wanted }, C.TIME_UNSET))
             }
-            val resolved = mediaItems.mapNotNull { store.song(it.mediaId)?.let { k -> item(k) } }
-            if (resolved.isEmpty()) Log.e(LOG, "the car asked for songs that are not on the phone: ${mediaItems.map { it.mediaId }}")
+            val resolved = mediaItems.mapNotNull { store.find(it.mediaId)?.let { k -> item(k) } }
+            if (resolved.isEmpty()) Log.e(LOG, "the car asked for songs that are not on the phone or the website: ${mediaItems.map { it.mediaId }}")
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(resolved, 0, startPositionMs))
         }
 
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
                                      mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.flatMap { m ->
-                m.requestMetadata.searchQuery?.let { find(it) } ?: listOfNotNull(store.song(m.mediaId)?.let { item(it) })
+                m.requestMetadata.searchQuery?.let { find(it) } ?: listOfNotNull(store.find(m.mediaId)?.let { item(it) })
             }.toMutableList())
     }
 
@@ -319,6 +413,9 @@ class CarService : MediaLibraryService() {
         const val PREF_RECENTS = "recent_ids"
         const val PREF_LAST_SONG = "last_song"
         const val PREF_LAST_POS_MS = "last_pos_ms"
+        // MediaDescriptionCompat.EXTRA_DOWNLOAD_STATUS / STATUS_DOWNLOADED: the car shows a "downloaded" mark.
+        const val EXTRA_DOWNLOAD_STATUS = "android.media.extra.DOWNLOAD_STATUS"
+        const val STATUS_DOWNLOADED = 2L
         val LOUDER = SessionCommand("singer.louder", Bundle.EMPTY)
         val QUIETER = SessionCommand("singer.quieter", Bundle.EMPTY)
     }
@@ -328,10 +425,16 @@ class CarService : MediaLibraryService() {
 class CarArt : ContentProvider() {
     override fun onCreate() = true
 
+    /** The picture of a downloaded or played song, else fetched from the website now (and kept). */
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         val id = uri.lastPathSegment?.takeIf { Regex("\\w+").matches(it) } ?: throw FileNotFoundException(uri.toString())
-        val file = File(File(context!!.filesDir, "car"), "$id/thumb.jpg")
-        if (!file.isFile) throw FileNotFoundException(uri.toString())
+        val ctx = context!!
+        val store = carStore(ctx)
+        val k = store.find(id) ?: store.song(id) ?: throw FileNotFoundException(uri.toString())
+        val file = try { CarCache.thumb(ctx, store.site, k) } catch (e: Exception) {
+            Log.w("KaraokeCar", "a song's picture for the car can't be fetched (song=$id): ${e.message}")
+            null
+        } ?: throw FileNotFoundException(uri.toString())
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 

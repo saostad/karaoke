@@ -11,6 +11,7 @@ object CarBrowse {
     const val TAB_RECENTS = "tab:recents"
     const val TAB_ARTISTS = "tab:artists"
     const val TAB_LIBRARY = "tab:library"
+    const val DOWNLOADED = "folder:offline"
     const val ARTIST_PREFIX = "artist:"
     const val MAX_RECENTS = 50
     const val HOME_RECENT_LIMIT = 8
@@ -30,7 +31,7 @@ object CarBrowse {
 
     fun serializeRecents(ids: List<String>): String = ids.joinToString(",")
 
-    /** Home tab: recently played songs first ("Recently played"), then newest-first ("Your songs"). */
+    /** Home tab: recently played songs first ("Recently played"), then newest-first ("Latest songs"). */
     fun homeEntries(songs: List<Kept>, recentIds: List<String>): List<HomeEntry> {
         val byId = songs.associateBy { it.id }
         val recent = recentIds.mapNotNull { byId[it] }.take(HOME_RECENT_LIMIT)
@@ -38,7 +39,7 @@ object CarBrowse {
         val seen = recent.map { it.id }.toSet()
         val rest = songs.filter { it.id !in seen }
         return recent.map { HomeEntry(it, "Recently played") } +
-            rest.map { HomeEntry(it, "Your songs") }
+            rest.map { HomeEntry(it, "Latest songs") }
     }
 
     /** Recents tab: played songs most-recent-first, falling back to newest-added if none played. */

@@ -26,20 +26,19 @@ import androidx.media3.common.MediaItem
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.karaoke.tv.R
-import java.util.concurrent.Executors
-import org.json.JSONObject
 
 /**
- * Songs for the car: the songs on the web player (the website Karaoke on the computer publishes
- * to), each ticked if it is kept on this phone. Ticking one downloads it, unticking removes it;
- * each time this screen opens, the kept songs are brought up to date. Android Auto plays them
- * (CarService), without the internet.
+ * Songs for the car: the web player (the website Karaoke on the computer publishes to) whose
+ * songs Android Auto shows (CarService: they stream, and are kept on the phone as they play),
+ * each ticked if it is downloaded on this phone for use without the internet. Ticking one
+ * downloads it, unticking removes it; each time this screen opens, the downloaded songs are
+ * brought up to date. The songs kept from playing can be cleared here.
  */
 class CarSongsActivity : Activity() {
     companion object {
         const val SITE = "site"
         private const val LOG = "KaraokeCar"
-        private val work = Executors.newSingleThreadExecutor() // one download at a time, also after the screen closes
+        private val work get() = carWork // one download at a time, also after the screen closes
 
         fun open(context: Context, site: String?) =
             context.startActivity(Intent(context, CarSongsActivity::class.java).putExtra(SITE, site))
@@ -50,10 +49,12 @@ class CarSongsActivity : Activity() {
     private lateinit var sync: Sync
     private lateinit var siteText: TextView
     private lateinit var status: TextView
+    private lateinit var cacheText: TextView
+    private lateinit var clearBtn: Button
     private lateinit var list: LinearLayout
     private lateinit var allBtn: Button
     private var site = ""
-    private var catalog: JSONObject? = null
+    private var catalog: List<Listed>? = null
     private val waiting = mutableSetOf<String>() // ticked, not downloaded yet
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -61,7 +62,7 @@ class CarSongsActivity : Activity() {
         if (intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) { playFromSearch(); return }
         store = carStore(this)
         sync = Sync(store, HttpWeb(resources.getInteger(R.integer.car_connect_timeout_ms),
-            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android"))
+            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android"), CarCache.copier(this))
         site = (intent.getStringExtra(SITE)?.takeIf { it.isNotBlank() } ?: store.site).trimEnd('/')
         buildUi()
         if (site.isEmpty()) askForSite() else load()
@@ -111,19 +112,28 @@ class CarSongsActivity : Activity() {
         status = text(15f, R.color.gold)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         allBtn = button("Download all") { downloadAll() }
+        cacheText = text(14f, R.color.muted)
+        clearBtn = button("Clear cache") { clearCache() }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(32))
             addView(text(26f, bold = true).apply { text = getString(R.string.car_songs) })
             addView(text(15f, R.color.muted).apply {
-                text = "Tick the songs to keep on this phone. In the car, open Karaoke in Android Auto: " +
-                    "they play without the internet, with the lyrics on the car's screen."
+                text = "In the car, open Karaoke in Android Auto: every song on your web player is there, " +
+                    "new ones as soon as they're published, with the lyrics on the car's screen. A song " +
+                    "you play is kept on this phone, so it's never downloaded twice.\n\n" +
+                    "Tick songs to download them now, for drives without internet."
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             addView(LinearLayout(this@CarSongsActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(siteText, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(button("Change") { askForSite() })
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            addView(LinearLayout(this@CarSongsActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(cacheText, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(clearBtn)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
             addView(LinearLayout(this@CarSongsActivity).apply {
                 addView(allBtn)
@@ -180,17 +190,23 @@ class CarSongsActivity : Activity() {
     private fun load() {
         if (site.isEmpty()) { askForSite(); return }
         say("Looking at the songs on the website…")
+        val from = site
         work.execute {
-            val got = try { sync.catalog(site) } catch (e: Exception) {
-                main.post { fail(e, "the song list of the web player can't be loaded"); catalog = null; render(); say(status.text.toString() + " Showing the songs on this phone.", error = true) }
+            val got = try { sync.catalog(from) } catch (e: Exception) {
+                main.post {
+                    fail(e, "the song list of the web player can't be loaded")
+                    catalog = store.listed(from).ifEmpty { null }
+                    render()
+                    say(status.text.toString() + " Showing the songs last seen.", error = true)
+                }
                 return@execute
             }
             main.post { if (alive()) { catalog = got; render() } }
             val kept = store.songs().map { it.id }.toSet()
             var changed = 0
-            for (song in songsOf(got).filter { it.getString("id") in kept }) {
-                main.post { if (alive()) say("Checking “${song.optString("title")}” for changes…") }
-                try { if (sync.keep(site, song)) changed++ } catch (e: Exception) {
+            for (song in got.filter { it.id in kept }) {
+                main.post { if (alive()) say("Checking “${song.title}” for changes…") }
+                try { if (sync.keep(from, song)) changed++ } catch (e: Exception) {
                     main.post { fail(e, "a song for the car was not brought up to date") }
                     return@execute
                 }
@@ -199,28 +215,58 @@ class CarSongsActivity : Activity() {
         }
     }
 
-    private fun songsOf(c: JSONObject) = c.getJSONArray("songs").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
-
     private fun summary(): String {
         val kept = store.songs()
-        return if (kept.isEmpty()) "No songs on this phone yet."
-        else "${kept.size} song${if (kept.size == 1) "" else "s"} on this phone (${store.bytes() / 1_000_000} MB)."
+        val songs = catalog?.size?.let { "$it song${if (it == 1) "" else "s"} in the car. " } ?: ""
+        return songs + if (kept.isEmpty()) "None downloaded yet."
+        else "${kept.size} downloaded (${store.bytes() / 1_000_000} MB)."
+    }
+
+    private fun showCache() {
+        work.execute {
+            val bytes = CarCache.bytes(this)
+            main.post {
+                if (!alive()) return@post
+                cacheText.text = "Kept from playing: ${bytes / 1_000_000} MB"
+                clearBtn.isEnabled = bytes > 0
+            }
+        }
+    }
+
+    private fun clearCache() {
+        AlertDialog.Builder(this)
+            .setTitle("Clear cache?")
+            .setMessage("The songs kept from playing in the car are removed from this phone; they stream " +
+                "from the web player again when played. Downloaded songs stay.")
+            .setPositiveButton("Clear") { _, _ ->
+                say("Clearing the cache…")
+                work.execute {
+                    try { CarCache.clear(this) } catch (e: Exception) { main.post { fail(e, "the cache could not be cleared") } }
+                    main.post { if (alive()) { say("Cache cleared. " + summary()); render() } }
+                }
+            }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun render() {
         list.removeAllViews()
         val kept = store.songs().associateBy { it.id }
-        val songs = catalog?.let(::songsOf) ?: emptyList()
-        for (s in songs) row(s.getString("id"), s.optString("title"), s.optString("artist"), s.optDouble("duration", 0.0), kept[s.getString("id")] != null, null)
-        for (k in kept.values.filter { k -> catalog == null || songs.none { it.getString("id") == k.id } }) {
+        val songs = catalog ?: emptyList()
+        val ids = songs.map { it.id }.toSet()
+        for (s in songs) {
+            val played = kept[s.id] == null && store.find(s.id)?.let { CarCache.offline(this, it) } == true
+            row(s.id, s.title, s.artist, s.duration, kept[s.id] != null, if (played) "played before, kept" else null)
+        }
+        for (k in kept.values.filter { it.id !in ids }) {
             row(k.id, k.title, k.artist, k.duration, true, if (catalog != null) "No longer on the website" else null)
         }
         allBtn.isEnabled = catalog != null
+        showCache()
     }
 
     private fun row(id: String, title: String, artist: String, duration: Double, isKept: Boolean, note: String?) {
         val d = duration.toInt()
-        val state = when { id in waiting -> "waiting to download"; isKept -> "on this phone"; else -> null }
+        val state = when { id in waiting -> "waiting to download"; isKept -> "downloaded"; else -> null }
         list.addView(CheckBox(this).apply {
             text = listOfNotNull(title, listOfNotNull(artist.ifEmpty { null }, "${d / 60}:${"%02d".format(d % 60)}", state, note).joinToString(" · ")).joinToString("\n")
             setTextColor(getColor(R.color.text))
@@ -247,18 +293,19 @@ class CarSongsActivity : Activity() {
 
     private fun downloadAll() {
         val kept = store.songs().map { it.id }.toSet()
-        download(catalog?.let(::songsOf)?.map { it.getString("id") }?.filter { it !in kept && it !in waiting } ?: emptyList())
+        download(catalog?.map { it.id }?.filter { it !in kept && it !in waiting } ?: emptyList())
     }
 
     private fun download(ids: List<String>) {
-        val songs = catalog?.let(::songsOf)?.associateBy { it.getString("id") } ?: return
+        val songs = catalog?.associateBy { it.id } ?: return
+        val from = site
         waiting += ids
         render()
         for (id in ids) {
             val song = songs[id] ?: continue
             work.execute {
-                main.post { if (alive()) say("Downloading “${song.optString("title")}”… (${waiting.size} to go)") }
-                try { sync.keep(site, song) } catch (e: Exception) {
+                main.post { if (alive()) say("Downloading “${song.title}”… (${waiting.size} to go)") }
+                try { sync.keep(from, song) } catch (e: Exception) {
                     main.post { fail(e, "a song for the car was not downloaded") }
                 }
                 main.post { waiting -= id; if (alive()) { render(); if (waiting.isEmpty()) say(summary()) } }

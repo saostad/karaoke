@@ -132,7 +132,7 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             notices.append(f"“{song['title']}” was left out: its music or lyrics are missing. "
                            "Process it again.")
             continue
-        files += [File(f"media/{sid}/{p.name}", "audio/mpeg", path=p) for p in stems]
+        song_files = [File(f"media/{sid}/{p.name}", "audio/mpeg", path=p) for p in stems]
         try:
             files.append(File(f"media/{sid}/levels", "application/octet-stream",
                               path=svc.levels(sid)))
@@ -142,7 +142,8 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             notices.append(f"“{song['title']}”: the animation won't move with the music "
                            f"({exc}).")
         try:
-            files.append(File(f"media/{sid}/thumb.jpg", "image/jpeg", path=svc.thumbnail(sid)))
+            song_files.append(File(f"media/{sid}/thumb.jpg", "image/jpeg",
+                                   path=svc.thumbnail(sid)))
         except ServiceError as exc:
             if exc.status != 404:  # 404: the song has no picture; it gets coloured squares
                 log.warning("song published without its picture",
@@ -150,13 +151,14 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
                 notices.append(f"“{song['title']}” has no picture on the web ({exc}).")
         # The song's own animation, if one was chosen for it; videos and pictures aren't sent.
         back = song["background"] if song["background"] in WEB_BACKGROUNDS else None
-        files.append(_json(f"songs/{sid}.json", {
+        song_files.append(_json(f"songs/{sid}.json", {
             "id": sid, "title": song["title"], "artist": song["artist"],
             "duration": song["duration"], "has_video": False, "status": "ready", "notices": [],
             "stems": {"instrumental": True, "vocals": True}, "offset_ms": song["offset_ms"],
             "background": back or default_back,
             "lyrics": {k: lyr[k] for k in ("data", "source", "model", "note", "version")},
         }))
+        files += song_files
         lines = search.lyrics_lines(lyr["data"])
         listed.append({
             "id": sid, "title": song["title"], "artist": song["artist"],
@@ -166,6 +168,10 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             "find": {"title": search.words_of(song["title"]),
                      "artist": search.words_of(song["artist"] or ""),
                      "lines": [[ln.text, ln.plain] for ln in lines]},
+            # Each file's MD5, which is also its ETag on the website: the Android app streams
+            # and caches songs by it, and sees which songs changed without asking per file.
+            "md5": {"song.json" if f.key.startswith("songs/") else f.key.rsplit("/", 1)[-1]: f.md5
+                    for f in song_files},
         })
     ids = {s["id"] for s in listed}
     _, choices = svc.filter_songs([s for s in ready if s["id"] in ids])

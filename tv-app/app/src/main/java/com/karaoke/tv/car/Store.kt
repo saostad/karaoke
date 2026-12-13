@@ -9,24 +9,55 @@ import org.json.JSONObject
 /** A problem the person with the phone can act on; the message says what. */
 class CarError(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** A song kept on the phone for the car. `gone`: no longer on the website (still kept). */
+/**
+ * A song for the car. `pinned`: downloaded on the phone for offline use (Songs for the car);
+ * otherwise it is on the website and streams when played (then kept in [CarCache]).
+ * `gone`: a downloaded song that is no longer on the website (still kept).
+ * `md5`: each file's MD5 as the website lists it (also its ETag there); empty from older websites.
+ */
 data class Kept(val id: String, val title: String, val artist: String, val duration: Double,
-                val gone: Boolean, val dir: File, val savedAt: Long = 0L) {
+                val gone: Boolean, val dir: File, val savedAt: Long = 0L,
+                val pinned: Boolean = true, val md5: Map<String, String> = emptyMap()) {
     val instrumental get() = File(dir, "instrumental.mp3")
     val vocals get() = File(dir, "vocals.mp3")
     val song get() = File(dir, "song.json")
     val thumb get() = File(dir, "thumb.jpg").takeIf { it.isFile }
 }
 
+/** A song as the website lists it (catalog.json), with each file's MD5. */
+data class Listed(val id: String, val title: String, val artist: String, val duration: Double,
+                  val md5: Map<String, String> = emptyMap()) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
+        .put("duration", duration).put("md5", JSONObject(md5))
+
+    companion object {
+        fun of(o: JSONObject): Listed {
+            val m = o.optJSONObject("md5")
+            val md5 = m?.keys()?.asSequence()?.associateWith { m.optString(it) }?.filterValues { it.isNotEmpty() }
+            return Listed(o.getString("id"), o.optString("title"), o.optString("artist"),
+                o.optDouble("duration", 0.0), md5 ?: emptyMap())
+        }
+    }
+}
+
 /**
  * The songs kept on the phone (<root>/<id>/: song.json, the two stems, the picture) and
  * index.json: the website they came from, its player settings, and each song with the ETag of
  * each file, so checking for changes costs a "not modified" answer per file.
+ * library.json: the website's whole song list as last seen (and its ETag), so the car lists
+ * every song on the website, and asking again costs a "not modified" answer.
  */
 class Store(private val root: File) {
     private val indexFile = File(root, "index.json")
+    private val libraryFile = File(root, "library.json")
     private var readAt = -1L
     private var cached = JSONObject()
+    private var libraryReadAt = -1L
+    private var libraryCached = JSONObject()
+    private var writes = 0 // in this process: also a change within the files' clock tick
+    private var mergedFor = Triple(-2L, -2L, -1)
+    private var merged: List<Kept> = emptyList()
+    private var mergedById: Map<String, Kept> = emptyMap()
 
     /** The index as saved: the car's player sees the songs the phone's screen just downloaded. */
     private val index: JSONObject
@@ -34,6 +65,21 @@ class Store(private val root: File) {
             val at = indexFile.lastModified()
             if (at != readAt) { cached = read(); readAt = at }
             return cached
+        }
+
+    /** The website's song list as last seen (empty if never, or unreadable: it is asked for again). */
+    private val library: JSONObject
+        @Synchronized get() {
+            val at = libraryFile.lastModified()
+            if (at != libraryReadAt) {
+                libraryCached = try {
+                    if (libraryFile.isFile) JSONObject(libraryFile.readText()) else JSONObject()
+                } catch (e: Exception) {
+                    JSONObject()
+                }
+                libraryReadAt = at
+            }
+            return libraryCached
         }
 
     private fun read(): JSONObject = try {
@@ -49,6 +95,7 @@ class Store(private val root: File) {
         if (!tmp.renameTo(indexFile)) throw CarError("Can't save the list of songs on this phone (is it full?).")
         cached = next
         readAt = indexFile.lastModified()
+        writes++
     }
 
     val site: String get() = index.optString("site", "")
@@ -114,8 +161,55 @@ class Store(private val root: File) {
         File(root, id).deleteRecursively()
     }
 
+    /** The website's song list (newest first) if it was last seen on [site]. */
+    fun listed(site: String = this.site): List<Listed> {
+        val lib = library
+        if (site.isEmpty() || lib.optString("site") != site) return emptyList()
+        val arr = lib.optJSONArray("songs") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { runCatching { Listed.of(it) }.getOrNull() } }
+    }
+
+    /** The ETag of the song list last seen on [site], to ask whether it changed. */
+    fun listedEtag(site: String): String? =
+        library.takeIf { it.optString("site") == site && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+
+    /** The website's song list, as just seen. */
+    @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>) {
+        root.mkdirs()
+        val next = JSONObject().put("site", site).put("etag", etag ?: "")
+            .put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
+        val tmp = File(root, "library.json.part")
+        tmp.writeText(next.toString())
+        if (!tmp.renameTo(libraryFile)) throw CarError("Can't save the list of songs on this phone (is it full?).")
+        libraryCached = next
+        libraryReadAt = libraryFile.lastModified()
+        writes++
+    }
+
+    /**
+     * Every song for the car: the website's (newest first; downloaded ones as kept), then the
+     * downloaded songs no longer on the website.
+     */
+    @Synchronized fun library(): List<Kept> {
+        val key = Triple(indexFile.lastModified(), libraryFile.lastModified(), writes)
+        if (key == mergedFor) return merged
+        val kept = songs().associateBy { it.id }
+        val listed = listed()
+        val ids = listed.map { it.id }.toSet()
+        merged = listed.map { l ->
+            kept[l.id]?.copy(md5 = l.md5) ?: Kept(l.id, l.title, l.artist, l.duration, gone = false,
+                dir = dir(l.id), pinned = false, md5 = l.md5)
+        } + kept.values.filter { it.id !in ids }
+        mergedById = merged.associateBy { it.id }
+        mergedFor = key
+        return merged
+    }
+
+    /** A song for the car by its id: downloaded, or on the website. */
+    @Synchronized fun find(id: String): Kept? { library(); return mergedById[id] }
+
     /** The bytes the kept songs take. */
-    fun bytes(): Long = root.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun bytes(): Long = root.walkTopDown().filter { it.isFile && it != libraryFile && it != indexFile }.sumOf { it.length() }
 
     fun dir(id: String) = File(root, id)
 }

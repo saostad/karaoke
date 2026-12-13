@@ -36,10 +36,10 @@ class CarBrowseTest {
         assertEquals(listOf("s3", "s2", "s1"), initial.map { it.song.id })
         assertEquals(listOf(null, null, null), initial.map { it.group })
 
-        // After playing s1: "Recently played" section at top, then "Your songs" newest-first
+        // After playing s1: "Recently played" section at top, then "Latest songs" newest-first
         val afterPlay = CarBrowse.homeEntries(songs, listOf("s1"))
         assertEquals(listOf("s1", "s3", "s2"), afterPlay.map { it.song.id })
-        assertEquals(listOf("Recently played", "Your songs", "Your songs"), afterPlay.map { it.group })
+        assertEquals(listOf("Recently played", "Latest songs", "Latest songs"), afterPlay.map { it.group })
     }
 
     @Test fun recentsArtistsAndLibraryOrderCorrectly() {

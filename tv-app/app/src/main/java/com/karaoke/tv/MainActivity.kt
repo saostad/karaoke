@@ -60,6 +60,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import com.karaoke.tv.car.CarSongsActivity
+import com.karaoke.tv.car.carStore
 import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
@@ -1296,6 +1297,7 @@ class MainActivity : Activity() {
         Log.i(LOG, "opening $base ($name)")
         saveKnownServers(ServerAddresses.mergeKnown(knownServers(), base))
         learnServerAddresses(base)
+        if (!isTv) learnWebPlayer(base)
         pageFailed = false
         setStatus("Opening Karaoke", "Connected to $name", Mode.BUSY, pillText = "Loading songs…")
         web.visibility = View.VISIBLE // loads and draws under the panel; revealPage() fades it in
@@ -1336,6 +1338,35 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 Log.w(LOG, "could not read server addresses from ${base}api/connect: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * The web player the server publishes to: Android Auto lists and streams its songs, so the car
+     * has them without opening Songs for the car first (and follows the server if it moves).
+     */
+    private fun learnWebPlayer(base: String) {
+        val timeout = resources.getInteger(R.integer.connect_timeout_ms)
+        thread(name = "learn-web-player", isDaemon = true) {
+            try {
+                val c = URL(base + "api/web").openConnection() as HttpURLConnection
+                c.connectTimeout = timeout
+                c.readTimeout = timeout
+                val body = try {
+                    if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
+                } finally {
+                    c.disconnect()
+                }
+                val url = body?.let { JSONObject(it).optString("url") }?.trim()?.trimEnd('/').orEmpty()
+                if (!Regex("^https?://[^/\\s]+$").matches(url)) return@thread
+                val store = carStore(this)
+                if (store.site != url) {
+                    store.setSite(url, null)
+                    Log.i(LOG, "the car's songs now come from the web player $url")
+                }
+            } catch (e: Exception) {
+                Log.w(LOG, "could not learn the web player's address from ${base}api/web: ${e.message}")
             }
         }
     }

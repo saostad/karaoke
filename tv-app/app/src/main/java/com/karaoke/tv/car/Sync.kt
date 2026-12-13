@@ -9,21 +9,38 @@ import org.json.JSONException
 import org.json.JSONObject
 
 /**
- * Brings songs from the web player (the website karaoke/web.py publishes to) onto the phone, and
- * keeps them up to date: each file is asked for with the ETag it had, so a song that didn't
- * change costs a "not modified" answer per file. A file is written next to its place and moved
- * there once complete, so a broken download never leaves half a song.
+ * A copy of a song's file the phone already has (a song played in the car: [CarCache]), so
+ * downloading it for offline use doesn't fetch it again. True if `to` now holds it.
  */
-class Sync(private val store: Store, private val web: Web) {
+fun interface Cached {
+    fun copy(id: String, name: String, md5: String, to: File): Boolean
+}
+
+/**
+ * Brings songs from the web player (the website karaoke/web.py publishes to) onto the phone, and
+ * keeps them up to date: the song list gives each file's MD5 (the website's ETag), so a song that
+ * didn't change costs nothing; from an older website, each file is asked for with the ETag it
+ * had (a "not modified" answer). A file is written next to its place and moved there once
+ * complete, so a broken download never leaves half a song.
+ */
+class Sync(private val store: Store, private val web: Web, private val cached: Cached = Cached { _, _, _, _ -> false }) {
     private fun host(site: String) = site.removePrefix("https://").removePrefix("http://")
 
-    /** The website's songs (catalog.json). Kept songs that are no longer there are marked. */
-    fun catalog(site: String): JSONObject {
+    /**
+     * Ask the website for its songs (catalog.json) with the ETag of the list last seen: true if
+     * it changed (then saved, and kept songs no longer there are marked), false if not.
+     */
+    fun refresh(site: String): Boolean {
         val out = ByteArrayOutputStream()
+        val had = store.listedEtag(site)
         val got = try {
-            web.get("$site/catalog.json", null) { it.copyTo(out) }
+            web.get("$site/catalog.json", had) { it.copyTo(out) }
         } catch (e: IOException) {
             throw CarError("Can't reach ${host(site)}. Check the internet connection.", e)
+        }
+        if (got.status == 304 && had != null) {
+            if (store.site != site) store.setSite(site, null)
+            return false
         }
         if (got.status == 404) throw CarError("${host(site)} has no songs yet, or it is not a Karaoke web player.")
         if (got.status != 200) throw CarError("${host(site)} answered with error ${got.status}. Try again later.")
@@ -32,36 +49,52 @@ class Sync(private val store: Store, private val web: Web) {
         } catch (e: JSONException) {
             throw CarError("${host(site)} is not a Karaoke web player.", e)
         }
-        val ordered = songIdList(catalog)
+        val listed = listedOf(catalog)
+        val ordered = listed.map { it.id }
         store.setSite(site, catalog.optJSONObject("settings"), ordered)
+        store.setListed(site, got.etag, listed)
         val there = ordered.toSet()
         store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
-        return catalog
+        return true
     }
 
-    /** Download a song of the catalog, or bring a kept one up to date. True if anything changed. */
-    fun keep(site: String, song: JSONObject): Boolean {
-        val id = song.getString("id")
+    /** The website's songs, newest first (asked again only if they changed). */
+    fun catalog(site: String): List<Listed> {
+        refresh(site)
+        return store.listed(site)
+    }
+
+    /** Download a song of the website, or bring a kept one up to date. True if anything changed. */
+    fun keep(site: String, song: Listed): Boolean {
+        val id = song.id
         if (!ID.matches(id)) throw CarError("The website listed a song with a strange name; it was skipped.")
-        val title = song.optString("title")
+        val title = song.title
         val dir = store.dir(id)
         val isNew = store.song(id) == null
         dir.mkdirs()
         val files = mutableMapOf<String, String>()
         var changed = false
+        val known = song.md5.isNotEmpty() // a website that lists each file's MD5
         try {
-            for ((name, path) in listOf("song.json" to "/songs/$id.json",
-                    "instrumental.mp3" to "/media/$id/instrumental.mp3",
-                    "vocals.mp3" to "/media/$id/vocals.mp3", "thumb.jpg" to "/media/$id/thumb.jpg")) {
+            for ((name, path) in FILES.map { (n, p) -> n to p.replace("{id}", id) }) {
                 val target = File(dir, name)
                 val had = store.etag(id, name)?.takeIf { target.isFile }
+                val want = song.md5[name]
+                if (known && want == null && name == "thumb.jpg") { changed = target.delete() || changed; continue } // no picture
+                if (want != null && had != null && sameFile(had, want)) { files[name] = had; continue }
                 val part = File(dir, "$name.part")
+                if (want != null && cached.copy(id, name, want, part)) {
+                    if (!part.renameTo(target)) throw CarError("Can't save “$title” on this phone (is it full?).")
+                    files[name] = "\"$want\""
+                    changed = true
+                    continue
+                }
                 val got = web.get(site + path, had) { input -> part.outputStream().use { input.copyTo(it) } }
                 when {
                     got.status == 304 && had != null -> files[name] = had
                     got.status == 200 -> {
                         if (!part.renameTo(target)) throw CarError("Can't save “$title” on this phone (is it full?).")
-                        files[name] = got.etag ?: ""
+                        files[name] = got.etag ?: want?.let { "\"$it\"" } ?: ""
                         changed = true
                     }
                     got.status == 404 && name == "thumb.jpg" -> changed = target.delete() || changed // no picture
@@ -76,17 +109,26 @@ class Sync(private val store: Store, private val web: Web) {
             if (e is IOException) throw CarError("“$title” was not downloaded: the connection broke. Try again.", e)
             throw e
         }
-        store.saved(id, title, song.optString("artist"), song.optDouble("duration", 0.0), files)
+        store.saved(id, title, song.artist, song.duration, files)
         return changed
     }
 
     companion object {
         private val ID = Regex("\\w+")
-        fun songIdList(catalog: JSONObject): List<String> {
+        /** A song's files on the phone, and where each is on the website. */
+        val FILES = listOf("song.json" to "/songs/{id}.json", "instrumental.mp3" to "/media/{id}/instrumental.mp3",
+            "vocals.mp3" to "/media/{id}/vocals.mp3", "thumb.jpg" to "/media/{id}/thumb.jpg")
+
+        /** The website's songs; one it lists oddly is left out (the rest still play). */
+        fun listedOf(catalog: JSONObject): List<Listed> {
             val songs = catalog.getJSONArray("songs")
-            return (0 until songs.length()).map { songs.getJSONObject(it).getString("id") }
+            return (0 until songs.length()).mapNotNull { i ->
+                songs.optJSONObject(i)?.let { runCatching { Listed.of(it) }.getOrNull() }?.takeIf { ID.matches(it.id) }
+            }
         }
-        fun songIds(catalog: JSONObject): Set<String> = songIdList(catalog).toSet()
+
+        /** Whether an ETag the website gave is the file with this MD5. */
+        fun sameFile(etag: String, md5: String) = etag.removePrefix("W/").trim('"').equals(md5, ignoreCase = true)
     }
 }
 

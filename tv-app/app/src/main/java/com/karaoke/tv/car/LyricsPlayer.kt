@@ -23,6 +23,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /** The lyrics as a picture: the song's name, the line being sung, and the next one. */
@@ -68,11 +69,15 @@ class LyricCard(private val px: Int) {
  * this is how lyrics reach it.
  */
 @OptIn(UnstableApi::class)
-class LyricsPlayer(private val exo: ExoPlayer, private val store: Store, private val card: LyricCard,
+class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> JSONObject?,
+                   private val rules: () -> LyricRules, private val card: LyricCard,
                    private val everyMs: Long) : ForwardingSimpleBasePlayer(exo) {
     private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor() // the lyrics may come from the website
     private var lyricsFor: String? = null
     private var lyrics: Lyrics? = null
+    private var loading = false
+    private var skipIntro = false // the song just started: start it near the singing once the lyrics are here
     private var shown: Shown? = null
     private var art: ByteArray? = null
     private val tick = object : Runnable {
@@ -82,27 +87,49 @@ class LyricsPlayer(private val exo: ExoPlayer, private val store: Store, private
     init {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                skipIntro = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
                 update()
-                // As on the other screens: start a little before the singing (Skip the intro).
-                val start = lyrics?.startMs() ?: 0
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && start > 0 && exo.currentPosition < 1000) exo.seekTo(start)
+                skipTheIntro()
             }
         })
         main.post(tick)
     }
 
-    fun stopLyrics() = main.removeCallbacks(tick)
+    fun stopLyrics() {
+        main.removeCallbacks(tick)
+        io.shutdown()
+    }
+
+    /** As on the other screens: start a little before the singing (Skip the intro). */
+    private fun skipTheIntro() {
+        val l = lyrics ?: return
+        if (!skipIntro) return
+        skipIntro = false
+        val start = l.startMs()
+        if (start > 0 && exo.currentPosition < 2000) exo.seekTo(start)
+    }
 
     private fun load(id: String?) {
         lyricsFor = id
         lyrics = null
-        val kept = id?.let { store.song(it) } ?: return
-        lyrics = try {
-            Lyrics.of(JSONObject(kept.song.readText()), store.rules)
-        } catch (e: Exception) {
-            // Shown: the car shows the song's name and "♪" instead of the words.
-            Log.w(LOG, "fallback: the song plays without lyrics, they can't be read (song=$id, fallback=true)", e)
-            null
+        loading = id != null
+        if (id == null || io.isShutdown) { loading = false; return }
+        io.execute {
+            val got = try {
+                songOf(id)?.let { Lyrics.of(it, rules()) }
+            } catch (e: Exception) {
+                // Shown: the car shows the song's name and "♪" instead of the words.
+                Log.w(LOG, "fallback: the song plays without lyrics, they can't be read (song=$id, fallback=true)", e)
+                null
+            }
+            main.post {
+                if (lyricsFor != id) return@post
+                lyrics = got
+                loading = false
+                shown = null
+                update()
+                skipTheIntro()
+            }
         }
     }
 
@@ -114,7 +141,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val store: Store, private
         shown = now
         val meta = exo.currentMediaItem?.mediaMetadata
         art = card.draw(listOfNotNull(meta?.title, meta?.artist).joinToString(" · "),
-            now.now, now.next ?: if (lyrics == null && id != null) "No lyrics for this song on the phone" else null)
+            now.now, now.next ?: if (lyrics == null && !loading && id != null) "No lyrics for this song" else null)
         invalidateState()
     }
 

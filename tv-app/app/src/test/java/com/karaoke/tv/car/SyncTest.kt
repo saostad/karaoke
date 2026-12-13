@@ -3,7 +3,6 @@ package com.karaoke.tv.car
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,8 +48,7 @@ class SyncTest {
     }
     private val store = Store(root)
     private val sync = Sync(store, site)
-    private fun song(catalog: JSONObject, id: String) =
-        (0 until catalog.getJSONArray("songs").length()).map { catalog.getJSONArray("songs").getJSONObject(it) }.first { it.getString("id") == id }
+    private fun song(catalog: List<Listed>, id: String) = catalog.first { it.id == id }
 
     @Test fun aSongIsKeptWithItsFilesAndOnlyChangesComeAgain() {
         val catalog = sync.catalog(SITE)
@@ -107,8 +105,81 @@ class SyncTest {
         try { sync.catalog(SITE); fail() } catch (e: CarError) { assertTrue(e.message!!.contains("has no songs yet")) }
         site.files["/catalog.json"] = "<html>"
         try { sync.catalog(SITE); fail() } catch (e: CarError) { assertEquals("karaoke.example.com is not a Karaoke web player.", e.message) }
-        val offline = Sync(store) { _, _, _ -> throw IOException("no network") }
+        val offline = Sync(store, Web { _, _, _ -> throw IOException("no network") })
         try { offline.catalog(SITE); fail() } catch (e: CarError) { assertTrue(e.message!!.startsWith("Can't reach karaoke.example.com")) }
+    }
+
+    /** A website that lists each file's MD5 (= its ETag there), as karaoke/web.py does now. */
+    private fun withMd5() {
+        fun tag(path: String) = site.files[path]!!.hashCode().toString()
+        site.files["/catalog.json"] = """{"songs": [
+            {"id": "ab12", "title": "La Bamba", "artist": "Ritchie Valens", "duration": 126.9,
+             "md5": {"song.json": "${tag("/songs/ab12.json")}", "instrumental.mp3": "${tag("/media/ab12/instrumental.mp3")}",
+                     "vocals.mp3": "${tag("/media/ab12/vocals.mp3")}", "thumb.jpg": "${tag("/media/ab12/thumb.jpg")}"}},
+            {"id": "cd34", "title": "Pol", "artist": "Googoosh", "duration": 342,
+             "md5": {"song.json": "${tag("/songs/cd34.json")}", "instrumental.mp3": "${tag("/media/cd34/instrumental.mp3")}",
+                     "vocals.mp3": "${tag("/media/cd34/vocals.mp3")}"}}]}"""
+    }
+
+    @Test fun theSongListIsAskedAgainOnlyIfItChanged() {
+        assertTrue(sync.refresh(SITE))
+        assertEquals(listOf("ab12", "cd34"), store.listed().map { it.id })
+        site.asked.clear()
+        assertFalse(sync.refresh(SITE)) // "not modified"
+        assertEquals(listOf("/catalog.json \"${site.files["/catalog.json"]!!.hashCode()}\""), site.asked)
+        site.files["/catalog.json"] = """{"songs": [{"id": "ef56", "title": "New", "artist": "Someone", "duration": 60}]}"""
+        assertTrue(sync.refresh(SITE))
+        assertEquals(listOf("ef56"), store.listed().map { it.id })
+        assertEquals(emptyList<Listed>(), store.listed("https://other.example.com")) // another website's list isn't shown
+    }
+
+    @Test fun theCarListsEveryWebsiteSongAndTheDownloadedOnesNoLongerThere() {
+        sync.keep(SITE, song(sync.catalog(SITE), "cd34"))
+        site.files["/catalog.json"] = """{"songs": [{"id": "ab12", "title": "La Bamba", "artist": "Ritchie Valens", "duration": 126.9}]}"""
+        sync.refresh(SITE)
+        val all = store.library()
+        assertEquals(listOf("ab12", "cd34"), all.map { it.id })
+        assertFalse(all[0].pinned) // streams
+        assertTrue(all[1].pinned && all[1].gone) // downloaded, no longer on the website: still plays
+        assertEquals("Pol", store.find("cd34")!!.title)
+        assertNull(store.find("zz99"))
+    }
+
+    @Test fun withTheWebsitesMd5sAnUnchangedSongCostsNoRequest() {
+        withMd5()
+        val catalog = sync.catalog(SITE)
+        assertTrue(sync.keep(SITE, song(catalog, "cd34")))
+        assertTrue(site.asked.none { it.startsWith("/media/cd34/thumb.jpg") }) // listed without a picture: not asked
+        site.asked.clear()
+        assertFalse(sync.keep(SITE, song(catalog, "cd34")))
+        assertEquals(emptyList<String>(), site.asked)
+        assertEquals("cd34", store.library().first { it.pinned }.id)
+        assertEquals(site.files["/media/cd34/vocals.mp3"]!!.hashCode().toString(), store.find("cd34")!!.md5["vocals.mp3"])
+    }
+
+    @Test fun aSongPlayedBeforeIsDownloadedFromTheCacheNotTheWebsite() {
+        withMd5()
+        val copied = mutableListOf<String>()
+        val fromCache = Sync(store, site) { id, name, md5, to ->
+            if (name != "instrumental.mp3" && name != "vocals.mp3") return@Sync false
+            assertEquals(site.files["/media/$id/$name"]!!.hashCode().toString(), md5)
+            to.writeText("cached $name"); copied += name; true
+        }
+        val catalog = fromCache.catalog(SITE)
+        site.asked.clear()
+        fromCache.keep(SITE, song(catalog, "ab12"))
+        assertEquals(listOf("instrumental.mp3", "vocals.mp3"), copied)
+        assertTrue(site.asked.none { it.contains(".mp3") })
+        assertEquals("cached vocals.mp3", store.song("ab12")!!.vocals.readText())
+        site.asked.clear()
+        assertFalse(fromCache.keep(SITE, song(catalog, "ab12"))) // and it counts as up to date
+        assertEquals(emptyList<String>(), site.asked)
+    }
+
+    @Test fun etagsMatchTheirMd5() {
+        assertTrue(Sync.sameFile("\"c9d10ff835000f8d6c0c24de737e4092\"", "c9d10ff835000f8d6c0c24de737e4092"))
+        assertTrue(Sync.sameFile("W/\"ABC\"", "abc"))
+        assertFalse(Sync.sameFile("\"abc\"", "abd"))
     }
 
     private companion object { const val SITE = "https://karaoke.example.com" }

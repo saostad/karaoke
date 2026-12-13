@@ -9,6 +9,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
@@ -31,7 +32,6 @@ import androidx.media3.exoplayer.trackselection.FixedTrackSelection
 import androidx.media3.exoplayer.trackselection.TrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelectorResult
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import java.io.File
 
 /*
  * The music and the singer's voice, played together as one song, as the other screens do
@@ -62,20 +62,33 @@ private class VoiceRenderer(context: Context, handler: Handler, listener: AudioR
     override fun getName() = "VoiceRenderer"
 }
 
-/** The music (from the song's media item) and its voice file next to it. */
+/**
+ * The music (from the song's media item) and its voice next to it: files on the phone are read
+ * as they are; songs on the website stream through [streamed] (the cache, [CarCache]).
+ */
 @OptIn(UnstableApi::class)
-private class StemsSource(context: Context, private val voiceOf: (MediaItem) -> File?) : MediaSource.Factory {
+private class StemsSource(context: Context, private val voiceOf: (MediaItem) -> MediaItem?,
+                          streamed: DataSource.Factory) : MediaSource.Factory {
     private val files = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+    private val web = ProgressiveMediaSource.Factory(streamed)
 
-    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        val music = files.createMediaSource(mediaItem)
-        val voice = voiceOf(mediaItem) ?: return music
-        val voiceItem = MediaItem.Builder().setMediaId("${mediaItem.mediaId}/vocals").setUri(voice.toURI().toString()).build()
-        return MergingMediaSource(music, files.createMediaSource(voiceItem))
+    private fun source(item: MediaItem): MediaSource {
+        val scheme = item.localConfiguration?.uri?.scheme
+        return (if (scheme == "http" || scheme == "https") web else files).createMediaSource(item)
     }
 
-    override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider) = apply { files.setDrmSessionManagerProvider(provider) }
-    override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy) = apply { files.setLoadErrorHandlingPolicy(policy) }
+    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+        val music = source(mediaItem)
+        val voice = voiceOf(mediaItem) ?: return music
+        return MergingMediaSource(music, source(voice))
+    }
+
+    override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider) = apply {
+        files.setDrmSessionManagerProvider(provider); web.setDrmSessionManagerProvider(provider)
+    }
+    override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy) = apply {
+        files.setLoadErrorHandlingPolicy(policy); web.setLoadErrorHandlingPolicy(policy)
+    }
     override fun getSupportedTypes(): IntArray = files.supportedTypes
 }
 
@@ -108,7 +121,7 @@ private class StemsTracks : TrackSelector() {
 
 /** The player for the car: [player] plays a song's music and voice together. */
 @OptIn(UnstableApi::class)
-class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> File?) {
+class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?, streamed: DataSource.Factory) {
     private val voiceSink = SingerSink(DefaultAudioSink.Builder(context).build(), singer)
 
     val player: ExoPlayer = ExoPlayer.Builder(context, RenderersFactory { handler, _, audio, _, _ ->
@@ -116,7 +129,7 @@ class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> File?) {
             MediaCodecAudioRenderer(context, MediaCodecSelector.DEFAULT, handler, audio, DefaultAudioSink.Builder(context).build()),
             VoiceRenderer(context, handler, audio, voiceSink),
         )
-    }).setMediaSourceFactory(StemsSource(context, voiceOf))
+    }).setMediaSourceFactory(StemsSource(context, voiceOf, streamed))
         .setTrackSelector(StemsTracks())
         .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)

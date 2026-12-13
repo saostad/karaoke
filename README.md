@@ -544,14 +544,23 @@ Network → Firewall → allow `python`.
 
 ## In the car (Android Auto)
 
-The Android app can keep songs on the phone for the car. They come from your web player (see "Web
-player"), so it needs one. On the phone, **🚗 Songs for the car** (on the Songs page, or on the app's
-"still looking" screen when you are away from home) lists the songs on the web player: tick the ones
-to keep (**Download all** keeps all of them), untick one to remove it. About 15 MB a song. Each time
-that screen opens, the songs kept are brought up to date: lyrics fixed on the computer and published
-come along, songs taken off the web player stay and say so.
+Android Auto shows every song on your web player (see "Web player"), so it needs one: the phone app
+learns its address from Karaoke on the computer when it connects (or set it in **🚗 Songs for the
+car**). While Android Auto is open it asks the web player every 2 minutes whether its songs changed,
+so a song published on the computer shows up in the car by itself. A song streams when you pick it
+and is kept on the phone as it plays, so it is never downloaded twice (up to 6 GB; past that the
+ones played longest ago go first). Songs that play without the internet have a "downloaded" mark;
+the Library tab has them together under **Without internet**.
 
-In the car, open **Karaoke** in Android Auto. The songs play without the internet, the music with the
+To have songs for drives without internet before playing them, open **🚗 Songs for the car** on the
+phone (on the Songs page, or on the app's "still looking" screen when you are away from home): tick
+the songs to download (**Download all** downloads all of them), untick one to remove it. About 11 MB
+a song; one played before comes from the phone's cache, not the internet. Downloaded songs are
+brought up to date when the web player's songs change: lyrics fixed on the computer and published
+come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
+kept from playing (downloaded ones stay).
+
+In the car, open **Karaoke** in Android Auto. A song plays the music with the
 singer's voice (**Singer louder / quieter** on the car's screen; it starts at 15% and remembers what you
 choose). Picking a song plays the list from there, one after another. "Play *song* on Karaoke" works
 by voice too. Android Auto draws a music app's screen itself, so the lyrics are shown where it shows a
@@ -565,7 +574,7 @@ Unknown sources**.
 How it works: `tv-app/app/src/main/java/com/karaoke/tv/car/` (Media3 1.11.1, checked 2026-12-11). One
 player reads both files of a song and gives each its own audio output, so they stay together when
 paused or moved; the voice's output is turned to the singer's level. Tests: `./gradlew testDebugUnitTest`
-(downloading and timing the lyrics), and on a phone or emulator `./gradlew connectedDebugAndroidTest`
+(the song list, downloading, and timing the lyrics), and on a phone or emulator `./gradlew connectedDebugAndroidTest`
 (the player as Android Auto uses it).
 
 ## Google TV / Android TV app

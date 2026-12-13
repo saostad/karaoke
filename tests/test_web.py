@@ -93,6 +93,11 @@ def test_only_ready_songs_are_published_without_videos_or_private_paths(library)
         "original", "waves", "bars", "ring", "stars", "plain"]
     assert set(catalog["settings"]) == set(web.PLAYER_SETTINGS)
     assert "inbox_dir" not in catalog["settings"]
+    # The Android app streams and caches by each file's MD5 (= its ETag on the website).
+    rose = next(s for s in catalog["songs"] if s["id"] == "rose")
+    assert rose["md5"] == {"instrumental.mp3": files["media/rose/instrumental.mp3"].md5,
+                           "vocals.mp3": files["media/rose/vocals.mp3"].md5,
+                           "song.json": files["songs/rose.json"].md5}
 
 
 def test_a_song_without_its_music_is_left_out_and_said(library):
