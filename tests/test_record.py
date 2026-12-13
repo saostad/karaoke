@@ -36,7 +36,7 @@ def test_the_voice_lands_where_it_was_sung_in_the_song():
     # 10.3 was sung 0.2 s earlier, at 10.1: the song's 5.1 s.
     got = take({"started": [10, 5]}, {"add": [9900, 100, 0.5, 0.2]}, {"add": [10300, 100, 1, 0.2]})
     assert got["runs"] == [[5100, 5200, 1]]  # the first part was sung before recording started
-    assert got["spans"] == [[5.1, 5.2]] and got["first"] == 5.1
+    assert got["spans"] == [[5.1, 5.2]] and got["first"] == 5.1 and got["last"] == 5.2
 
 
 def test_pausing_and_moving_in_the_song_keeps_each_part_in_its_place():
@@ -122,3 +122,58 @@ def test_the_download_is_a_wav_file_any_player_reads():
         36 + 12, 16, 1, 2, 8000, 32000, 4, 16, 12)
     # left, right in turn; out-of-range sound is held at the loudest a file can be
     assert struct.unpack("<6h", data[44:]) == (16384, 0, -32768, -8192, 32767, -32768)
+
+
+def test_preview_plays_only_what_was_sung_and_switches_mix_live():
+    got = run(preview={
+        "seconds": 40,
+        "spans": [[10, 22]],
+        "opts": {"music": True, "singer": 0.25},
+        "steps": [
+            {"now": 1.0, "play": True},
+            {"now": 5.03, "mix": {"music": False}},  # switch to voice-only mid-playback
+            {"now": 6.03, "pause": True},
+            {"now": 8.0, "play": True},  # resumes at 5 s into the recording (song time 15 s)
+            {"finish": True},
+        ],
+    })["preview"]
+    assert got[0]["playing"] is True and got[0]["duration"] == 12
+    assert got[0]["gainI"] == 1 and got[0]["gainV"] == 0.25
+    assert got[0]["active"] == [
+        {"buf": "instrumental", "when": 1.03, "offset": 10, "duration": 12},
+        {"buf": "vocals", "when": 1.03, "offset": 10, "duration": 12},
+        {"buf": "voice", "when": 1.03, "offset": 10, "duration": 12},
+    ]
+    # Live switch to "My voice only" mutes instrumental and vocals without stopping playback
+    assert got[1]["playing"] is True and got[1]["gainI"] == 0 and got[1]["gainV"] == 0
+    assert got[2]["playing"] is False and got[2]["time"] == 5 and got[2]["active"] == []
+    # Resuming continues from song time 15 s for the remaining 7 s
+    assert got[3]["playing"] is True
+    assert got[3]["active"] == [
+        {"buf": "instrumental", "when": 8.03, "offset": 15, "duration": 7},
+        {"buf": "vocals", "when": 8.03, "offset": 15, "duration": 7},
+        {"buf": "voice", "when": 8.03, "offset": 15, "duration": 7},
+    ]
+    # Reaching the end resets to 0 and fires onended
+    assert got[4]["playing"] is False and got[4]["time"] == 0 and got[4]["endedCount"] == 1
+
+
+def test_preview_seek_and_timing_shift_adjust_voice_offset():
+    got = run(preview={
+        "seconds": 30,
+        "spans": [[0, 10]],
+        "opts": {"music": True, "singer": 0, "shift": 0.2},
+        "steps": [
+            {"now": 0, "play": True},       # shift=+0.2 -> voice starts 0.2 s later at 0
+            {"now": 2.03, "shift": -0.15},  # shift=-0.15 -> voice starts immediately at 2.15
+            {"now": 3.03, "seek": 6.0},     # jump to 6 s -> remaining 4 s
+            {"now": 3.03, "seek": 10.0},    # dragging to the end pauses instead of looping
+        ],
+    })["preview"]
+    voice0 = next(s for s in got[0]["active"] if s["buf"] == "voice")
+    assert voice0 == {"buf": "voice", "when": 0.23, "offset": 0, "duration": 9.8}
+    voice1 = next(s for s in got[1]["active"] if s["buf"] == "voice")
+    assert voice1 == {"buf": "voice", "when": 2.06, "offset": 2.15, "duration": 8}
+    voice2 = next(s for s in got[2]["active"] if s["buf"] == "voice")
+    assert voice2 == {"buf": "voice", "when": 3.06, "offset": 6.15, "duration": 4}
+    assert got[3]["playing"] is False and got[3]["time"] == 10

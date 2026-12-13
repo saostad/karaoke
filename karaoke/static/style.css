@@ -224,12 +224,21 @@ body.guest main { max-width: 560px; }
 .rec-badge[hidden] { display: none; }
 .hp-panel .rec-check { display: flex; gap: 8px; }
 .hp-panel .rec-check input { width: auto; }
+.rec-player { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--line); }
+.rec-play { flex: none; min-width: 82px; min-height: 36px; padding: 6px 12px; font-size: 14px; font-weight: 600; }
+.rec-player .rec-seek { flex: 1; width: auto; min-width: 0; appearance: none; height: 6px; border: 0; border-radius: 6px;
+  cursor: pointer; background: linear-gradient(90deg, var(--accent) var(--at, 0%), rgb(255 255 255 / .18) var(--at, 0%)); }
+.rec-seek::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
+.rec-seek::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
+.rec-time { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-actions { flex-wrap: wrap; }
 .ex-row button .ic { vertical-align: -2px; }
 .hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
   display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }
 .hp-panel[hidden] { display: none; }
-#exPanel, #bgPanel { max-height: min(70vh, 520px); overflow-y: auto; }
+#exPanel, #bgPanel, #recPanel { max-height: min(70vh, 520px); overflow-y: auto; }
 .bg-picker { display: flex; flex-direction: column; gap: 12px; }
 .bg-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
 .bg-tile { position: relative; min-width: 0; }

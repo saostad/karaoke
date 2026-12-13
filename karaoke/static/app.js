@@ -1414,6 +1414,7 @@ class VoiceTake {
   }
   get sung() { return this.spans.reduce((sum, [a, b]) => sum + b - a, 0); }
   get first() { return this.spans[0]?.[0] ?? 0; }
+  get last() { return this.spans.at(-1)?.[1] ?? 0; }
   toBuffer(ctx) {
     const b = ctx.createBuffer(1, this.data.length, this.rate);
     b.copyToChannel(this.data, 0);
@@ -1496,10 +1497,122 @@ function wavFile(buf) {
   return file;
 }
 
+// Plays back what the singer recorded (with or without the music) right inside the recording
+// panel. Routes the voice through the live voiceChain so effect, volume, timing and mix changes
+// are heard immediately before downloading.
+class TakePreview {
+  constructor(ctx, voiceInput, destination = ctx.destination) {
+    this.ctx = ctx; this.voiceInput = voiceInput;
+    this.gainI = ctx.createGain(); this.gainV = ctx.createGain();
+    this.gainI.connect(destination); this.gainV.connect(destination);
+    this.buffers = null; this.voiceBuffer = null;
+    this.startAt = 0; this.endAt = 0;  // song seconds: the recorded range
+    this.shift = 0; this.music = true; this.singer = 0;
+    this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
+    this.run = 0;
+    this.onended = null;
+  }
+  get duration() { return Math.max(0, this.endAt - this.startAt); }
+  get time() {
+    const t = this.playing ? this.ctx.currentTime - this.startedAt : this.offset;
+    return Math.max(0, Math.min(this.duration, t));
+  }
+  setTake(take, buffers, { buffer = null, shift = 0, music = true, singer = 0 } = {}) {
+    this.stop();
+    this.buffers = buffers || null;
+    this.voiceBuffer = take ? (buffer || take.toBuffer(this.ctx)) : null;
+    this.startAt = take ? take.first : 0;
+    this.endAt = take ? take.last : 0;
+    this.shift = shift;
+    this.setMix({ music, singer });
+  }
+  setMix({ music = this.music, singer = this.singer } = {}) {
+    this.music = music; this.singer = singer;
+    this.gainI.gain.value = music ? 1 : 0;
+    this.gainV.gain.value = music ? singer : 0;
+  }
+  setShift(shift) {
+    this.shift = shift;
+    if (this.playing) this.seek(this.time);
+  }
+  async play() {
+    if (this.playing || !this.voiceBuffer || this.duration <= 0) return;
+    const run = ++this.run;
+    if (this.ctx.state === "suspended") await this.ctx.resume();
+    if (run !== this.run || this.playing || !this.voiceBuffer) return;
+    if (this.offset >= this.duration - 0.05) this.offset = 0;
+    const at = this.ctx.currentTime + 0.03;
+    const songTime = this.startAt + this.offset;
+    const remaining = this.endAt - songTime;
+    if (remaining <= 0) { this.offset = 0; return; }
+    const scheduled = [];
+    for (const [k, g] of [["instrumental", this.gainI], ["vocals", this.gainV]]) {
+      const buf = this.buffers?.[k];
+      if (!buf || songTime >= buf.duration) continue;
+      const dur = Math.min(remaining, buf.duration - songTime);
+      if (dur <= 0) continue;
+      const s = this.ctx.createBufferSource(); s.buffer = buf; s.connect(g);
+      s.start(at, songTime, dur);
+      scheduled.push({ s, end: dur });
+    }
+    const voiceFrom = songTime - this.shift;
+    const voiceDelay = Math.max(0, -voiceFrom);
+    const voiceOffset = Math.max(0, voiceFrom);
+    const voiceDur = Math.min(remaining - voiceDelay, this.voiceBuffer.duration - voiceOffset);
+    if (voiceDur > 0) {
+      const s = this.ctx.createBufferSource(); s.buffer = this.voiceBuffer; s.connect(this.voiceInput);
+      s.start(at + voiceDelay, voiceOffset, voiceDur);
+      scheduled.push({ s, end: voiceDelay + voiceDur });
+    }
+    if (!scheduled.length) return;
+    this.sources = scheduled.map((x) => x.s);
+    this.startedAt = at - this.offset;
+    this.playing = true;
+    const ender = scheduled.reduce((a, b) => (b.end > a.end ? b : a)).s;
+    ender.onended = () => {
+      if (this.playing && this.run === run) {
+        this.stopSources();
+        this.playing = false;
+        this.offset = 0;
+        this.onended?.();
+      }
+    };
+  }
+  stopSources() {
+    for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
+    this.sources = [];
+  }
+  pause() {
+    this.run++;
+    if (!this.playing) return;
+    this.offset = this.time;
+    this.stopSources();
+    this.playing = false;
+  }
+  stop() {
+    this.run++;
+    this.stopSources();
+    this.playing = false;
+    this.offset = 0;
+  }
+  seek(t) {
+    const was = this.playing;
+    this.pause();
+    this.offset = Math.max(0, Math.min(t, this.duration));
+    if (was && this.offset < this.duration - 0.05) this.play();
+  }
+  close() {
+    this.stop();
+    this.gainI.disconnect();
+    this.gainV.disconnect();
+  }
+}
+
 // The player's ● button and panel: records the singer from the microphone while the song plays.
-// Afterwards the recording plays along with the song, with a voice effect, and can be
-// downloaded. It is kept only while the song is open. `ctl`: { play(), pause(), seek(t) } of
-// the player. Returns { isOpen(), hide(), toggle(), ended(), unsaved(), close() }.
+// Afterwards the recording can be played right inside the panel (with or without the music, and
+// with a voice effect), played along with the song, and downloaded. It is kept only while the
+// song is open. `ctl`: { play(), pause(), seek(t) } of the player.
+// Returns { isOpen(), hide(), toggle(), togglePreview(), pausePreview(), setSinger(v), ended(), unsaved(), close() }.
 function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const saved = (k, dflt) => localStorageGet(`record.${k}`, dflt);
   const save = (k, v) => localStorageSet(`record.${k}`, String(v));
@@ -1515,26 +1628,87 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const unsupported = !navigator.mediaDevices?.getUserMedia
     ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
     : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
-  let take = null, mic = null, recording = false, starting = false, busy = false, keep = true, guessed = false, closed = false;
+  let take = null, mic = null, pendingMic = null, stopTimer = null;
+  let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
   const mineIn = player.ctx.createGain(), mineOut = player.ctx.createGain();
   mineOut.connect(player.gainAll);
-  let chain = null;
+  const preview = new TakePreview(player.ctx, mineIn, player.gainAll);
+  let chain = null, previewRaf = 0;
   function effect() {
     mineIn.disconnect(); chain?.output.disconnect();
     chain = voiceChain(player.ctx, choice.effect, choice.amount / 100);
     mineIn.connect(chain.input); chain.output.connect(mineOut);
   }
-  const hearing = () => { mineOut.gain.value = choice.hear && !recording ? choice.voice / 100 : 0; };
+  const hearing = () => { mineOut.gain.value = !recording && (preview.playing || choice.hear) ? choice.voice / 100 : 0; };
   effect(); hearing();
   function again() { if (player.playing) ctl.seek(player.time); }  // the sound starts again with the change
   function setMine() {
-    player.mine = take ? { buffer: take.toBuffer(player.ctx), shift: choice.shift / 1000, input: mineIn } : null;
+    const buffer = take ? take.toBuffer(player.ctx) : null;
+    player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
+    preview.setTake(take, player.buffers, {
+      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
+    });
     again();
   }
+  function stopTick() { cancelAnimationFrame(previewRaf); previewRaf = 0; }
+  function syncPreviewUi() {
+    const playBtn = panel.querySelector("[data-rec=play]");
+    const seekEl = panel.querySelector("[data-rec=seek]");
+    const timeEl = panel.querySelector(".rec-time");
+    if (playBtn) {
+      playBtn.innerHTML = `${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}`;
+      playBtn.setAttribute("aria-label", preview.playing ? "Pause your recording" : "Play your recording");
+    }
+    const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
+    if (seekEl) {
+      if (document.activeElement !== seekEl) seekEl.value = String(Math.round(pct * 1000));
+      seekEl.style.setProperty("--at", `${(pct * 100).toFixed(1)}%`);
+    }
+    if (timeEl) timeEl.textContent = `${fmt(t)} / ${fmt(dur)}`;
+  }
+  function startTick() {
+    stopTick();
+    const step = () => {
+      if (!preview.playing || closed) { previewRaf = 0; return; }
+      syncPreviewUi();
+      previewRaf = requestAnimationFrame(step);
+    };
+    previewRaf = requestAnimationFrame(step);
+  }
+  function pausePreview() {
+    preview.pause();
+    stopTick();
+    hearing();
+    syncPreviewUi();
+  }
+  async function startPreview() {
+    if (!take || recording || stopping || closed) return;
+    if (player.playing) ctl.pause();
+    player.gainAll.gain.cancelScheduledValues(0);
+    player.gainAll.gain.setValueAtTime(1, player.ctx.currentTime);
+    preview.setMix({ music: choice.what === "song", singer: player.gainV.gain.value });
+    mineOut.gain.value = choice.voice / 100;
+    try {
+      await preview.play();
+      hearing();
+      if (preview.playing) startTick();
+      syncPreviewUi();
+    } catch (e) {
+      hearing();
+      report(e, "Playback failed");
+    }
+  }
+  function togglePreview() {
+    if (panel.hidden || !take || recording || stopping) return false;
+    if (preview.playing) pausePreview(); else startPreview();
+    return true;
+  }
+  preview.onended = () => { stopTick(); hearing(); syncPreviewUi(); };
+  function hide() { panel.hidden = true; pausePreview(); }
   // The voice the microphone takes in now was sung this long ago.
-  function late() {
-    const track = mic?.stream.getAudioTracks()[0];
+  function late(m = mic) {
+    const track = m?.stream.getAudioTracks()[0];
     return (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + (track?.getSettings().latency || 0) - (player.headphones?.lead || 0);
   }
   function release(m) {
@@ -1547,8 +1721,9 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   window.addEventListener("beforeunload", beforeUnload);
 
   async function start() {
-    if (recording || starting || closed) return;
+    if (recording || starting || stopping || closed) return;
     if (unsupported) { panel.hidden = false; show(); return; }
+    preview.stop(); stopTick();
     starting = true;
     let stream = null;
     try {
@@ -1563,8 +1738,9 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
       }
       take ||= new VoiceTake(player.duration, player.ctx.sampleRate);
-      node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late());
-      mic = { stream, source, node, hush };
+      const m = { stream, source, node, hush };
+      mic = m;
+      node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late(m));
       track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       recording = true; keep = false;
       player.taking = take;
@@ -1580,17 +1756,25 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   }
   function stop() {
     if (!recording) return;
-    recording = false; player.taking = null; take.stopped(player.ctx.currentTime);
+    recording = false; stopping = true; player.taking = null; take.stopped(player.ctx.currentTime);
     if (player.playing) ctl.pause();
-    const m = mic; mic = null;
+    const m = mic; mic = null; pendingMic = m;
+    const wait = (TAKE_CHUNK / player.ctx.sampleRate + Math.max(0, late(m))) * 1000 + 200;
     show();
     // What the microphone heard last is still on its way.
-    setTimeout(() => {
+    stopTimer = setTimeout(() => {
+      stopTimer = null; stopping = false; pendingMic = null;
       release(m);
       if (closed) return;
+      if (!take?.sung) {
+        take = null; keep = true; setMine(); hearing();
+        panel.hidden = false; show();
+        toast("Nothing was recorded. Check your microphone and try again.", "err");
+        return;
+      }
       setMine(); hearing();
       panel.hidden = false; show();
-    }, (TAKE_CHUNK / player.ctx.sampleRate + late()) * 1000 + 200);
+    }, wait);
   }
   async function download() {
     busy = true; show();
@@ -1609,46 +1793,72 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
 
   function show() {
     button.classList.toggle("live", recording);
-    button.classList.toggle("on", !!take && !recording);
+    button.classList.toggle("on", !!take && !recording && !stopping);
     button.innerHTML = icon(recording ? "stop" : "record");
     const say = recording ? "Stop recording (R)" : "Record your singing (R)";
     button.title = say; button.setAttribute("aria-label", say);
     badge.hidden = !recording;
     if (panel.hidden) return;
-    const head = `<h3>${take && !recording ? "Your recording" : "Record your singing"}</h3>`;
+    const head = `<h3>${take && !recording && !stopping ? "Your recording" : "Record your singing"}</h3>`;
     if (unsupported) { panel.innerHTML = `${head}<p>${unsupported}</p>`; return; }
     if (recording) { panel.innerHTML = `${head}<p>Recording. Press ■ or R to stop.</p>`; return; }
+    if (stopping) { panel.innerHTML = `${head}<p class="muted">Finishing your recording…</p>`; return; }
     if (!take) {
       panel.innerHTML = `${head}
-        <p class="muted small">Sing along while the song plays: the microphone records your voice. Then hear yourself with the song, add a studio sound and download it.</p>
+        <p class="muted small">Sing along while the song plays: the microphone records your voice. Then listen to it here, add a studio sound and download it.</p>
         <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> The music comes from speakers: keep it out of the recording</label>
         <p class="muted small">Headphones give the clearest recording, as the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the original voice isn't recorded too.</p>
         <button class="primary" data-rec="start">${icon("record")} Start recording</button>`;
       return;
     }
     const option = (v, label, now) => `<option value="${v}" ${v === now ? "selected" : ""}>${esc(label)}</option>`;
+    const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
+    const range = take.first >= 1 ? ` (${fmt(take.first)} – ${fmt(take.last)})` : "";
     panel.innerHTML = `${head}
-      <p class="muted small">You sang ${fmt(take.sung)} of the song. Play it to hear yourself with the music.${keep ? "" : " It's kept only while this song is open: download it to keep it."}</p>
-      <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear my recording with the song</label>
+      <p class="muted small">You sang ${fmt(take.sung)} of the song${range}. Listen to it here before downloading.${keep ? "" : " It's kept only while this song is open."}</p>
+      <div class="rec-player">
+        <button class="primary rec-play" data-rec="play" aria-label="${preview.playing ? "Pause your recording" : "Play your recording"}">${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}</button>
+        <input type="range" class="rec-seek" data-rec="seek" min="0" max="1000" value="${Math.round(pct * 1000)}" style="--at:${(pct * 100).toFixed(1)}%" aria-label="Recording playback position">
+        <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
+      </div>
+      <label>Audio <select data-rec="what" aria-label="What to play and download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
       <label>Effect <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
       <label>Effect amount <input type="range" data-rec="amount" min="0" max="200" value="${choice.amount}" ${choice.effect === "none" ? "disabled" : ""}></label>
       <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
       <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
         <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
       ${guessed ? `<div class="notice">This browser doesn't tell how late its microphone is. If your voice is ahead of the music or behind it, move it with Timing.</div>` : ""}
-      <div class="ex-row"><select data-rec="what" aria-label="What to download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select>
-        <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${busy ? "Making the file…" : "Download"}</button></div>
-      <div class="ex-row"><button data-rec="listen">${icon("play")} From the start</button><button data-rec="start">${icon("record")} Record again</button><button data-rec="delete">Delete</button></div>
+      <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear my recording with the song</label>
+      <div class="ex-row rec-actions">
+        <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${icon("save")} ${busy ? "Making the file…" : "Download"}</button>
+        <button data-rec="start">${icon("record")} Record again</button>
+        <button data-rec="delete">Delete</button>
+      </div>
       <p class="muted small">Record again sings over the song from where it is now: what you sing replaces that part.</p>`;
   }
   panel.onchange = (e) => {
     const k = e.target.dataset.rec;
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
-    if (k === "what") { choice.what = e.target.value; save(k, choice.what); }
+    if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
   };
   panel.oninput = (e) => {
     const k = e.target.dataset.rec;
+    if (k === "seek") {
+      const val = Number(e.target.value);
+      preview.seek((val / 1000) * preview.duration);
+      if (preview.playing) startTick(); else stopTick();
+      hearing();
+      e.target.style.setProperty("--at", `${(val / 10).toFixed(1)}%`);
+      const timeEl = panel.querySelector(".rec-time");
+      if (timeEl) timeEl.textContent = `${fmt(preview.time)} / ${fmt(preview.duration)}`;
+      const playBtn = panel.querySelector("[data-rec=play]");
+      if (playBtn) {
+        playBtn.innerHTML = `${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}`;
+        playBtn.setAttribute("aria-label", preview.playing ? "Pause your recording" : "Play your recording");
+      }
+      return;
+    }
     if (k !== "amount" && k !== "voice") return;
     choice[k] = Number(e.target.value); save(k, choice[k]);
     if (k === "amount") effect(); else hearing();
@@ -1658,38 +1868,41 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (by) {
       choice.shift = Math.max(-1000, Math.min(1000, choice.shift + Number(by))); save("shift", choice.shift);
       if (player.mine) player.mine.shift = choice.shift / 1000;
+      preview.setShift(choice.shift / 1000);
       again(); show();
     }
     const act = e.target.closest("[data-rec]")?.dataset.rec;
+    if (act === "play") togglePreview();
     if (act === "start") start();
     if (act === "save") download();
-    if (act === "listen") {
-      choice.hear = true; hearing(); panel.hidden = true; show();
-      ctl.seek(Math.max(0, take.first - 2));
-      if (!player.playing) ctl.play();
-    }
     if (act === "delete" && (keep || confirm("Delete your recording? It isn't downloaded."))) {
-      take = null; keep = true; setMine(); show();
+      stopTick(); take = null; keep = true; setMine(); hearing(); show();
     }
   };
-  button.onclick = () => { if (recording) stop(); else { panel.hidden = !panel.hidden; show(); } };
+  button.onclick = () => { if (recording) stop(); else if (panel.hidden) { panel.hidden = false; show(); } else hide(); };
   show();
   return {
     isOpen: () => !panel.hidden,
-    hide: () => { panel.hidden = true; },
+    hide,
     toggle: () => (recording ? stop() : start()),
+    togglePreview,
+    pausePreview,
+    setSinger: (v) => preview.setMix({ singer: v }),
     // The song is over: a recording stops, and one that isn't downloaded keeps the player open.
     ended: () => {
       if (recording) { stop(); return true; }
       return !!take && !keep;
     },
-    unsaved: () => recording || (!!take && !keep),
+    unsaved: () => recording || stopping || (!!take && !keep),
     close: () => {
       if (closed) return;
       closed = true;
+      clearTimeout(stopTimer); stopTimer = null; stopping = false;
+      stopTick(); preview.close();
       if (take && !keep) toast("Your recording was not downloaded, so it's gone.", "err");
       recording = false; player.taking = null; player.mine = null;
       release(mic); mic = null;
+      release(pendingMic); pendingMic = null;
       window.removeEventListener("beforeunload", beforeUnload);
     },
   };
@@ -2638,6 +2851,7 @@ async function viewPlayer(id) {
     if (TV) $("vocVal").textContent = `${vocalsNow()}%`;
     else singer.show(vocalsNow());
     saving?.show();
+    recorder?.setSinger(player.gainV.gain.value);
   }
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
   showVocals(); showOffset();
@@ -2766,7 +2980,7 @@ async function viewPlayer(id) {
     }, 700);
     try {
       if (player.playing) { player.pause(); backdrop.pause(); }
-      else { await player.play(); if (player.playing) backdrop.play(); }
+      else { recorder?.pausePreview(); await player.play(); if (player.playing) backdrop.play(); }
       showPlaying();
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
@@ -2844,6 +3058,7 @@ async function viewPlayer(id) {
   };
   onAway = () => {
     stopUpNext();
+    recorder?.pausePreview();
     if (!player.playing && !player.starting) return;
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
@@ -3017,7 +3232,7 @@ async function viewPlayer(id) {
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;  // the browser's own shortcuts
     wake();
-    if (e.code === "Space") { e.preventDefault(); toggle(); }
+    if (e.code === "Space") { e.preventDefault(); if (!recorder?.togglePreview()) toggle(); }
     if (e.code === "KeyF" && !e.repeat) toggleFullScreen();
     if (e.code === "KeyR" && !e.repeat) recorder?.toggle();
     if (slider) return;  // the arrow keys move it

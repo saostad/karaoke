@@ -398,7 +398,9 @@ Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. 
 the microphone records your voice, with the lyrics as usual. A red **● Recording** stays on screen
 while it records. Press **■** or R to stop. Then:
 
-- **Play** the song to hear yourself with the music, or press **From the start**.
+- **Play** what you sang right in the recording panel (with a progress bar to jump around), either
+  **Song with my voice** or **My voice only**, before downloading. You can also play the song itself
+  to hear your recording along with the lyrics.
 - **Effect**: **Studio** (a clearer, even voice in a small room), **Concert hall**, **Echo** or
   **No effects**. You can change it while you listen. **Effect amount** sets how much room and
   echo there is, and **My voice** sets how loud you are next to the music.
