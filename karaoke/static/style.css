@@ -416,10 +416,25 @@ body.guest main { max-width: 560px; }
 @media (max-width: 480px) { .controls .row { column-gap: 8px; } .fs-btn { width: 38px; } }
 #hp.on, #ex.on, #cast.on { color: var(--ok); }
 #hp.bad { color: var(--warn); }
-/* ● Record: red and beating while it records; green when there is a recording to hear. */
-#rec.on { color: var(--ok); }
-#rec.live, .rec-badge { color: #ff4d5e; }
-#rec.live, .rec-badge .ic { animation: rec-beat 1.2s ease-in-out infinite; }
+/* ● REC: looks like a recorder's button so singers spot it; solid red and pulsing while it
+   records (■ STOP); a green ring when there is a recording to hear. */
+#rec { width: auto; height: 40px; padding: 0 14px 0 8px; display: inline-flex; align-items: center; gap: 8px;
+  border-radius: 999px; font-size: 14px; font-weight: 800; letter-spacing: .08em; color: #fff;
+  background: rgb(255 59 79 / .18); border: 2px solid #ff3b4f; box-shadow: 0 0 12px rgb(255 59 79 / .35);
+  cursor: pointer; transition: background .15s, transform .1s; }
+#rec[hidden] { display: none; }
+#rec:hover, #rec:focus-visible { background: rgb(255 59 79 / .32); }
+#rec:active { transform: scale(.96); }
+#rec .rec-dot { width: 22px; height: 22px; border-radius: 50%; background: #ff3b4f;
+  box-shadow: 0 0 0 3px #fff inset, 0 0 0 1px rgb(255 255 255 / .9); }
+#rec .rec-stop { width: 14px; height: 14px; margin: 0 4px; border-radius: 3px; background: #fff; }
+#rec.on { border-color: var(--ok); box-shadow: 0 0 12px rgb(0 0 0 / .3); }
+#rec.live { background: #ff3b4f; animation: rec-glow 1.2s ease-in-out infinite; }
+@keyframes rec-glow { 50% { box-shadow: 0 0 0 6px rgb(255 59 79 / .25), 0 0 18px rgb(255 59 79 / .7); } }
+@media (max-width: 480px) { #rec { height: 36px; padding: 0 11px 0 6px; gap: 6px; font-size: 13px; }
+  #rec .rec-dot { width: 20px; height: 20px; } }
+.rec-badge { color: #ff4d5e; }
+.rec-badge .ic { animation: rec-beat 1.2s ease-in-out infinite; }
 @keyframes rec-beat { 50% { opacity: .4; } }
 @media (prefers-reduced-motion: reduce) { #rec.live, .rec-badge .ic { animation: none; } }
 /* While the bars are hidden, so the singer still sees it records. */

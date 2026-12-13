@@ -2794,7 +2794,9 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   function show() {
     button.classList.toggle("live", recording);
     button.classList.toggle("on", !!take && !recording && !stopping);
-    button.innerHTML = icon(recording ? "stop" : "record");
+    // A recorder's button: a red dot and REC, a stop square and STOP while it records.
+    button.innerHTML = recording ? `<span class="rec-stop"></span><span class="rec-label">STOP</span>`
+      : `<span class="rec-dot"></span><span class="rec-label">REC</span>`;
     const say = recording ? "Stop recording (R)" : "Record your singing (R)";
     button.title = say; button.setAttribute("aria-label", say);
     badge.hidden = !recording;
