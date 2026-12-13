@@ -328,8 +328,8 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         return {"songs": added}
 
     @app.get("/api/songs/{song_id}")
-    def get_song(song_id: str):
-        return svc.get_song(song_id)
+    def get_song(song_id: str, play: bool = False):
+        return svc.get_song(song_id, fresh_background=play)
 
     @app.delete("/api/songs/{song_id}")
     def delete_song(song_id: str):

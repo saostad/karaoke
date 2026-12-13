@@ -200,10 +200,10 @@ def shown(service, song_id):
 
 def test_one_song_or_all_songs(service, songs):
     a, b = songs
-    assert shown(service, a) == "original"
+    assert shown(service, a) in visuals.STYLES  # audio-only MP3s get an animation by default
     got = service.set_background(a, "waves")
     assert (got["now"], got["own"], got["for_all"]) == ("waves", True, "original")
-    assert shown(service, b) == "original"
+    assert shown(service, b) in visuals.STYLES
     service.set_background(b, "stars", for_all=True)
     assert [shown(service, s) for s in songs] == ["stars", "stars"]  # really all
     assert not service.backgrounds(a)["own"]
@@ -213,6 +213,49 @@ def test_one_song_or_all_songs(service, songs):
         with pytest.raises(ServiceError) as err:
             service.set_background(a, wrong)
         assert err.value.status == status
+
+
+def test_audio_only_songs_get_random_background_while_video_songs_keep_original(
+    service, songs, tmp_path
+):
+    audio_id, other_audio = songs
+    video_path = clip(tmp_path / "mv.mp4", 1.0)
+    video_song = service.add_file(video_path, enqueue=False)
+    video_id = video_song["id"]
+
+    # Video songs keep their original music video when global setting is "original".
+    assert service.get_song(video_id, fresh_background=True)["background_now"]["id"] == "original"
+
+    # Audio-only MP3s pick an animation (never original or plain) and stay consistent across
+    # picker, brightness changes, and export until the next play.
+    first = service.get_song(audio_id, fresh_background=True)["background_now"]["id"]
+    assert first in visuals.STYLES
+    assert service.backgrounds(audio_id)["now"] == first
+    assert service.set_background(audio_id, brightness=0.55)["now"] == first
+
+    # Playing again (or playing another MP3) picks a fresh random background without repeating
+    # the last one immediately.
+    next_play = service.get_song(audio_id, fresh_background=True)["background_now"]["id"]
+    assert next_play in visuals.STYLES and next_play != first
+    other_pick = service.get_song(other_audio, fresh_background=True)["background_now"]["id"]
+    assert other_pick in visuals.STYLES and other_pick != next_play
+
+    # Explicit per-song override (even "plain" or "original") is always honored.
+    service.set_background(audio_id, "plain")
+    assert service.get_song(audio_id, fresh_background=True)["background_now"]["id"] == "plain"
+    service.set_background(audio_id, "original")
+    assert service.get_song(audio_id, fresh_background=True)["background_now"]["id"] == "original"
+
+    # Via HTTP API: ?play=1 picks a fresh background for audio-only songs, not for video songs.
+    service.set_background(audio_id, "original", for_all=True)
+    with TestClient(server.create_app(service, start_pipeline=False)) as c:
+        v = c.get(f"/api/songs/{video_id}?play=1").json()["background_now"]["id"]
+        assert v == "original"
+        a1 = c.get(f"/api/songs/{audio_id}?play=1").json()["background_now"]["id"]
+        assert a1 in visuals.STYLES
+        assert c.get(f"/api/backgrounds?song_id={audio_id}").json()["now"] == a1
+        a2 = c.get(f"/api/songs/{audio_id}?play=1").json()["background_now"]["id"]
+        assert a2 in visuals.STYLES and a2 != a1
 
 
 def picture(fmt="PNG", size=(40, 20), orientation=None):
@@ -271,9 +314,9 @@ def test_deleting_one_that_is_used(service, songs):
     service.db.update_export("e1", status="done")
     service.delete_background(mine)
     assert service.settings["background"] == "original"
-    assert [shown(service, s) for s in songs] == ["original", other]
+    assert shown(service, a) in (*visuals.STYLES, other) and shown(service, b) == other
     service.delete_background(other)
-    assert shown(service, b) == "original" and list(service.backgrounds_dir.iterdir()) == []
+    assert shown(service, b) in visuals.STYLES and list(service.backgrounds_dir.iterdir()) == []
 
 
 def test_a_background_that_is_gone_is_said(service, songs, caplog):

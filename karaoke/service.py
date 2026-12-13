@@ -4,6 +4,7 @@ routes and CLI commands hold no logic of their own."""
 from __future__ import annotations
 
 import logging
+import random
 import re
 import shutil
 import tempfile
@@ -55,6 +56,8 @@ class Service:
         self.exporter = None  # set by export.Exporter
         self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
         self._written_in: dict[str, tuple[int, str | None]] = {}  # song: (lyrics version, language)
+        self._random_backgrounds: dict[str, str] = {}  # audio-only song: last auto-picked id
+        self._last_random_background: str | None = None
         self.downloader = download  # swappable in tests (lookup/download)
 
     def attach_pipeline(self, pipeline) -> None:
@@ -305,7 +308,7 @@ class Service:
         self.db.update_song(song_id, title=title, artist=artist)
         return self._song(song_id)
 
-    def get_song(self, song_id: str) -> dict[str, Any]:
+    def get_song(self, song_id: str, *, fresh_background: bool = False) -> dict[str, Any]:
         song = self._song(song_id)
         lyr = self.db.lyrics(song_id)
         d = self.song_dir(song_id)
@@ -315,7 +318,7 @@ class Service:
             "lyrics_history": self.db.lyrics_history(song_id),
             "reference": self._reference(song_id),
             "stems": {n: (d / f"{n}.mp3").exists() for n in ("vocals", "instrumental")},
-            "background_now": self.background_of(song),
+            "background_now": self.background_of(song, fresh=fresh_background),
             "languages": {code: x.name for code, x in LANGUAGES.items()},
             "suggested_info": self._suggested_info(song),
         }
@@ -387,8 +390,35 @@ class Service:
                 "url": f"/backgrounds/{row['id']}/file",
                 "thumb": f"/backgrounds/{row['id']}/thumb.jpg"}
 
-    def background_of(self, song: dict[str, Any]) -> dict[str, Any]:
-        """What is behind the lyrics of a song: {id, kind, url, brightness, notice}."""
+    def _random_background_for(
+        self,
+        song_id: str,
+        choices: dict[str, Any],
+        *,
+        fresh: bool = False,
+    ) -> dict[str, Any]:
+        """Pick an animation or custom background for an audio-only song so it never plays on
+        an empty dark screen. Kept stable per song until the next play so picker, brightness,
+        remote and export all agree on the same background."""
+        pool = [c for c in choices.values() if c["id"] not in ("original", "plain")]
+        if not pool:
+            return choices["original"]
+        if not fresh:
+            cached = self._random_backgrounds.get(song_id)
+            if cached in choices and cached not in ("original", "plain"):
+                return choices[cached]
+        candidates = [c for c in pool if c["id"] != self._last_random_background] or pool
+        picked = random.choice(candidates)
+        self._random_backgrounds[song_id] = picked["id"]
+        self._last_random_background = picked["id"]
+        return picked
+
+    def background_of(self, song: dict[str, Any], *, fresh: bool = False) -> dict[str, Any]:
+        """What is behind the lyrics of a song: {id, kind, url, brightness, notice}.
+
+        Audio-only songs inheriting the default "original" setting get a random animation or
+        custom background instead of a blank dark screen; video songs keep their original video.
+        """
         wanted = song["background"] or self.settings["background"]
         choices = {c["id"]: c for c in self.backgrounds()["choices"]}
         notice = None
@@ -396,7 +426,12 @@ class Service:
             log.warning("chosen background does not exist, showing the original",
                         extra={"fallback": True, "song_id": song["id"], "background": wanted})
             notice = "The background chosen for this song is gone. Showing the original one."
-        return choices.get(wanted, choices["original"]) | {
+            picked = choices["original"]
+        elif wanted == "original" and song["background"] is None and not song["has_video"]:
+            picked = self._random_background_for(song["id"], choices, fresh=fresh)
+        else:
+            picked = choices[wanted]
+        return picked | {
             "brightness": self.settings["background_brightness"], "notice": notice}
 
     def set_background(self, song_id: str, background: Any = None, for_all: Any = False,
@@ -414,8 +449,10 @@ class Service:
         if background is not None and for_all:
             self.settings.update({"background": background})
             self.db.forget_background()
+            self._random_backgrounds.clear()
         elif background is not None:
             self.db.update_song(song_id, background=background)
+            self._random_backgrounds.pop(song_id, None)
         return self.backgrounds(song_id)
 
     def add_background(self, filename: str, stream: BinaryIO) -> dict[str, Any]:
@@ -486,6 +523,8 @@ class Service:
             self.settings.update({"background": "original"})
         self.db.forget_background(background_id)
         self.db.delete_background(background_id)
+        for sid in [k for k, v in self._random_backgrounds.items() if v == background_id]:
+            del self._random_backgrounds[sid]
 
     def levels(self, song_id: str) -> Path:
         """The file with how loud the song is at every moment (visuals.py), made when it is

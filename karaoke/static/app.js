@@ -3052,7 +3052,7 @@ const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don'
 
 async function viewPlayer(id) {
   document.body.classList.add("stage-mode");
-  const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}`), getSettings()]);
+  const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}${WEB ? "" : "?play=1"}`), getSettings()]);
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   const lines = song.lyrics.data.lines;
   sessionSet("lastSung", id);
