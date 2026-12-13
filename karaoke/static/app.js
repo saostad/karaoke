@@ -24,6 +24,11 @@ let appLeft = false, onAway = null;
 const appAway = () => (TV || PHONE_APP) && (appLeft || document.hidden);
 window.karaokeAway = (left) => { appLeft = !!left; if (appAway()) onAway?.(); };
 document.addEventListener("visibilitychange", () => { if (appAway()) onAway?.(); });
+// A tap or key press on the visible page means the app is in front again, even if the app's
+// "back" was lost (it reconnected to the server without reloading this page).
+for (const type of ["pointerdown", "keydown"]) {
+  document.addEventListener(type, () => { if (!document.hidden) appLeft = false; }, true);
+}
 
 // ---------- helpers ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>

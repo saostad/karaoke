@@ -1305,6 +1305,9 @@ class MainActivity : Activity() {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(address.windowToken, 0) // after typing the address
         openPage()
+        // Only the #/ part may change, so the page is not reloaded: tell it it is back, or it
+        // keeps ignoring ▶ since "Lost the Karaoke server" told it the app was away.
+        tellPageAway(false)
         web.requestFocus()
     }
 
