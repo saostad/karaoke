@@ -401,9 +401,11 @@ while it records. Press **■** or R to stop. Then:
 - **Play** what you sang right in the recording panel (with a progress bar to jump around), either
   **Song with my voice** or **My voice only**, before downloading. You can also play the song itself
   to hear your recording along with the lyrics.
-- **Effect**: **Studio** (a clearer, even voice in a small room), **Concert hall**, **Echo** or
-  **No effects**. You can change it while you listen. **Effect amount** sets how much room and
-  echo there is, and **My voice** sets how loud you are next to the music.
+- **Voice pack**: pick a ready-made studio pack while you listen — **Studio Pop**, **Warm Ballad**,
+  **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, or
+  **No effects (Raw)**. Each pack combines auto-leveling, EQ & de-essing, dual-stage compression,
+  analog warmth, stereo width, shaped reverb and echo tuned for singing on regular or phone
+  microphones. **My voice** sets how loud you sit next to the music.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
 - **Download** saves a WAV file: the song with your voice (and the original singer, as loud as

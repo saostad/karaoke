@@ -38,7 +38,7 @@ class Field:
 # The animations of visuals.STYLES (tests/test_web.py checks they are the same).
 WEB_BACKGROUNDS = ("waves", "bars", "ring", "stars")
 # The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
-VOICE_EFFECTS = ("none", "studio", "hall", "echo")
+VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "none")
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
                 "genius.com", "lyricstranslate.com", "navahang.com")
@@ -447,10 +447,11 @@ FIELDS: tuple[Field, ...] = (
     Field("autoplay_wait_seconds", "Autoplay: wait before the next song (seconds)", 8, "int",
           "Its name shows meanwhile, with Play now and Stop. 0 starts it at once.", min=0,
           max=60, group="Display"),
-    Field("record_effect", "Voice effect for recordings", "studio", "choice",
-          "How a singer recorded with the player's ● button sounds at first: none = just the "
-          "voice; studio = a clear, even voice in a small room; hall = a concert hall; echo = "
-          "the voice repeats. Each browser remembers what was last picked in the ● panel.",
+    Field("record_effect", "Voice pack for recordings", "studio", "choice",
+          "Starting studio vocal pack for recordings made with the player's ● button: "
+          "studio = Studio Pop; warm = Warm Ballad; bright = Pop Star; stage = Live Stage; "
+          "hall = Concert Hall; echo = Dreamy Echo; vintage = Warm Vintage; none = raw voice. "
+          "Each browser remembers what was last picked in the ● panel.",
           choices=VOICE_EFFECTS, group="Recording"),
     Field("record_effect_amount", "Effect amount (%)", 100, "int",
           "How much room and echo the effect adds. 0 = only the clearer, even voice.",

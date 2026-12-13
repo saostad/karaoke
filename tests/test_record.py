@@ -76,18 +76,22 @@ def paths(got, a, b, seen=()):
 
 
 def test_no_effects_leaves_the_voice_as_it_is():
-    got = run(chain={"name": "none", "amount": 1})
+    got = run(chain={"name": "none", "amount": 1, "level": 3})
     assert paths(got, got["input"], got["output"]) == [[got["input"], got["output"]]]
+    assert got["graph"][got["input"]]["gain"] == 0  # untouched (no auto-level boost on raw)
 
 
 def test_the_studio_voice_is_cleaned_up_and_sounds_in_a_room():
-    got = run(chain={"name": "studio", "amount": 1})
-    kinds = [[got["graph"][n]["kind"] for n in p] for p in paths(got, got["input"], got["output"])]
-    straight = ["gain", "filter", "filter", "filter", "filter", "compressor", "gain", "gain"]
-    assert sorted(kinds) == sorted([straight, straight[:-1] + ["room", "gain", "gain"]])
+    got = run(chain={"name": "studio", "amount": 1, "level": 2})
+    assert got["graph"][got["input"]]["gain"] == 2  # auto-leveling gain applied before chain
+    kinds = {n["kind"] for n in got["graph"]}
+    assert {"filter", "compressor", "shaper", "delay", "lfo", "merger", "room"} <= kinds
+    assert sum(1 for n in got["graph"] if n["kind"] == "compressor") == 2  # dual-stage studio comp
+    assert got["lfosStopped"] is True  # dispose() stops doubler LFO cleanly
     room = next(n for n in got["graph"] if n["kind"] == "room")["room"]
-    assert room[0] == 1400 and room[2] < room[1] / 500  # 1.4 s that die away
-    wet = [i for i, n in enumerate(got["graph"]) if n["kind"] == "gain" and n["gain"] == 0.18]
+    # 1.5 s IR with clean pre-delay (sample 0 is 0), early energy, and damped decay tail
+    assert room[0] == 1500 and room[1] == 0 and room[3] < room[2] / 200
+    wet = [i for i, n in enumerate(got["graph"]) if n["kind"] == "gain" and n["gain"] == 0.22]
     assert next(n for n in got["graph"] if n["kind"] == "room")["to"] == wet
 
 
@@ -103,13 +107,31 @@ def reach(got, a):
 
 def test_the_echo_repeats_and_amount_zero_leaves_out_room_and_echo():
     got = run(chain={"name": "echo", "amount": 2})
-    delay = next(i for i, n in enumerate(got["graph"]) if n["kind"] == "delay")
-    assert got["graph"][delay]["delay"] == 0.34
-    assert delay in reach(got, delay) and got["output"] in reach(got, delay)  # comes round again
-    wet = [n["gain"] for n in got["graph"] if n["kind"] == "gain" and n["gain"] in (0.24, 0.6)]
-    assert sorted(wet) == [0.24, 0.6]  # room and echo shares, twice as much
+    delays = [i for i, n in enumerate(got["graph"]) if n["kind"] == "delay" and n["delay"] >= 0.3]
+    assert sorted(got["graph"][d]["delay"] for d in delays) == [0.34, 0.51]  # stereo ping-pong
+    for d in delays:
+        assert d in reach(got, d) and got["output"] in reach(got, d)  # comes round again
+    wet = [round(n["gain"], 2) for n in got["graph"]
+           if n["kind"] == "gain" and round(n["gain"], 2) in (0.48, 0.64)]
+    assert sorted(wet) == [0.48, 0.64]  # room and echo shares, twice as much
     dry = run(chain={"name": "echo", "amount": 0})
-    assert {n["kind"] for n in dry["graph"]} == {"gain", "filter", "compressor"}
+    assert {n["kind"] for n in dry["graph"]} == {"gain", "filter", "compressor", "shaper"}
+
+
+def test_every_voice_pack_builds_a_valid_chain():
+    for name in config.VOICE_EFFECTS:
+        got = run(chain={"name": name, "amount": 1})
+        assert got["output"] in reach(got, got["input"])
+        assert got["lfosStopped"] is True
+
+
+def test_voice_take_auto_levels_quiet_and_loud_takes():
+    quiet = take({"started": [0, 0]}, {"add": [0, 1000, 0.035, 0]}, seconds=2)
+    assert quiet["levelGain"] == pytest.approx(4.0)  # clamped at +12 dB
+    loud = take({"started": [0, 0]}, {"add": [0, 1000, 0.4, 0]}, seconds=2)
+    assert loud["levelGain"] == pytest.approx(0.5)  # clamped at -6 dB
+    silent = take({"started": [0, 0]}, {"add": [0, 1000, 0.001, 0]}, seconds=2)
+    assert silent["levelGain"] == 1.0  # never boosts room noise floor
 
 
 def test_the_download_is_a_wav_file_any_player_reads():

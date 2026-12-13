@@ -1319,63 +1319,234 @@ function headphonePanel(player, button, panel) {
 }
 
 // ---------- recording the singer ----------
-// Voice effects for recordings (Settings → Recording; config.py lists the same names). polish:
-// what a studio does to every voice: the rumble and boom out, clarity and air in, and an even
-// level. reverb: [seconds the room takes to go quiet, share]; echo: [seconds between repeats,
-// how much each repeat keeps, share]. The effect amount scales the shares.
+// All-in-one studio vocal packs (Settings → Recording; config.py lists the same keys).
+// Each pack combines auto-leveling, sculpted EQ + de-essing, dual-stage vocal compression,
+// analog tube/tape warmth, stereo micro-doubler, Abbey-Road shaped reverb, and musical echo so
+// raw phone or regular microphone recordings sit naturally in a mastered karaoke track.
 const VOICE_EFFECTS = {
-  none: { label: "No effects" },
-  studio: { label: "Studio", polish: true, reverb: [1.4, 0.18] },
-  hall: { label: "Concert hall", polish: true, reverb: [3.2, 0.35] },
-  echo: { label: "Echo", polish: true, reverb: [1.2, 0.12], echo: [0.34, 0.3, 0.3] },
+  studio: {
+    label: "Studio Pop",
+    desc: "Clear, warm, radio-ready studio sound that fits almost any song.",
+    eq: [["highpass", 85, 0.7, 0], ["peaking", 280, 1.1, -2.5], ["peaking", 1100, 1.4, -1],
+         ["peaking", 3400, 0.9, 3], ["peaking", 6800, 2.2, -2.5], ["highshelf", 10500, 0.7, 3]],
+    comp: { fast: [-20, 4, 0.003, 0.07], smooth: [-26, 2.6, 0.02, 0.22], makeup: 1.9 },
+    warmth: 0.32,
+    doubler: { share: 0.14, l: 0.011, r: 0.019, rate: 0.55, depth: 0.0004 },
+    reverb: { seconds: 1.5, preDelay: 0.024, damp: 0.48, share: 0.22, hp: 260, lp: 5800 },
+    echo: { left: 0.28, right: 0.42, keep: 0.2, share: 0.08, lp: 3000 },
+  },
+  warm: {
+    label: "Warm Ballad",
+    desc: "Rich, velvety, intimate tone — great for slow and emotional songs.",
+    eq: [["highpass", 75, 0.7, 0], ["peaking", 210, 0.9, 2], ["peaking", 420, 1.2, -2],
+         ["peaking", 2800, 1.0, 1.5], ["peaking", 6500, 2.0, -3.5], ["highshelf", 9500, 0.7, 1.5]],
+    comp: { fast: [-22, 3.5, 0.005, 0.09], smooth: [-27, 2.5, 0.025, 0.28], makeup: 1.95 },
+    warmth: 0.48,
+    doubler: { share: 0.12, l: 0.013, r: 0.022, rate: 0.45, depth: 0.00035 },
+    reverb: { seconds: 2.3, preDelay: 0.034, damp: 0.72, share: 0.32, hp: 220, lp: 4200 },
+    echo: { left: 0.36, right: 0.54, keep: 0.25, share: 0.12, lp: 2400 },
+  },
+  bright: {
+    label: "Pop Star",
+    desc: "Crisp, wide, upfront vocal with stereo doubler for upbeat songs.",
+    eq: [["highpass", 100, 0.7, 0], ["peaking", 260, 1.0, -3.5], ["peaking", 3800, 0.85, 4],
+         ["peaking", 7200, 2.5, -2.5], ["highshelf", 11000, 0.7, 4.5]],
+    comp: { fast: [-18, 5, 0.002, 0.055], smooth: [-25, 3.2, 0.015, 0.18], makeup: 2.1 },
+    warmth: 0.38,
+    doubler: { share: 0.26, l: 0.012, r: 0.021, rate: 0.7, depth: 0.00055 },
+    reverb: { seconds: 1.35, preDelay: 0.018, damp: 0.35, share: 0.2, hp: 320, lp: 7000 },
+    echo: { left: 0.24, right: 0.36, keep: 0.24, share: 0.14, lp: 3600 },
+  },
+  stage: {
+    label: "Live Stage",
+    desc: "Punchy live-venue presence with tight slapback and room ambience.",
+    eq: [["highpass", 105, 0.7, 0], ["peaking", 300, 1.1, -2.5], ["peaking", 2200, 0.9, 3.5],
+         ["peaking", 6600, 2.0, -2], ["highshelf", 10000, 0.7, 2]],
+    comp: { fast: [-19, 4.5, 0.003, 0.06], smooth: [-25, 3, 0.018, 0.2], makeup: 2.0 },
+    warmth: 0.35,
+    reverb: { seconds: 1.75, preDelay: 0.02, damp: 0.52, share: 0.28, hp: 280, lp: 5200 },
+    echo: { time: 0.11, keep: 0.12, share: 0.2, lp: 3200 },
+  },
+  hall: {
+    label: "Concert Hall",
+    desc: "Grand, soaring vocal in a spacious symphonic hall.",
+    eq: [["highpass", 85, 0.7, 0], ["peaking", 260, 1.0, -2], ["peaking", 3200, 0.9, 2.5],
+         ["peaking", 6800, 2.2, -2.5], ["highshelf", 10000, 0.7, 2.5]],
+    comp: { fast: [-21, 3.8, 0.004, 0.08], smooth: [-26, 2.5, 0.022, 0.24], makeup: 1.9 },
+    warmth: 0.3,
+    doubler: { share: 0.16, l: 0.014, r: 0.023, rate: 0.4, depth: 0.0004 },
+    reverb: { seconds: 3.4, preDelay: 0.045, damp: 0.62, share: 0.42, hp: 240, lp: 4800 },
+  },
+  echo: {
+    label: "Dreamy Echo",
+    desc: "Lush stereo repeating echoes drifting into a silky hall.",
+    eq: [["highpass", 90, 0.7, 0], ["peaking", 280, 1.0, -2.5], ["peaking", 3300, 0.9, 2.5],
+         ["peaking", 6800, 2.0, -3], ["highshelf", 10000, 0.7, 2.5]],
+    comp: { fast: [-20, 4, 0.003, 0.07], smooth: [-26, 2.6, 0.02, 0.22], makeup: 1.9 },
+    warmth: 0.35,
+    doubler: { share: 0.14, l: 0.012, r: 0.02, rate: 0.5, depth: 0.0004 },
+    reverb: { seconds: 2.0, preDelay: 0.028, damp: 0.6, share: 0.24, hp: 260, lp: 4800 },
+    echo: { left: 0.34, right: 0.51, keep: 0.36, share: 0.32, lp: 2800 },
+  },
+  vintage: {
+    label: "Warm Vintage",
+    desc: "Classic analog tape warmth, cozy retro tone and tape slapback.",
+    eq: [["highpass", 130, 0.8, 0], ["peaking", 320, 0.9, 2.5], ["peaking", 1800, 0.85, 3],
+         ["lowpass", 7500, 0.7, 0]],
+    comp: { fast: [-22, 4.5, 0.004, 0.08], smooth: [-27, 3, 0.02, 0.25], makeup: 1.9 },
+    warmth: 0.72,
+    reverb: { seconds: 1.3, preDelay: 0.016, damp: 0.82, share: 0.24, hp: 320, lp: 3200 },
+    echo: { time: 0.125, keep: 0.18, share: 0.24, lp: 2200 },
+  },
+  none: {
+    label: "No effects (Raw)",
+    desc: "Your original microphone recording, completely untouched.",
+  },
 };
-const POLISH = [["highpass", 90, 0.7, 0], ["peaking", 300, 1, -2], ["peaking", 3500, 0.9, 3], ["highshelf", 10000, 0.7, 3]];  // type, Hz, Q, dB
 
-// A room for the voice: noise that dies away (60 dB in `seconds`), a little different in each
-// ear. Always the same noise, so a recording sounds the same every time it is played or saved.
-function roomSound(ctx, seconds) {
-  const rate = ctx.sampleRate, n = Math.ceil(seconds * rate), early = Math.round(0.015 * rate);
+// Soft asymmetric tube/tape saturation curve: unity gain at quiet levels, warm even+odd harmonics
+// and gentle peak rounding when singing loud.
+function warmthCurve(drive) {
+  const n = 2048, curve = new Float32Array(n), k = Math.max(0.2, drive * 3.2);
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / (n - 1) - 1;
+    const y = Math.tanh(k * (x + 0.05 * x * x)) / k;
+    curve[i] = Math.max(-1, Math.min(1, y));
+  }
+  return curve;
+}
+
+// Studio-shaped stereo reverb impulse: clean pre-delay, stereo early reflections, and a dense tail
+// whose highs soften over time like a real room or plate. Deterministic so preview = download.
+function roomSound(ctx, seconds, { preDelay = 0.02, damp = 0.55, earlyShare = 0.4 } = {}) {
+  const rate = ctx.sampleRate, n = Math.ceil(seconds * rate);
+  const pre = Math.min(n - 1, Math.round(preDelay * rate));
   const room = ctx.createBuffer(2, n, rate);
   let x = 0x9e3779b9;
+  const rand = () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return (x >>> 0) / 2147483648 - 1; };
+  const taps = [
+    [[0.006, 0.72], [0.014, -0.58], [0.023, 0.45], [0.034, -0.34], [0.047, 0.25]],
+    [[0.009, -0.68], [0.018, 0.55], [0.029, -0.42], [0.041, 0.31], [0.053, -0.22]],
+  ];
+  const fade = Math.max(1, Math.round(0.02 * rate));
+  const baseAlpha = Math.max(0.08, Math.min(0.95, 1 - damp * 0.82));
+  const tailLen = Math.max(1, n - pre);
   for (let c = 0; c < 2; c++) {
     const d = room.getChannelData(c);
-    for (let i = early; i < n; i++) {
-      x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
-      d[i] = ((x >>> 0) / 2147483648 - 1) * Math.exp((-6.9 * (i - early)) / (n - early));
+    let lp = 0, energy = 0;
+    for (let i = pre; i < n; i++) {
+      const p = (i - pre) / tailLen;
+      const env = Math.min(1, (i - pre) / fade) * Math.exp(-6.9 * p);
+      const alpha = Math.max(0.04, baseAlpha * (1 - 0.65 * p));
+      lp += alpha * (rand() - lp);
+      const s = lp * env;
+      d[i] = s;
+      energy += s * s;
+    }
+    const norm = energy > 0 ? Math.sqrt((rate * 0.035) / energy) : 1;
+    for (let i = pre; i < n; i++) d[i] *= norm;
+    for (const [dt, amp] of taps[c]) {
+      const idx = pre + Math.round(dt * rate);
+      if (idx < n) d[idx] += amp * earlyShare * 0.35;
     }
   }
   return room;
 }
 
-// The effect `name` as sound nodes: { input, output }. amount: 0…2, how much room and echo.
-function voiceChain(ctx, name, amount) {
+// The pack `name` as Web Audio nodes: { input, output, dispose() }.
+// `amount` scales ambient sends (reverb/echo/doubler; 1 = default pack balance); `level` applies
+// auto-leveling gain before the vocal chain so quiet phone mics hit compression properly.
+function voiceChain(ctx, name, amount = 1, level = 1) {
   const fx = VOICE_EFFECTS[name] || VOICE_EFFECTS.none;
   const input = ctx.createGain(), output = ctx.createGain();
+  const lfos = [];
+  const dispose = () => {
+    for (const o of lfos) { try { o.stop(); } catch {} try { o.disconnect(); } catch {} }
+    try { input.disconnect(); } catch {}
+    try { output.disconnect(); } catch {}
+  };
+  if (!fx.eq && !fx.comp && !fx.warmth && !fx.reverb && !fx.echo && !fx.doubler) {
+    input.connect(output);
+    return { input, output, dispose };
+  }
+  input.gain.value = level;
   let last = input;
   const add = (node) => { last.connect(node); last = node; return node; };
-  if (fx.polish) {
-    for (const [type, hz, q, db] of POLISH) {
-      const f = add(ctx.createBiquadFilter());
-      f.type = type; f.frequency.value = hz; f.Q.value = q; f.gain.value = db;
-    }
-    const c = add(ctx.createDynamicsCompressor());
-    c.threshold.value = -24; c.knee.value = 12; c.ratio.value = 4; c.attack.value = 0.005; c.release.value = 0.2;
-    add(ctx.createGain()).gain.value = 2;  // what the compressor took away (6 dB)
+  const filter = (type, hz, q = 0.7, db = 0) => {
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = hz; f.Q.value = q; f.gain.value = db;
+    return f;
+  };
+  for (const [type, hz, q, db] of fx.eq || []) add(filter(type, hz, q, db));
+  if (fx.comp) {
+    const [ft, fr, fa, frel] = fx.comp.fast;
+    const c1 = add(ctx.createDynamicsCompressor());
+    c1.threshold.value = ft; c1.knee.value = 8; c1.ratio.value = fr; c1.attack.value = fa; c1.release.value = frel;
+    const [st, sr, sa, srel] = fx.comp.smooth;
+    const c2 = add(ctx.createDynamicsCompressor());
+    c2.threshold.value = st; c2.knee.value = 18; c2.ratio.value = sr; c2.attack.value = sa; c2.release.value = srel;
+    add(ctx.createGain()).gain.value = fx.comp.makeup;
+  }
+  if (fx.warmth) {
+    const shaper = add(ctx.createWaveShaper());
+    shaper.curve = warmthCurve(fx.warmth);
+    shaper.oversample = "2x";
+    add(filter("highpass", 40, 0.7, 0));  // removes any tiny DC offset from asymmetric tube warmth
+    add(ctx.createGain()).gain.value = 1 + fx.warmth * 0.22;
   }
   last.connect(output);
+  // Subtle stereo vocal doubler (micro-shifted L/R with slow opposite LFO modulation)
+  if (fx.doubler && amount > 0) {
+    const { share, l, r, rate, depth } = fx.doubler;
+    const hp = filter("highpass", 240, 0.7), lp = filter("lowpass", 6200, 0.7);
+    const dL = ctx.createDelay(0.1), dR = ctx.createDelay(0.1);
+    dL.delayTime.value = l; dR.delayTime.value = r;
+    const lfo = ctx.createOscillator(), depthL = ctx.createGain(), depthR = ctx.createGain();
+    lfo.type = "sine"; lfo.frequency.value = rate;
+    depthL.gain.value = depth; depthR.gain.value = -depth;
+    lfo.connect(depthL); depthL.connect(dL.delayTime);
+    lfo.connect(depthR); depthR.connect(dR.delayTime);
+    lfo.start(0); lfos.push(lfo);
+    const merge = ctx.createChannelMerger(2), wet = ctx.createGain();
+    wet.gain.value = share * amount;
+    last.connect(hp); hp.connect(lp);
+    lp.connect(dL); lp.connect(dR);
+    dL.connect(merge, 0, 0); dR.connect(merge, 0, 1);
+    merge.connect(wet); wet.connect(output);
+  }
+  // Abbey-Road shaped reverb: high-passed & low-passed send so space is warm, never muddy or hissy
   if (fx.reverb && amount > 0) {
-    const [seconds, share] = fx.reverb, room = ctx.createConvolver(), wet = ctx.createGain();
-    room.buffer = roomSound(ctx, seconds); wet.gain.value = share * amount;
-    last.connect(room); room.connect(wet); wet.connect(output);
+    const { seconds, preDelay, damp, share, hp = 260, lp = 5500 } = fx.reverb;
+    const sendHp = filter("highpass", hp, 0.7), sendLp = filter("lowpass", lp, 0.7);
+    const room = ctx.createConvolver(), wet = ctx.createGain();
+    room.buffer = roomSound(ctx, seconds, { preDelay, damp });
+    wet.gain.value = share * amount;
+    last.connect(sendHp); sendHp.connect(sendLp); sendLp.connect(room); room.connect(wet); wet.connect(output);
   }
+  // Musical stereo ping-pong or warm mono slapback echo
   if (fx.echo && amount > 0) {
-    const [seconds, keep, share] = fx.echo;
-    const delay = ctx.createDelay(2), dull = ctx.createBiquadFilter(), back = ctx.createGain(), wet = ctx.createGain();
-    delay.delayTime.value = seconds; dull.type = "lowpass"; dull.frequency.value = 3500;
-    back.gain.value = keep; wet.gain.value = share * amount;
-    last.connect(delay); delay.connect(dull); dull.connect(back); back.connect(delay); dull.connect(wet); wet.connect(output);
+    const { time, left, right, keep, share, lp = 3200 } = fx.echo;
+    const sendHp = filter("highpass", 320, 0.7), wet = ctx.createGain();
+    wet.gain.value = share * amount;
+    last.connect(sendHp);
+    if (left && right) {
+      const dL = ctx.createDelay(2), dR = ctx.createDelay(2);
+      const dullL = filter("lowpass", lp, 0.7), dullR = filter("lowpass", lp, 0.7);
+      const fbL = ctx.createGain(), fbR = ctx.createGain(), merge = ctx.createChannelMerger(2);
+      dL.delayTime.value = left; dR.delayTime.value = right;
+      fbL.gain.value = keep; fbR.gain.value = keep;
+      sendHp.connect(dL);
+      dL.connect(dullL); dullL.connect(merge, 0, 0); dullL.connect(fbL); fbL.connect(dR);
+      dR.connect(dullR); dullR.connect(merge, 0, 1); dullR.connect(fbR); fbR.connect(dL);
+      merge.connect(wet); wet.connect(output);
+    } else {
+      const delay = ctx.createDelay(2), dull = filter("lowpass", lp, 0.7), back = ctx.createGain();
+      delay.delayTime.value = time; back.gain.value = keep;
+      sendHp.connect(delay); delay.connect(dull); dull.connect(back); back.connect(delay);
+      dull.connect(wet); wet.connect(output);
+    }
   }
-  return { input, output };
+  return { input, output, dispose };
 }
 
 // The singer's voice, recorded while the song plays: a sample for each moment of the song. A
@@ -1415,6 +1586,27 @@ class VoiceTake {
   get sung() { return this.spans.reduce((sum, [a, b]) => sum + b - a, 0); }
   get first() { return this.spans[0]?.[0] ?? 0; }
   get last() { return this.spans.at(-1)?.[1] ?? 0; }
+  // Auto-leveling gain so quiet phone mics and loud close mics both hit the studio vocal chain
+  // at the same sweet spot (~-17 dBFS active RMS). Ignores silent pauses between lines.
+  levelGain() {
+    if (!this.spans.length) return 1;
+    const win = Math.max(1, Math.round(this.rate * 0.05));
+    const rmsList = [];
+    for (const [a, b] of this.spans) {
+      const start = Math.max(0, Math.floor(a * this.rate));
+      const end = Math.min(this.data.length, Math.ceil(b * this.rate));
+      for (let i = start; i + win <= end; i += win) {
+        let sum = 0;
+        for (let j = i; j < i + win; j++) { const v = this.data[j]; sum += v * v; }
+        const r = Math.sqrt(sum / win);
+        if (r > 0.006) rmsList.push(r);
+      }
+    }
+    if (!rmsList.length) return 1;
+    rmsList.sort((x, y) => x - y);
+    const active = rmsList[Math.floor(rmsList.length * 0.7)];
+    return Math.max(0.5, Math.min(4, 0.14 / active));
+  }
   toBuffer(ctx) {
     const b = ctx.createBuffer(1, this.data.length, this.rate);
     b.copyToChannel(this.data, 0);
@@ -1466,7 +1658,7 @@ async function mixTake({ buffers, take, shift, effect, amount, voice, singer, mu
     play(buffers.instrumental, 1);
     if (singer > 0) play(buffers.vocals, singer);
   }
-  const chain = voiceChain(ctx, effect, amount), out = ctx.createGain();
+  const chain = voiceChain(ctx, effect, amount, take.levelGain()), out = ctx.createGain();
   out.gain.value = voice; chain.output.connect(out); out.connect(limit);
   const s = ctx.createBufferSource();
   s.buffer = take.toBuffer(ctx); s.connect(chain.input); s.start(Math.max(0, shift), Math.max(0, -shift));
@@ -1657,8 +1849,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const preview = new TakePreview(player.ctx, mineIn, player.gainAll);
   let chain = null, previewRaf = 0;
   function effect() {
-    mineIn.disconnect(); chain?.output.disconnect();
-    chain = voiceChain(player.ctx, choice.effect, choice.amount / 100);
+    mineIn.disconnect(); chain?.dispose?.();
+    chain = voiceChain(player.ctx, choice.effect, 1, take ? take.levelGain() : 1);
     mineIn.connect(chain.input); chain.output.connect(mineOut);
   }
   const hearing = () => { mineOut.gain.value = !recording && (preview.playing || choice.hear) ? choice.voice / 100 : 0; };
@@ -1670,6 +1862,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     preview.setTake(take, player.buffers, {
       buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
     });
+    effect();
     again();
   }
   function stopTick() { cancelAnimationFrame(previewRaf); previewRaf = 0; }
@@ -1870,7 +2063,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   async function download() {
     busy = true; show();
     try {
-      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
+      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: 1,
         voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
       const wav = wavFile(mixed);
       const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
@@ -1921,8 +2114,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
       </div>
       <label>Audio <select data-rec="what" aria-label="What to play and download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
-      <label>Effect <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
-      <label>Effect amount <input type="range" data-rec="amount" min="0" max="200" value="${choice.amount}" ${choice.effect === "none" ? "disabled" : ""}></label>
+      <label>Voice pack <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
+      <p class="muted small rec-desc">${esc((VOICE_EFFECTS[choice.effect] || VOICE_EFFECTS.none).desc)}</p>
       <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
       <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
         <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
@@ -1958,9 +2151,9 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       }
       return;
     }
-    if (k !== "amount" && k !== "voice") return;
+    if (k !== "voice") return;
     choice[k] = Number(e.target.value); save(k, choice[k]);
-    if (k === "amount") effect(); else hearing();
+    hearing();
   };
   panel.onclick = (e) => {
     const by = e.target.closest("[data-shift]")?.dataset.shift;
@@ -2003,6 +2196,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       clearNativeHooks();
       clearTimeout(stopTimer); stopTimer = null; stopping = false; nativeStopDone = null;
       stopTick(); preview.close();
+      chain?.dispose?.(); chain = null;
       if (take && !keep) toast("Your recording was not downloaded, so it's gone.", "err");
       recording = false; player.taking = null; player.mine = null;
       release(mic); mic = null;

@@ -28,13 +28,19 @@ const out = {};
       if (v === 0) return;
       if (r && r[1] === i && r[2] === v) r[1] = i + 1; else runs.push([i, i + 1, v]);
     });
-    Object.assign(out, { runs, spans: take.spans, sung: take.sung, first: take.first, last: take.last });
+    Object.assign(out, { runs, spans: take.spans, sung: take.sung, first: take.first, last: take.last, levelGain: take.levelGain() });
   }
 
   if (job.chain) {
     const nodes = [];
     const node = (kind) => {
-      const n = { kind, to: [], connect(x) { n.to.push(x); }, disconnect() { n.to = []; } };
+      const n = {
+        kind, to: [], stopped: false, started: false,
+        connect(x) { if (nodes.includes(x)) n.to.push(x); },
+        disconnect() { n.to = []; },
+        start() { n.started = true; },
+        stop() { n.stopped = true; },
+      };
       for (const p of ["gain", "frequency", "Q", "threshold", "knee", "ratio", "attack", "release", "delayTime"]) n[p] = { value: 0 };
       nodes.push(n);
       return n;
@@ -43,13 +49,24 @@ const out = {};
       sampleRate: 1000,
       createGain: () => node("gain"), createBiquadFilter: () => node("filter"), createDynamicsCompressor: () => node("compressor"),
       createConvolver: () => node("room"), createDelay: () => node("delay"),
+      createWaveShaper: () => node("shaper"), createOscillator: () => node("lfo"), createChannelMerger: () => node("merger"),
       createBuffer: (ch, n) => { const d = Array.from({ length: ch }, () => new Float32Array(n)); return { length: n, getChannelData: (c) => d[c] }; },
     };
-    const { input, output } = voiceChain(ctx, job.chain.name, job.chain.amount);
+    const chain = voiceChain(ctx, job.chain.name, job.chain.amount, job.chain.level ?? 1);
     const index = (n) => nodes.indexOf(n);
-    out.graph = nodes.map((n) => ({ kind: n.kind, to: n.to.map(index), gain: n.gain.value, delay: n.delayTime.value,
-      room: n.buffer ? [n.buffer.length, Math.abs(n.buffer.getChannelData(0)[20]), Math.abs(n.buffer.getChannelData(0)[n.buffer.length - 1])] : null }));
-    out.input = index(input); out.output = index(output);
+    out.graph = nodes.map((n) => ({
+      kind: n.kind, to: n.to.map(index), gain: n.gain.value, delay: n.delayTime.value,
+      started: n.started,
+      room: n.buffer ? [
+        n.buffer.length,
+        Math.abs(n.buffer.getChannelData(0)[0]),
+        Math.max(...Array.from(n.buffer.getChannelData(0).subarray(20, 80), Math.abs)),
+        Math.abs(n.buffer.getChannelData(0)[n.buffer.length - 1]),
+      ] : null,
+    }));
+    out.input = index(chain.input); out.output = index(chain.output);
+    chain.dispose();
+    out.lfosStopped = nodes.filter((n) => n.kind === "lfo").every((n) => n.stopped);
   }
 
   if (job.wav) {

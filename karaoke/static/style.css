@@ -232,6 +232,7 @@ body.guest main { max-width: 560px; }
 .rec-seek::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); }
 .rec-seek::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
 .rec-time { flex: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rec-desc { margin-top: -4px !important; padding-left: 100px; font-size: 12px; line-height: 1.35; }
 .rec-actions { flex-wrap: wrap; }
 .ex-row button .ic { vertical-align: -2px; }
 .hp-panel { position: absolute; right: 16px; bottom: 100%; width: min(380px, calc(100vw - 32px)); padding: 14px 16px;
