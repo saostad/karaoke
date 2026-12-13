@@ -14,7 +14,7 @@ if (TV) { document.body.classList.add("tv"); document.documentElement.classList.
 // no Karaoke computer behind them. Only the songs and the player; web.js answers for the server.
 const WEB = document.documentElement.dataset.mode === "web";
 const webApi = WEB ? webServer() : null;
-if (WEB) document.querySelectorAll('.topbar nav a:not([href="#/"])').forEach((a) => a.remove());
+if (WEB) document.querySelectorAll("[data-local]").forEach((a) => a.remove());
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
 // Left the TV or phone app (Home, another app, the screen went off), or it lost the server and
@@ -73,9 +73,9 @@ function notePages(version) {
   if (pagesChanged && !busyHere()) newPages();
 }
 function busyHere() {
-  const hash = location.hash || "#/";
+  const hash = (location.hash || "#/").split("?")[0];
   const typing = [...document.querySelectorAll("input, textarea")].some((el) => el === document.activeElement || (el.type === "search" && el.value));
-  return !["#/", "#", "#/remote", "#/guest"].includes(hash) || typing || !!document.querySelector("#finder:not([hidden])");
+  return !["#/", "#", "#/search", "#/library", "#/remote", "#/guest"].includes(hash) || typing || !!document.querySelector("#finder:not([hidden])");
 }
 function newPages() {
   console.warn("[karaoke] the server has new pages; loading them");
@@ -102,7 +102,9 @@ async function getSettings(force = false) {
 
 // ---------- router ----------
 const routes = [
-  [/^#\/?$/, viewLibrary],
+  [/^#\/?$/, viewHome],
+  [/^#\/search$/, viewSearch],
+  [/^#\/library(?:\?(.*))?$/, viewLibrary],
   [/^#\/play\/(\w+)$/, viewPlayer],
   [/^#\/edit\/(\w+)$/, viewEditor],
   [/^#\/settings$/, viewSettings],
@@ -111,6 +113,29 @@ const routes = [
   [/^#\/add\?(.*)$/, viewAddLink],
   [/^#\/guest$/, viewGuest],  // /add: the TV's "Add a new song" QR code
 ];
+
+function recentIds() {
+  try {
+    const arr = JSON.parse(localStorageGet("recent", "[]"));
+    return Array.isArray(arr) ? arr : [];
+  } catch { return []; }
+}
+function recordRecent(id) {
+  const next = [id, ...recentIds().filter((x) => x !== id)].slice(0, 20);
+  localStorageSet("recent", JSON.stringify(next));
+}
+function shuffled(items) {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
 
 let songEnded = false;  // the player closed because its song was over: the list starts on it
 
@@ -138,11 +163,14 @@ async function route() {
   if (cleanup) { try { cleanup(); } catch (e) { report(e, "Could not close the last page"); } cleanup = null; }
   document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
-  document.querySelectorAll(".topbar nav a").forEach((a) =>
-    a.classList.toggle("active", a.getAttribute("href") === hash));
+  const navBase = hash.split("?")[0] === "#" ? "#/" : hash.split("?")[0];
+  document.querySelectorAll(".top-nav a, .bottom-nav a").forEach((a) =>
+    a.classList.toggle("active", a.getAttribute("href") === navBase));
+  const topActions = document.getElementById("topActions");
+  if (topActions) topActions.innerHTML = "";
   // Full screen is the player's; it stays on when a phone switches to another song, and when a
   // song ended by itself: the next one is chosen from the list in between.
-  const between = songEnded && hash === "#/";
+  const between = songEnded && (navBase === "#/" || navBase === "#/library");
   if (document.fullscreenElement && !hash.startsWith("#/play/") && !between) {
     document.exitFullscreen().catch((e) => report(e, "Could not leave full screen"));
   }
@@ -156,7 +184,7 @@ async function route() {
   }
   for (const [re, view] of routes) {
     const m = hash.match(re);
-    if (m && WEB && view !== viewLibrary && view !== viewPlayer) break;  // only those are on the web
+    if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer].includes(view)) break;
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
         $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -297,24 +325,247 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
-  return `<div class="song${last ? " last" : ""}" data-id="${s.id}">
-    ${songPic(s)}
+  const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Video" : ""].filter(Boolean).map(esc).join(" · ");
+  const info = `${songPic(s)}
     <div class="info">
       <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
         ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
-      <div class="muted small" dir="auto">${[s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "video" : ""].filter(Boolean).map(esc).join(" · ")}</div>
+      <div class="muted small" dir="auto">${meta}</div>
       ${foundLine(line)}
       ${s.steps ? `<div class="steps">${steps}</div>` : ""}
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
       <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
+    </div>`;
+  return `<div class="song${last ? " last" : ""}" data-id="${s.id}">
+    ${playable ? `<a class="song-hit" href="#/play/${s.id}">${info}</a>` : `<div class="song-hit">${info}</div>`}
+    <div class="song-acts">
+      ${WEB ? `<a class="btn icon-btn primary" href="#/play/${s.id}">▶ Sing</a>`
+        : `${!playable ? `<span class="badge ${s.status}">${esc(s.status)}</span>` : ""}
+           ${playable ? `<a class="btn icon-btn primary" href="#/play/${s.id}" title="Sing on this device">▶ Sing</a>`
+             : `<button class="icon-btn" data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
+           ${playable && !BIG_SCREEN ? `<button class="icon-btn" data-act="tv" title="Play on the TV" aria-label="Play on the TV">📺</button>` : ""}
+           <a class="btn icon-btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
+           <button class="icon-btn danger" data-act="delete" title="Remove" aria-label="Remove">✕</button>`}
     </div>
-    ${WEB ? `<a class="btn primary" href="#/play/${s.id}">▶ Sing</a>` : `<span class="badge ${s.status}">${esc(s.status)}</span>
-    ${playable && !BIG_SCREEN ? `<button data-act="tv" title="Play on the TV">📺 On TV</button>` : ""}
-    ${playable ? `<a class="btn primary" href="#/play/${s.id}" ${BIG_SCREEN ? "" : `title="Sing on this device"`}>▶ Sing${BIG_SCREEN ? "" : " here"}</a>` :
-      `<button data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
-    <a class="btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
-    <button class="danger" data-act="delete" title="Remove">✕</button>`}
   </div>`;
+}
+
+// ---------- Spotify-style shared cards, top actions & Add Song drawer ----------
+const quickCard = (s) => `<a class="quick-card" href="#/play/${s.id}" data-song-id="${s.id}">
+  <span class="quick-art" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>
+  <span class="quick-title" dir="auto">${esc(s.title)}</span>
+  <span class="quick-play" aria-hidden="true">${icon("play")}</span>
+</a>`;
+
+const mediaCard = (s) => `<a class="media-card" href="#/play/${s.id}" data-song-id="${s.id}">
+  <span class="media-art" style="${artStyle(s)}">
+    ${icon(s.has_video ? "video" : "note")}${artImg(s)}
+    ${s.has_video ? `<span class="media-tag">Video</span>` : ""}
+    ${s.duration ? `<span class="media-dur">${fmt(s.duration)}</span>` : ""}
+    <span class="media-fab" aria-hidden="true">${icon("play")}</span>
+  </span>
+  <span class="media-title" dir="auto">${esc(s.title)}</span>
+  <span class="media-sub" dir="auto">${esc(s.artist || (s.has_video ? "Music video" : "Karaoke"))}</span>
+</a>`;
+
+function heroCardHtml(s) {
+  const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Music video" : "Audio karaoke"].filter(Boolean).map(esc).join(" · ");
+  return `<div class="hero-card" style="${artStyle(s)}" data-hero-id="${s.id}">
+    <span class="hero-art" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>
+    <div class="hero-body">
+      <div class="hero-eyebrow">Pick of the moment</div>
+      <div class="hero-title" dir="auto">${esc(s.title)}</div>
+      <div class="hero-sub" dir="auto">${meta}</div>
+      <div class="hero-actions">
+        <a class="btn hero-play" href="#/play/${s.id}">▶ Sing now</a>
+        ${!WEB && !BIG_SCREEN ? `<button class="hero-ghost" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
+        <button class="hero-ghost" id="heroShuffle" title="Show another pick" aria-label="Show another pick">${icon("restart")}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function artistCardsHtml(singers, songs, limit = 16) {
+  const byName = new Map();
+  for (const s of songs) {
+    if (s.status !== "ready" || !s.artist) continue;
+    const k = s.artist.trim().toLowerCase();
+    if (!byName.has(k) || s.has_video) byName.set(k, s);
+  }
+  const ranked = [...singers].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, limit);
+  return ranked.map((ar) => {
+    const sample = byName.get(ar.name.trim().toLowerCase());
+    const initial = esc((ar.name.trim()[0] || "♪").toUpperCase());
+    const style = sample ? artStyle(sample) : artStyle({ id: ar.key, title: ar.name });
+    return `<button class="artist-card" data-artist="${esc(ar.key)}">
+      <span class="artist-av" style="${style}">${initial}${sample ? artImg(sample) : ""}</span>
+      <span class="artist-name" dir="auto">${esc(ar.name)}</span>
+      <span class="artist-count">${ar.count} ${ar.count === 1 ? "song" : "songs"}</span>
+    </button>`;
+  }).join("");
+}
+
+function shelfHtml(title, bodyHtml, { action = "", id = "" } = {}) {
+  if (!bodyHtml) return "";
+  return `<section class="shelf"${id ? ` id="${id}"` : ""}>
+    <div class="shelf-head"><h2>${esc(title)}</h2>${action}</div>
+    <div class="shelf-row">${bodyHtml}</div>
+  </section>`;
+}
+
+const addDrawerHtml = () => WEB ? `<div id="askBox"></div>` : `
+  <div id="connectBox"></div>
+  <div class="card add-panel" id="addPanel" hidden>
+    <form class="linkbar" id="linkForm">
+      <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
+      <button class="primary" id="linkBtn">Make karaoke</button>
+    </form>
+    <label class="drop" id="drop">
+      <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
+      <span class="drop-main">${icon("plus")} <strong>${PHONE_APP ? "Choose audio or video files" : "Drop or choose audio / video files"}</strong></span>
+      <span class="drop-sub">Lyrics are transcribed automatically (or add a matching .txt/.lrc in inbox).</span>
+    </label>
+    <div id="uploadStatus" class="muted small"></div>
+  </div>`;
+
+async function toggleConnectCard() {
+  const box = document.getElementById("connectBox");
+  if (!box) return;
+  if (box.innerHTML) { box.innerHTML = ""; return; }
+  try {
+    const c = await api("/api/connect");
+    const labelHost = (u) => {
+      const h = new URL(u).hostname;
+      const m = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
+      const vpn = m && +m[1] >= 64 && +m[1] <= 127;
+      return vpn ? `${h} (Tailscale)` : h;
+    };
+    box.innerHTML = c.urls.length ? `<div class="card row" style="margin:10px 0 12px">
+      <div class="qr">${c.qrs[0]}</div>
+      <div class="qr-text"><strong>Scan with your phone's camera</strong> (same Wi-Fi or Tailscale).<br>
+      Or open: <code id="qrUrl">${esc(c.urls[0])}</code><br>
+      ${c.urls.length > 1 ? `<span class="small">This computer is on ${c.urls.length} networks. Pick an address for home Wi-Fi or Tailscale:
+        ${c.urls.map((u, i) => `<button class="qr-pick" data-i="${i}" aria-pressed="${!i}">${esc(labelHost(u))}</button>`).join(" ")}</span><br>` : ""}
+      <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the player on this computer or the TV.</span><br>
+      ${c.tv.announced ? `<span class="small">📺 TV & phone app: open <b>Karaoke</b> on Wi-Fi to connect automatically. Once connected, it remembers both home Wi-Fi and Tailscale.</span>`
+        : `<span class="notice small">📺 The TV app can't find this server by itself (${esc(c.tv.error)}). On the TV, choose <b>Enter the address</b> and type ${esc(c.urls[0])}</span>`}</div></div>`
+      : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
+    const picks = box.querySelectorAll(".qr-pick");
+    picks.forEach((b) => (b.onclick = () => {
+      box.querySelector(".qr").innerHTML = c.qrs[b.dataset.i];
+      document.getElementById("qrUrl").textContent = c.urls[b.dataset.i];
+      picks.forEach((p) => p.setAttribute("aria-pressed", p === b));
+    }));
+  } catch (e) { report(e, "Could not get phone link"); }
+}
+
+function mountHeaderTools(onChanged) {
+  const host = document.getElementById("topActions");
+  if (!host) return { setAddOpen: () => {}, detach: () => {} };
+  if (WEB) {
+    host.innerHTML = `<button id="ask" class="lib-btn primary" hidden>🎵 Request</button>`;
+    askForSongs();
+    return { setAddOpen: () => {}, detach: () => {} };
+  }
+  host.innerHTML = `
+    <button id="addToggle" class="lib-btn primary" aria-expanded="false" aria-controls="addPanel">${icon("plus")} Add</button>
+    ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car" class="lib-btn" title="Songs for the car">🚗 Car</button>`
+      : !PHONE_APP ? `<button id="connect" class="lib-btn" title="Connect a phone or TV">📱 Phone</button>` : ""}`;
+  const addPanel = document.getElementById("addPanel");
+  const addToggle = document.getElementById("addToggle");
+  const setAddOpen = (open) => {
+    if (!addPanel || !addToggle) return;
+    addPanel.hidden = !open;
+    addToggle.setAttribute("aria-expanded", String(open));
+    addToggle.classList.toggle("open", open);
+    if (open) document.getElementById("link")?.focus();
+  };
+  if (addToggle) addToggle.onclick = () => setAddOpen(addPanel.hidden);
+  const car = document.getElementById("car");
+  if (car) car.onclick = async () => {
+    let url = "";
+    try { url = (await api("/api/web")).url; } catch (e) { report(e, "Could not get the web player's address; the phone asks for it"); }
+    window.KaraokeTV.carSongs(url || "");
+  };
+  const connectBtn = document.getElementById("connect");
+  if (connectBtn) connectBtn.onclick = toggleConnectCard;
+  const linkForm = document.getElementById("linkForm");
+  if (linkForm) linkForm.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const field = document.getElementById("link"), btn = document.getElementById("linkBtn");
+    btn.disabled = true; btn.textContent = "Reading link…";
+    try {
+      if (await addLink(field.value)) field.value = "";
+    } finally {
+      btn.disabled = false; btn.textContent = "Make karaoke";
+      onChanged?.();
+    }
+  };
+  const input = document.getElementById("file"), drop = document.getElementById("drop");
+  const upload = async (files) => {
+    if (!files.length) return;
+    const status = document.getElementById("uploadStatus");
+    for (const f of files) {
+      if (status) status.textContent = `Uploading ${f.name}…`;
+      const fd = new FormData();
+      fd.append("files", f);
+      try {
+        const res = await api("/api/upload", { method: "POST", body: fd });
+        toast(`Added ${f.name}`, "ok");
+        openWhenReady(res.songs);
+      } catch (e) { report(e, `Upload of ${f.name} failed`); }
+    }
+    if (status) status.textContent = "";
+    onChanged?.();
+  };
+  if (input && drop) {
+    input.onchange = () => upload([...input.files]);
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+    drop.addEventListener("drop", (e) => {
+      e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]);
+    });
+  }
+  const onDragFiles = (e) => {
+    if (addPanel?.hidden && [...(e.dataTransfer?.types || [])].includes("Files")) setAddOpen(true);
+  };
+  window.addEventListener("dragenter", onDragFiles);
+  window.karaokeBack = () => {
+    if (addPanel && !addPanel.hidden) { setAddOpen(false); return true; }
+    return false;
+  };
+  return { setAddOpen, detach: () => window.removeEventListener("dragenter", onDragFiles) };
+}
+
+function wireSongListActions(container, warningsOpen, onRefresh) {
+  container.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-act]");
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const row = btn.closest(".song");
+    if (!row) return;
+    const id = row.dataset.id;
+    if (btn.dataset.act === "tv") { playOnScreen(id); return; }
+    if (btn.dataset.act === "warnings") {
+      const open = !warningsOpen.has(id);
+      if (open) warningsOpen.add(id); else warningsOpen.delete(id);
+      btn.setAttribute("aria-expanded", open);
+      row.querySelector(".warnings").hidden = !open;
+      return;
+    }
+    try {
+      if (btn.dataset.act === "process") {
+        await api(`/api/songs/${id}/process`, { json: { from_step: "extract" } });
+        toast("Processing started");
+      } else if (btn.dataset.act === "delete") {
+        if (!confirm("Remove this song from the library? (Your original file in the inbox is kept.)")) return;
+        const res = await api(`/api/songs/${id}`, { method: "DELETE" });
+        if (res.warning) toast(res.warning, "err");
+      }
+      onRefresh();
+    } catch (e) { report(e, "Action failed"); }
+  });
 }
 
 const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
@@ -354,83 +605,458 @@ async function aiAction(ev, after) {
   } catch (e) { report(e, "Could not start the download"); }
 }
 
-// The Songs page with the phone / TV connection box (QR code and address) open.
+// The Home page with the phone / TV connection box (QR code and address) open.
 async function viewConnect() {
-  await viewLibrary();
-  document.getElementById("connect").click();
+  await viewHome();
+  await toggleConnectCard();
 }
 
-async function viewLibrary() {
+// ---------- Home (Spotify-style Discovery Feed) ----------
+async function viewHome() {
   $app.innerHTML = `
+    ${addDrawerHtml()}
+    <div id="aiBox"></div>
+    <div id="webNote"></div>
+    <div id="requestsBox"></div>
+    <div class="home-head">
+      <h1 class="home-greet">${greeting()}</h1>
+      <button class="lib-btn" id="surpriseBtn" title="Play a random song">🎲 Surprise me</button>
+    </div>
+    <div class="chip-row" id="homeChips"></div>
+    <div id="homeQueue"></div>
+    <div id="homeFeed"><div class="muted">Loading your karaoke…</div></div>`;
+
+  const aiBox = document.getElementById("aiBox");
+  const webNote = document.getElementById("webNote");
+  const queueEl = document.getElementById("homeQueue");
+  const feedEl = document.getElementById("homeFeed");
+  const chipsEl = document.getElementById("homeChips");
+  const warningsOpen = new Set();
+  let timer = null, alive = true, activeChip = "all", lastSongs = [], lastFilters = null;
+  let heroSongId = null, rediscoverIds = null, lastFeedKey = "";
+
+  const tools = mountHeaderTools(() => { clearTimeout(timer); load(); });
+  aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); load(); });
+  wireSongListActions(queueEl, warningsOpen, () => { clearTimeout(timer); load(); });
+
+  function filteredReady() {
+    const ready = lastSongs.filter((s) => s.status === "ready");
+    if (activeChip === "all") return ready;
+    if (activeChip === "video") return ready.filter((s) => s.has_video);
+    if (activeChip === "audio") return ready.filter((s) => !s.has_video);
+    if (activeChip.startsWith("lang:")) {
+      const code = activeChip.slice(5);
+      return ready.filter((s) => s.language === code);
+    }
+    return ready;
+  }
+
+  function renderChips() {
+    const ready = lastSongs.filter((s) => s.status === "ready");
+    const chips = [{ id: "all", label: "All" }];
+    for (const lang of lastFilters?.languages || []) {
+      chips.push({ id: `lang:${lang.code}`, label: lang.name });
+    }
+    if (!WEB && ready.some((s) => s.has_video)) chips.push({ id: "video", label: "Music Videos" });
+    if (!WEB && ready.some((s) => s.has_video) && ready.some((s) => !s.has_video)) chips.push({ id: "audio", label: "Audio" });
+    if (!chips.some((c) => c.id === activeChip)) activeChip = "all";
+    chipsEl.innerHTML = chips.map((c) =>
+      `<button class="chip" data-chip="${esc(c.id)}" aria-pressed="${c.id === activeChip}">${esc(c.label)}</button>`
+    ).join("");
+  }
+
+  function renderFeed(force = false) {
+    const ready = filteredReady();
+    const byId = new Map(ready.map((s) => [s.id, s]));
+    const rec = recentIds();
+    const key = `${activeChip}|${ready.map((s) => s.id).join(",")}|${rec.slice(0, 6).join(",")}|${heroSongId}|${rediscoverIds?.join(",")}`;
+    if (!force && key === lastFeedKey) return;
+    lastFeedKey = key;
+
+    if (!ready.length) {
+      feedEl.innerHTML = `<div class="card muted">${WEB ? "No songs have been published here yet."
+        : "No songs yet. Tap <b>+ Add</b> above to paste a YouTube link or upload music files."}</div>`;
+      if (!WEB && !lastSongs.length) tools.setAddOpen(true);
+      return;
+    }
+
+    keepPlayOrder(ready);
+    // 1. Jump back in (6 quick horizontal cards: recently sung + newest)
+    const quick = [];
+    for (const rid of rec) { if (byId.has(rid) && quick.length < 6) quick.push(byId.get(rid)); }
+    for (const s of ready) { if (quick.length < 6 && !quick.some((q) => q.id === s.id)) quick.push(s); }
+
+    // 2. Pick of the moment (random featured song, stable until shuffled)
+    if (!heroSongId || !byId.has(heroSongId)) {
+      const pool = ready.filter((s) => !quick.slice(0, 2).some((q) => q.id === s.id));
+      const pick = (pool.length ? pool : ready)[Math.floor(Math.random() * (pool.length ? pool.length : ready.length))];
+      heroSongId = pick.id;
+    }
+    const hero = byId.get(heroSongId);
+
+    // 3. Recently added
+    const newest = ready.slice(0, 16);
+
+    // 4. Music Videos shelf
+    const videos = activeChip === "audio" ? [] : ready.filter((s) => s.has_video).slice(0, 16);
+
+    // 5. Quick Sings (< 4 min)
+    const shortSongs = ready.filter((s) => s.duration > 0 && s.duration <= 240).slice(0, 16);
+
+    // 6. Rediscover (shuffled random gems)
+    if (!rediscoverIds || !rediscoverIds.some((rid) => byId.has(rid))) {
+      rediscoverIds = shuffled(ready).slice(0, 16).map((s) => s.id);
+    }
+    const rediscover = rediscoverIds.map((rid) => byId.get(rid)).filter(Boolean);
+
+    // 7. Popular artists
+    const artistsHtml = lastFilters?.singers?.length ? artistCardsHtml(lastFilters.singers, ready, 16) : "";
+
+    feedEl.innerHTML = `
+      <div class="quick-grid">${quick.map(quickCard).join("")}</div>
+      ${hero ? heroCardHtml(hero) : ""}
+      ${shelfHtml("Recently added", newest.map(mediaCard).join(""), {
+        action: `<a class="shelf-link" href="#/library">See all →</a>`,
+      })}
+      ${artistsHtml ? shelfHtml("Popular artists", artistsHtml, {
+        action: `<a class="shelf-link" href="#/search">Browse all →</a>`,
+      }) : ""}
+      ${videos.length ? shelfHtml("Music videos", videos.map(mediaCard).join(""), {
+        action: `<a class="shelf-link" href="#/library?type=video">See all →</a>`,
+      }) : ""}
+      ${shortSongs.length >= 3 ? shelfHtml("Quick sings", shortSongs.map(mediaCard).join(""), {
+        action: `<a class="shelf-link" href="#/library?sort=short">See all →</a>`,
+      }) : ""}
+      ${rediscover.length >= 4 ? shelfHtml("Rediscover", rediscover.map(mediaCard).join(""), {
+        action: `<button class="shelf-link" id="reshuffleHome">${icon("restart")} Shuffle</button>`,
+      }) : ""}`;
+  }
+
+  async function load() {
+    clearTimeout(timer);
+    try {
+      const res = await api("/api/songs");
+      if (!alive) return;
+      lastSongs = res.songs;
+      lastFilters = res.filters;
+      aiBox.innerHTML = aiCard(res.runtime);
+      webNote.innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a>.</div>` : "";
+      const busy = lastSongs.filter((s) => ["queued", "processing", "error"].includes(s.status));
+      const waiting = sessionGet("openWhenReady");
+      const mine = waiting && lastSongs.find((s) => s.id === waiting);
+      if (mine && mine.status === "ready") {
+        sessionSet("openWhenReady", null);
+        if ((await getSettings()).values.open_player_when_ready) {
+          toast(`“${mine.title}” is ready. Sing!`, "ok");
+          location.hash = `#/play/${mine.id}`;
+          return;
+        }
+      } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
+
+      queueEl.innerHTML = busy.length ? `<section class="shelf"><div class="shelf-head"><h2>In progress</h2></div><div class="songs">${busy.map((s) => songRow(s, warningsOpen.has(s.id))).join("")}</div></section>` : "";
+      renderChips();
+      renderFeed();
+      if (alive) timer = setTimeout(load, busy.length || res.runtime?.state === "installing" ? 2000 : 12000);
+    } catch (e) {
+      if (!alive) return;
+      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
+      report(e, "Could not load songs");
+      if (alive) timer = setTimeout(load, 5000);
+    }
+  }
+
+  chipsEl.onclick = (ev) => {
+    const btn = ev.target.closest("[data-chip]");
+    if (!btn) return;
+    activeChip = btn.dataset.chip;
+    heroSongId = null;
+    rediscoverIds = null;
+    renderChips();
+    renderFeed(true);
+  };
+
+  document.getElementById("surpriseBtn").onclick = () => {
+    const ready = filteredReady();
+    if (!ready.length) { toast("No songs ready yet"); return; }
+    const mix = shuffled(ready);
+    keepPlayOrder(mix);
+    location.hash = `#/play/${mix[0].id}`;
+  };
+
+  feedEl.addEventListener("click", (ev) => {
+    const tvBtn = ev.target.closest("[data-hero-tv]");
+    if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv); return; }
+    if (ev.target.closest("#heroShuffle")) {
+      const ready = filteredReady().filter((s) => s.id !== heroSongId);
+      if (ready.length) heroSongId = ready[Math.floor(Math.random() * ready.length)].id;
+      renderFeed(true);
+      return;
+    }
+    if (ev.target.closest("#reshuffleHome")) {
+      rediscoverIds = shuffled(filteredReady()).slice(0, 16).map((s) => s.id);
+      renderFeed(true);
+      return;
+    }
+    const artistBtn = ev.target.closest("[data-artist]");
+    if (artistBtn) {
+      location.hash = `#/library?singer=${encodeURIComponent(artistBtn.dataset.artist)}`;
+      return;
+    }
+  });
+
+  const stopListening = listenForSongs();
+  cleanup = () => { alive = false; clearTimeout(timer); stopListening(); tools.detach(); };
+  load();
+  if (!WEB) songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); load(); });
+}
+
+// ---------- Search (Spotify-style Search + Vibrant Browse Categories) ----------
+const CAT_PALETTE = [
+  ["#7c3aed", "#4c1d95"],
+  ["#db2777", "#831843"],
+  ["#0891b2", "#164e63"],
+  ["#059669", "#064e3b"],
+  ["#d97706", "#78350f"],
+  ["#e11d48", "#881337"],
+  ["#4f46e5", "#312e81"],
+  ["#9333ea", "#3b0764"],
+];
+
+async function viewSearch() {
+  $app.innerHTML = `
+    ${addDrawerHtml()}
+    <h1 class="lib-title" style="margin-bottom:6px">Search</h1>
+    <div class="finder">${icon("search", "find-ic")}<input type="search" id="sfind" placeholder="What do you want to sing? Title, singer, lyrics…" aria-label="Search songs, singers or lyrics" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" dir="auto"></div>
+    <div id="searchBody"><div class="muted" style="margin-top:12px">Loading…</div></div>`;
+
+  const input = document.getElementById("sfind");
+  const body = document.getElementById("searchBody");
+  const warningsOpen = new Set();
+  let alive = true, turn = 0, typing = null, allSongs = [], allFilters = null;
+
+  const tools = mountHeaderTools(() => refreshBrowse());
+  roomForKeyboard(input, body);
+  wireSongListActions(body, warningsOpen, () => { if (input.value.trim()) runSearch(); else refreshBrowse(); });
+
+  function renderBrowse() {
+    const ready = allSongs.filter((s) => s.status === "ready");
+    const cats = [];
+    for (const lang of allFilters?.languages || []) {
+      const sample = ready.find((s) => s.language === lang.code);
+      cats.push({ title: lang.name, sub: `${lang.count} songs`, href: `#/library?lang=${encodeURIComponent(lang.code)}`, sample });
+    }
+    const videos = ready.filter((s) => s.has_video);
+    const audios = ready.filter((s) => !s.has_video);
+    const shortOnes = ready.filter((s) => s.duration > 0 && s.duration <= 240);
+    const longOnes = ready.filter((s) => s.duration >= 300);
+    if (!WEB && videos.length) cats.push({ title: "Music Videos", sub: `${videos.length} videos`, href: "#/library?type=video", sample: videos[0] });
+    if (!WEB && audios.length) cats.push({ title: "Audio Tracks", sub: `${audios.length} songs`, href: "#/library?type=audio", sample: audios[0] });
+    if (shortOnes.length) cats.push({ title: "Quick Sings", sub: `${shortOnes.length} under 4 min`, href: "#/library?sort=short", sample: shortOnes[0] });
+    if (longOnes.length) cats.push({ title: "Epic Classics", sub: `${longOnes.length} over 5 min`, href: "#/library?sort=long", sample: longOnes[0] });
+    if (ready.length) cats.push({ title: "Newest First", sub: "Freshly added", href: "#/library?sort=newest", sample: ready[0] });
+    if (ready.length >= 2) cats.push({ title: "Surprise Mix", sub: "Shuffled karaoke", href: "#/library?mix=1", sample: ready[Math.floor(Math.random() * ready.length)] });
+
+    const tilesHtml = cats.map((cat, idx) => {
+      const [c1, c2] = CAT_PALETTE[idx % CAT_PALETTE.length];
+      return `<button class="cat-tile" style="--c1:${c1};--c2:${c2}" data-href="${esc(cat.href)}">
+        <span class="cat-title">${esc(cat.title)}</span>
+        <span class="cat-sub">${esc(cat.sub)}</span>
+        <span class="cat-deco">${cat.sample ? artImg(cat.sample) : "♪"}</span>
+      </button>`;
+    }).join("");
+
+    const artistsHtml = allFilters?.singers?.length ? artistCardsHtml(allFilters.singers, ready, 16) : "";
+    body.innerHTML = `
+      <h2 style="margin-top:14px">Browse all</h2>
+      <div class="cat-grid">${tilesHtml}</div>
+      ${artistsHtml ? shelfHtml("Artists", artistsHtml, { action: `<a class="shelf-link" href="#/library">All songs →</a>` }) : ""}`;
+  }
+
+  async function runSearch() {
+    const q = input.value.trim();
+    if (!q) { renderBrowse(); return; }
+    const asked = ++turn;
+    try {
+      const res = await api(songsUrl(q, { language: "", singer: "" }));
+      if (!alive || asked !== turn) return;
+      const list = res.found ? foundSongs(res) : [];
+      keepPlayOrder(list.map((x) => x.song).filter((x) => x.status === "ready"));
+      body.innerHTML = list.length
+        ? `<div class="muted small" style="margin:10px 0 4px">${list.length} ${list.length === 1 ? "result" : "results"}</div>
+           <div class="songs">${list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), false, line)).join("")}</div>`
+        : `<div class="card muted" style="margin-top:10px">${nothingFound(q)}</div>`;
+    } catch (e) {
+      if (alive && asked === turn) report(e, "Search failed");
+    }
+  }
+
+  async function refreshBrowse() {
+    try {
+      const res = await api("/api/songs");
+      if (!alive) return;
+      allSongs = res.songs;
+      allFilters = res.filters;
+      if (!input.value.trim()) renderBrowse();
+    } catch (e) {
+      if (!alive) return;
+      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
+      report(e, "Could not load categories");
+    }
+  }
+
+  input.oninput = () => {
+    clearTimeout(typing);
+    if (!input.value.trim()) { turn++; renderBrowse(); return; }
+    typing = setTimeout(runSearch, 150);
+  };
+  body.addEventListener("click", (ev) => {
+    const tile = ev.target.closest("[data-href]");
+    if (tile) { location.hash = tile.dataset.href; return; }
+    const artistBtn = ev.target.closest("[data-artist]");
+    if (artistBtn) { location.hash = `#/library?singer=${encodeURIComponent(artistBtn.dataset.artist)}`; }
+  });
+
+  cleanup = () => { alive = false; clearTimeout(typing); tools.detach(); };
+  refreshBrowse();
+  if (!matchMedia("(hover: none)").matches) input.focus();
+}
+
+// ---------- Library (Full Collection, Artist View & Category View) ----------
+async function viewLibrary(qs = "") {
+  const params = new URLSearchParams(qs || "");
+  const initLang = params.get("lang");
+  const initSinger = params.get("singer");
+  let typeMode = params.get("type") || "all";  // all | video | audio
+  let sortMode = params.get("sort") || "newest";  // newest | title | short | long
+  let isMix = params.get("mix") === "1";
+  let mixOrder = null;
+
+  $app.innerHTML = `
+    ${addDrawerHtml()}
+    <div id="aiBox"></div>
+    <div id="webNote"></div>
+    <div id="requestsBox"></div>
+    <div id="libBanner"></div>
     <div class="lib-bar">
-      ${WEB ? `<h1 class="lib-title">Songs</h1><span class="spacer"></span><button id="ask" class="lib-btn primary" hidden>🎵 Request a song</button>`
-        : `<button id="addToggle" class="lib-btn primary" aria-expanded="false" aria-controls="addPanel">${icon("plus")} Add song</button>
-           <span class="spacer"></span>
-           <button id="scan" class="lib-btn" title="Scan inbox folder">${icon("restart")} Scan</button>
-           <button id="connect" class="lib-btn" title="Connect a phone or TV" ${PHONE_APP ? `style="display:none"` : ""}>📱 Phone</button>
-           ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car" class="lib-btn" title="Songs for the car">🚗 Car</button>` : ""}`}
+      <h1 class="lib-title">Library <span class="lib-count" id="libCount"></span></h1>
+      <span class="spacer"></span>
+      ${WEB ? "" : `<button id="scan" class="lib-btn" title="Scan inbox folder">${icon("restart")} Scan</button>`}
     </div>
-    ${WEB ? `<div id="askBox"></div>` : ""}
-    <div ${WEB ? "hidden" : ""}>
-      <div id="connectBox"></div>
-      <div class="card add-panel" id="addPanel" hidden>
-        <form class="linkbar" id="linkForm">
-          <input type="url" id="link" placeholder="Paste a YouTube link" title="A song or a playlist link" inputmode="url" autocomplete="off" required>
-          <button class="primary" id="linkBtn">Make karaoke</button>
-        </form>
-        <label class="drop" id="drop">
-          <input type="file" id="file" multiple accept="audio/*,video/*,.mp3,.m4a,.mp4,.webm,.mkv,.wav,.flac,.ogg,.opus" hidden>
-          <span class="drop-main">${icon("plus")} <strong>${PHONE_APP ? "Choose audio or video files" : "Drop or choose audio / video files"}</strong></span>
-          <span class="drop-sub">Lyrics are transcribed automatically (or add a matching .txt/.lrc in inbox).</span>
-        </label>
-        <div id="uploadStatus" class="muted small"></div>
-      </div>
-      <div id="aiBox"></div>
-      <div id="webNote"></div>
-      <div id="requestsBox"></div>
-    </div>
+    <div class="chip-row" id="libChips"></div>
     ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
   const songsEl = document.getElementById("songs");
+  const bannerEl = document.getElementById("libBanner");
+  const countEl = document.getElementById("libCount");
+  const chipsEl = document.getElementById("libChips");
   const aiBox = document.getElementById("aiBox");
-  const addPanel = document.getElementById("addPanel");
-  const addToggle = document.getElementById("addToggle");
-  const setAddOpen = (open) => {
-    if (!addPanel || !addToggle) return;
-    addPanel.hidden = !open;
-    addToggle.setAttribute("aria-expanded", String(open));
-    addToggle.classList.toggle("open", open);
-    if (open) document.getElementById("link")?.focus();
-  };
-  if (addToggle) addToggle.onclick = () => setAddOpen(addPanel.hidden);
-  const onDragFiles = (e) => {
-    if (!WEB && addPanel?.hidden && [...(e.dataTransfer?.types || [])].includes("Files")) setAddOpen(true);
-  };
-  if (!WEB) window.addEventListener("dragenter", onDragFiles);
+  const tools = mountHeaderTools(() => { clearTimeout(timer); refresh(); });
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); refresh(); });
+
   let timer = null, alive = true, shown = null, ended = songEnded;
   songEnded = false;
   const last = sessionGet("lastSung");
-  const warningsOpen = new Set();  // song ids; the list is redrawn every few seconds
+  const warningsOpen = new Set();
   const find = document.getElementById("find");
   let turn = 0, typing = null;
   find.oninput = () => { clearTimeout(typing); typing = setTimeout(refresh, 150); };
   roomForKeyboard(find, songsEl);
+
   const filter = songFilter("songs");
-  const showFilters = filterControls(document.getElementById("filters"), filter, () => refresh());
-  let filters = null;
+  if (initLang !== null || initSinger !== null) {
+    filter.set(initLang || "", initSinger || "");
+  } else if (isMix || params.has("type") || params.has("sort")) {
+    filter.set("", "");
+  }
+  const showFilters = filterControls(document.getElementById("filters"), filter, () => { isMix = false; refresh(); });
+  let filters = null, lastList = [];
+
+  function renderChips() {
+    const items = [];
+    if (!WEB) {
+      items.push({ k: "type:all", label: "All", on: typeMode === "all" && !isMix });
+      items.push({ k: "type:video", label: "Videos", on: typeMode === "video" });
+      items.push({ k: "type:audio", label: "Audio", on: typeMode === "audio" });
+    }
+    items.push({ k: "sort:newest", label: "Newest", on: sortMode === "newest" && !isMix });
+    items.push({ k: "sort:title", label: "A–Z", on: sortMode === "title" && !isMix });
+    items.push({ k: "sort:short", label: "Shortest", on: sortMode === "short" && !isMix });
+    items.push({ k: "sort:long", label: "Longest", on: sortMode === "long" && !isMix });
+    items.push({ k: "mix:1", label: "🎲 Shuffle", on: isMix });
+    chipsEl.innerHTML = items.map((x) =>
+      `<button class="chip" data-lchip="${esc(x.k)}" aria-pressed="${x.on}">${esc(x.label)}</button>`
+    ).join("");
+  }
+
+  function renderBanner(songs) {
+    if (filter.singer && filters) {
+      const ar = filters.singers.find((x) => x.key === filter.singer);
+      const name = ar?.name || filter.singer;
+      const sample = songs.find((s) => s.status === "ready");
+      const style = sample ? artStyle(sample) : artStyle({ id: filter.singer, title: name });
+      const initial = esc((name.trim()[0] || "♪").toUpperCase());
+      const ready = songs.filter((s) => s.status === "ready");
+      bannerEl.innerHTML = `<div class="artist-banner" style="${style}">
+        <span class="artist-av" style="${style}">${initial}${sample ? artImg(sample) : ""}</span>
+        <div class="artist-banner-body">
+          <h1 dir="auto">${esc(name)}</h1>
+          <div class="muted small">${ready.length} ${ready.length === 1 ? "song" : "songs"}</div>
+          <div class="artist-banner-actions">
+            ${ready.length ? `<a class="btn primary" href="#/play/${ready[0].id}">▶ Play</a>
+              <button id="bannerShuffle">🎲 Shuffle</button>` : ""}
+            <button id="bannerClear">← All songs</button>
+          </div>
+        </div>
+      </div>`;
+      return;
+    }
+    if (isMix) {
+      const ready = songs.filter((s) => s.status === "ready");
+      bannerEl.innerHTML = `<div class="artist-banner" style="--h1:285;--h2:335">
+        <span class="artist-av" style="--h1:285;--h2:335">🎲</span>
+        <div class="artist-banner-body">
+          <h1>Surprise Mix</h1>
+          <div class="muted small">${ready.length} shuffled songs</div>
+          <div class="artist-banner-actions">
+            ${ready.length ? `<a class="btn primary" href="#/play/${ready[0].id}">▶ Play mix</a>
+              <button id="bannerReshuffle">${icon("restart")} Reshuffle</button>` : ""}
+            <button id="bannerClear">← All songs</button>
+          </div>
+        </div>
+      </div>`;
+      return;
+    }
+    bannerEl.innerHTML = "";
+  }
+
+  function applySortAndType(songs) {
+    let out = [...songs];
+    if (typeMode === "video") out = out.filter((s) => s.has_video);
+    else if (typeMode === "audio") out = out.filter((s) => !s.has_video);
+    if (isMix) {
+      const byId = new Map(out.map((s) => [s.id, s]));
+      if (!mixOrder || !mixOrder.some((id) => byId.has(id))) {
+        mixOrder = shuffled(out.filter((s) => s.status === "ready")).slice(0, 30).map((s) => s.id);
+      }
+      return mixOrder.map((id) => byId.get(id)).filter(Boolean);
+    }
+    if (sortMode === "title") out.sort((a, b) => a.title.localeCompare(b.title));
+    else if (sortMode === "short") out.sort((a, b) => (a.duration || 9999) - (b.duration || 9999));
+    else if (sortMode === "long") out.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+    return out;
+  }
 
   async function refresh() {
     clearTimeout(timer);
     const asked = ++turn, query = find.value;
     try {
       const res = await api(songsUrl(query, filter)), { songs, runtime } = res;
-      if (asked !== turn || !alive) return;  // typed on meanwhile
+      if (asked !== turn || !alive) return;
       filters = res.filters;
       showFilters(filters);
+      renderChips();
       aiBox.innerHTML = aiCard(runtime);
-      // Publishing to the web player (often by itself) failed: say so here, where it is seen.
       document.getElementById("webNote").innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a> has Publish; it also tries again by itself.</div>` : "";
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
       const waiting = sessionGet("openWhenReady");
@@ -443,16 +1069,23 @@ async function viewLibrary() {
           return;
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
-      const list = res.found ? foundSongs(res) : lastFirst(songs, last).map((song) => ({ song, line: null }));
-      keepPlayOrder((res.found ? list.map((x) => x.song) : songs).filter((x) => x.status === "ready"));
+
+      const list = res.found
+        ? foundSongs(res).filter(({ song }) => (typeMode === "video" ? song.has_video : typeMode === "audio" ? !song.has_video : true))
+        : applySortAndType(sortMode === "newest" && !isMix && !filter.singer ? lastFirst(songs, last) : songs).map((song) => ({ song, line: null }));
+      lastList = list.map((x) => x.song);
+      countEl.textContent = list.length ? `${list.length}` : "";
+      renderBanner(lastList);
+      keepPlayOrder(lastList.filter((x) => x.status === "ready"));
+
       const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
-        filter.on ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
+        filter.on || typeMode !== "all" ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
         WEB ? `<div class="card muted">No songs have been published here yet.</div>` :
-        `<div class="card muted">No songs yet. Tap “Add song” above to paste a YouTube link or upload files, or press “Scan”.</div>`;
-      if (!WEB && !songs.length && !query && !filter.on && addPanel?.hidden) setAddOpen(true);
-      if (html !== shown) { shown = html; songsEl.innerHTML = html; }  // else the keyboard would lose its place
-      if (ended) {  // a song just ended: Enter sings it again
+        `<div class="card muted">No songs yet. Tap “+ Add” above to paste a YouTube link or upload files, or press “Scan”.</div>`;
+      if (!WEB && !songs.length && !query && !filter.on) tools.setAddOpen(true);
+      if (html !== shown) { shown = html; songsEl.innerHTML = html; }
+      if (ended) {
         ended = false;
         const again = songsEl.querySelector(".song.last a.primary");
         again?.focus({ preventScroll: true });
@@ -461,52 +1094,45 @@ async function viewLibrary() {
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
       if (asked !== turn) return;
-      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }  // the app looks for it
+      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(refresh, 5000);
     }
   }
-  const stopListening = listenForSongs();
-  cleanup = () => {
-    alive = false; clearTimeout(timer); clearTimeout(typing); stopListening();
-    if (!WEB) window.removeEventListener("dragenter", onDragFiles);
-  };
-  refresh();
-  if (WEB) askForSongs(); else songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); refresh(); });
 
-  songsEl.addEventListener("click", async (ev) => {
-    const btn = ev.target.closest("button[data-act]");
+  chipsEl.onclick = (ev) => {
+    const btn = ev.target.closest("[data-lchip]");
     if (!btn) return;
-    if (btn.dataset.act === "allSongs") { filter.set("", ""); clearTimeout(timer); refresh(); return; }
-    const id = btn.closest(".song").dataset.id;
-    if (btn.dataset.act === "tv") { playOnScreen(id); return; }
-    if (btn.dataset.act === "warnings") {
-      const open = !warningsOpen.has(id);
-      if (open) warningsOpen.add(id); else warningsOpen.delete(id);
-      btn.setAttribute("aria-expanded", open);
-      btn.closest(".song").querySelector(".warnings").hidden = !open;
+    const [kind, val] = btn.dataset.lchip.split(":");
+    if (kind === "type") { typeMode = val; isMix = false; }
+    else if (kind === "sort") { sortMode = val; isMix = false; }
+    else if (kind === "mix") { isMix = true; mixOrder = null; }
+    shown = null;
+    refresh();
+  };
+
+  bannerEl.onclick = (ev) => {
+    if (ev.target.closest("#bannerClear")) {
+      filter.set("", ""); typeMode = "all"; sortMode = "newest"; isMix = false; mixOrder = null;
+      location.hash = "#/library";
+      shown = null; refresh();
       return;
     }
-    try {
-      if (btn.dataset.act === "process") {
-        await api(`/api/songs/${id}/process`, { json: { from_step: "extract" } });
-        toast("Processing started");
-      } else if (btn.dataset.act === "delete") {
-        if (!confirm("Remove this song from the library? (Your original file in the inbox is kept.)")) return;
-        const res = await api(`/api/songs/${id}`, { method: "DELETE" });
-        if (res.warning) toast(res.warning, "err");
-      }
-      clearTimeout(timer); refresh();
-    } catch (e) { report(e, "Action failed"); }
-  });
-
-  // The Android app's songs kept for Android Auto, from the web player (tv-app car/).
-  const car = document.getElementById("car");
-  if (car) car.onclick = async () => {
-    let url = "";
-    try { url = (await api("/api/web")).url; } catch (e) { report(e, "Could not get the web player's address; the phone asks for it"); }
-    window.KaraokeTV.carSongs(url || "");
+    if (ev.target.closest("#bannerShuffle")) {
+      const mix = shuffled(lastList.filter((s) => s.status === "ready"));
+      if (mix.length) { keepPlayOrder(mix); location.hash = `#/play/${mix[0].id}`; }
+      return;
+    }
+    if (ev.target.closest("#bannerReshuffle")) {
+      mixOrder = null; shown = null; refresh();
+    }
   };
+
+  songsEl.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("button[data-act=allSongs]");
+    if (btn) { filter.set("", ""); typeMode = "all"; isMix = false; shown = null; clearTimeout(timer); refresh(); }
+  });
+  wireSongListActions(songsEl, warningsOpen, () => { clearTimeout(timer); refresh(); });
 
   const scanBtn = document.getElementById("scan");
   if (scanBtn) scanBtn.onclick = async () => {
@@ -518,73 +1144,10 @@ async function viewLibrary() {
     } catch (e) { report(e, "Scan failed"); }
   };
 
-  const connectBtn = document.getElementById("connect");
-  if (connectBtn) connectBtn.onclick = async () => {
-    const box = document.getElementById("connectBox");
-    if (box.innerHTML) { box.innerHTML = ""; return; }
-    try {
-      const c = await api("/api/connect");
-      const labelHost = (u) => {
-        const h = new URL(u).hostname;
-        const m = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
-        const vpn = m && +m[1] >= 64 && +m[1] <= 127;
-        return vpn ? `${h} (Tailscale)` : h;
-      };
-      box.innerHTML = c.urls.length ? `<div class="card row" style="margin-bottom:12px">
-        <div class="qr">${c.qrs[0]}</div>
-        <div class="qr-text"><strong>Scan with your phone's camera</strong> (same Wi-Fi or Tailscale).<br>
-        Or open: <code id="qrUrl">${esc(c.urls[0])}</code><br>
-        ${c.urls.length > 1 ? `<span class="small">This computer is on ${c.urls.length} networks. Pick an address for home Wi-Fi or Tailscale:
-          ${c.urls.map((u, i) => `<button class="qr-pick" data-i="${i}" aria-pressed="${!i}">${esc(labelHost(u))}</button>`).join(" ")}</span><br>` : ""}
-        <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the player on this computer or the TV.</span><br>
-        ${c.tv.announced ? `<span class="small">📺 TV & phone app: open <b>Karaoke</b> on Wi-Fi to connect automatically. Once connected, it remembers both home Wi-Fi and Tailscale.</span>`
-          : `<span class="notice small">📺 The TV app can't find this server by itself (${esc(c.tv.error)}). On the TV, choose <b>Enter the address</b> and type ${esc(c.urls[0])}</span>`}</div></div>`
-        : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
-      const picks = box.querySelectorAll(".qr-pick");
-      picks.forEach((b) => (b.onclick = () => {
-        box.querySelector(".qr").innerHTML = c.qrs[b.dataset.i];
-        document.getElementById("qrUrl").textContent = c.urls[b.dataset.i];
-        picks.forEach((p) => p.setAttribute("aria-pressed", p === b));
-      }));
-    } catch (e) { report(e, "Could not get phone link"); }
-  };
-
-  document.getElementById("linkForm").onsubmit = async (ev) => {
-    ev.preventDefault();
-    const field = document.getElementById("link"), btn = document.getElementById("linkBtn");
-    btn.disabled = true; btn.textContent = "Reading link…";
-    try {
-      if (await addLink(field.value)) field.value = "";
-    } finally {
-      btn.disabled = false; btn.textContent = "Make karaoke";
-      clearTimeout(timer); refresh();
-    }
-  };
-
-  const input = document.getElementById("file"), drop = document.getElementById("drop");
-  input.onchange = () => upload([...input.files]);
-  drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
-  drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-  drop.addEventListener("drop", (e) => {
-    e.preventDefault(); drop.classList.remove("over"); upload([...e.dataTransfer.files]);
-  });
-
-  async function upload(files) {
-    if (!files.length) return;
-    const status = document.getElementById("uploadStatus");
-    for (const f of files) {
-      status.textContent = `Uploading ${f.name}…`;
-      const fd = new FormData();
-      fd.append("files", f);
-      try {
-        const res = await api("/api/upload", { method: "POST", body: fd });
-        toast(`Added ${f.name}`, "ok");
-        openWhenReady(res.songs);
-      } catch (e) { report(e, `Upload of ${f.name} failed`); }
-    }
-    status.textContent = "";
-    clearTimeout(timer); refresh();
-  }
+  const stopListening = listenForSongs();
+  cleanup = () => { alive = false; clearTimeout(timer); clearTimeout(typing); stopListening(); tools.detach(); };
+  refresh();
+  if (!WEB) songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); refresh(); });
 }
 
 // ---------- adding by link ----------
@@ -3082,6 +3645,7 @@ async function viewPlayer(id) {
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   const lines = song.lyrics.data.lines;
   sessionSet("lastSung", id);
+  recordRecent(id);
   let offsetMs = song.offset_ms;
   const savedVocals = Number(localStorageGet("vocals", "0.15"));
   const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
