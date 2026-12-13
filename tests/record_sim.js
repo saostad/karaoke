@@ -62,8 +62,8 @@ const out = {};
     out.pcm16 = Array.from(decodePcm16(job.pcm16));
   }
 
-  if (job.b64bytes !== undefined) {
-    out.b64bytes = bytesToBase64(Uint8Array.from(job.b64bytes));
+  if (job.b64len !== undefined) {
+    out.b64bytes = bytesToBase64(Uint8Array.from({ length: job.b64len }, (_, i) => i & 0xff));
   }
 
   if (job.preview) {

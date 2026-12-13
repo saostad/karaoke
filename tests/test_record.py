@@ -184,6 +184,5 @@ def test_native_android_pcm16_decode_and_chunked_base64():
     decoded = run(pcm16=base64.b64encode(raw).decode("ascii"))["pcm16"]
     assert decoded == pytest.approx([0.0, 0.5, 32767 / 32768, -0.5, -1.0])
     # > 32 KB chunk to exercise the subarray slicing in bytesToBase64
-    big = [i & 0xFF for i in range(40000)]
-    encoded = run(b64bytes=big)["b64bytes"]
-    assert base64.b64decode(encoded) == bytes(big)
+    encoded = run(b64len=40000)["b64bytes"]
+    assert base64.b64decode(encoded) == bytes(i & 0xFF for i in range(40000))
