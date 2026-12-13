@@ -52,6 +52,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import com.karaoke.tv.car.CarSongsActivity
+import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -82,6 +83,8 @@ class MainActivity : Activity() {
         const val SHARED = "shared"
         const val PICK_FILES = 1
         const val ASK_NETWORK = 2
+        const val ASK_MIC = 3
+        const val SAVE_RECORDING = 4
     }
 
     /** The status screen: looking (spinner), still looking (+ Enter the address), the form,
@@ -110,6 +113,39 @@ class MainActivity : Activity() {
     private var server = "" // the connected server's web address
     private var shared: String? = null // a shared link waiting until the server is found
     private var pickedFiles: ValueCallback<Array<Uri>>? = null // the page's open file chooser
+    private var pendingMicRate = 48000
+    private var pendingMicEcho = false
+    private var pendingSaveFile: File? = null
+    private val recordingSaver = RecordingSaver()
+    private val micRecorder = MicRecorder(
+        onStarted = { rate, latencyMs ->
+            main.post {
+                if (!isDestroyed) web.evaluateJavascript(
+                    "window.karaokeMicStarted && window.karaokeMicStarted($rate, $latencyMs)", null)
+            }
+        },
+        onChunk = { sampleIndex, b64 ->
+            main.post {
+                if (!isDestroyed) web.evaluateJavascript(
+                    "window.karaokeMicChunk && window.karaokeMicChunk($sampleIndex, '$b64')", null)
+            }
+        },
+        onStopped = {
+            main.post {
+                if (!isDestroyed) web.evaluateJavascript(
+                    "window.karaokeMicStopped && window.karaokeMicStopped()", null)
+            }
+        },
+        onError = { reason ->
+            main.post {
+                if (!isDestroyed) {
+                    val msg = JSONObject.quote(reason)
+                    web.evaluateJavascript(
+                        "window.karaokeMicError && window.karaokeMicError($msg)", null)
+                }
+            }
+        },
+    )
 
     private val isTv by lazy { resources.getBoolean(R.bool.is_tv) }
     private val here by lazy { getString(R.string.this_device) }
@@ -149,6 +185,7 @@ class MainActivity : Activity() {
     /** Left the app (Home, another app, the screen went off): like any other app, the song
      *  pauses and nothing plays in the background. */
     override fun onStop() {
+        micRecorder.stop()
         tellPageAway(true)
         web.onPause()
         super.onStop()
@@ -171,6 +208,19 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == ASK_MIC) {
+            if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                micRecorder.start(pendingMicRate, pendingMicEcho)
+            } else {
+                Log.w(LOG, "microphone permission denied")
+                if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                    tell("Allow Microphone in Karaoke's app settings to record your singing.")
+                }
+                web.evaluateJavascript(
+                    "window.karaokeMicError && window.karaokeMicError('denied')", null)
+            }
+            return
+        }
         if (code != ASK_NETWORK) return
         if (mayUseNetwork()) { search(); return }
         Log.e(LOG, "not allowed to use the local network")
@@ -226,6 +276,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        micRecorder.stop()
+        recordingSaver.cleanup(cacheDir)
+        pendingSaveFile?.delete()
+        pendingSaveFile = null
         stopDiscovery()
         web.destroy()
         super.onDestroy()
@@ -521,6 +575,84 @@ class MainActivity : Activity() {
         fun keepAwake(on: Boolean) {
             if (!isTv) main.post { web.keepScreenOn = on }
         }
+
+        /** Native microphone recording on the phone (plain-HTTP WebView withholds getUserMedia). */
+        @JavascriptInterface
+        fun startRecording(sampleRate: Int, echoCancel: Boolean) {
+            if (isTv) return
+            main.post { beginRecording(sampleRate, echoCancel) }
+        }
+
+        @JavascriptInterface
+        fun stopRecording() {
+            micRecorder.stop()
+        }
+
+        @JavascriptInterface
+        fun beginSaveRecording(filename: String): String = try {
+            recordingSaver.begin(cacheDir, filename)
+        } catch (e: Exception) {
+            Log.e(LOG, "beginSaveRecording failed", e)
+            ""
+        }
+
+        @JavascriptInterface
+        fun writeRecordingChunk(id: String, base64: String): Boolean = try {
+            recordingSaver.writeBase64(id, base64)
+            true
+        } catch (e: Exception) {
+            Log.e(LOG, "writeRecordingChunk failed", e)
+            recordingSaver.cancel(id)
+            false
+        }
+
+        @JavascriptInterface
+        fun finishSaveRecording(id: String): String = try {
+            val (tempFile, safeName) = recordingSaver.finishToFile(id)
+            if (recordingSaver.saveToDownloads(this@MainActivity, tempFile, safeName)) {
+                "ok"
+            } else {
+                main.post { promptSaveRecording(tempFile, safeName) }
+                "picking"
+            }
+        } catch (e: Exception) {
+            Log.e(LOG, "finishSaveRecording failed", e)
+            recordingSaver.cancel(id)
+            "error:${e.message ?: "Could not save the recording"}"
+        }
+
+        @JavascriptInterface
+        fun cancelSaveRecording(id: String) {
+            recordingSaver.cancel(id)
+        }
+    }
+
+    private fun beginRecording(sampleRate: Int, echoCancel: Boolean) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            micRecorder.start(sampleRate, echoCancel)
+        } else {
+            pendingMicRate = sampleRate
+            pendingMicEcho = echoCancel
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MIC)
+        }
+    }
+
+    private fun promptSaveRecording(tempFile: File, filename: String) {
+        pendingSaveFile?.delete()
+        pendingSaveFile = tempFile
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("audio/wav")
+            .putExtra(Intent.EXTRA_TITLE, filename)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, SAVE_RECORDING)
+        } catch (e: ActivityNotFoundException) {
+            Log.e(LOG, "no app to save recording with", e)
+            tempFile.delete()
+            pendingSaveFile = null
+            tell("There is no app on $here to save the recording.")
+        }
     }
 
     // ---------- finding the server ----------
@@ -528,6 +660,7 @@ class MainActivity : Activity() {
         val myAttempt = ++attempt
         stopDiscovery()
         if (lost) {
+            micRecorder.stop()
             tellPageAway(true) // the page stays under the panel: it must not play on unseen
             showPanel("Lost the Karaoke server",
                 "Looking for it again. $hereStart reconnects by itself when the server is back.")
@@ -713,6 +846,29 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SAVE_RECORDING) {
+            val file = pendingSaveFile
+            pendingSaveFile = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (file != null && uri != null) {
+                thread(name = "save-recording") {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            file.inputStream().use { it.copyTo(out) }
+                        } ?: throw IOException("Could not open the chosen file")
+                        main.post { tell("Your recording was saved.") }
+                    } catch (e: Exception) {
+                        Log.e(LOG, "could not write recording to $uri", e)
+                        main.post { tell("Could not save the recording: ${e.message}") }
+                    } finally {
+                        file.delete()
+                    }
+                }
+            } else {
+                file?.delete()
+            }
+            return
+        }
         if (requestCode != PICK_FILES) return
         val clip = data?.clipData
         val files = when {

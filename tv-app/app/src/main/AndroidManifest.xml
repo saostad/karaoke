@@ -10,10 +10,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Phone app: record your singing with the microphone while a song plays. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- One app for Android TVs and for phones and tablets. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- Cleartext: the karaoke server is a plain-HTTP app on the home network. -->
     <application

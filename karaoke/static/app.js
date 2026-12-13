@@ -1497,6 +1497,24 @@ function wavFile(buf) {
   return file;
 }
 
+// Base64 helpers for the Android phone app's native microphone stream and chunked WAV saving.
+function decodePcm16(b64) {
+  const bin = atob(b64), n = bin.length >> 1, out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+    if (v >= 0x8000) v -= 0x10000;
+    out[i] = v / 32768;
+  }
+  return out;
+}
+function bytesToBase64(bytes) {
+  const parts = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  }
+  return btoa(parts.join(""));
+}
+
 // Plays back what the singer recorded (with or without the music) right inside the recording
 // panel. Routes the voice through the live voiceChain so effect, volume, timing and mix changes
 // are heard immediately before downloading.
@@ -1625,10 +1643,13 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     what: saved("what", "song"),
     hear: true,
   };
-  const unsupported = !navigator.mediaDevices?.getUserMedia
-    ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
-    : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
+  const nativeRec = PHONE_APP && typeof window.KaraokeTV?.startRecording === "function";
+  const unsupported = nativeRec ? ""
+    : !navigator.mediaDevices?.getUserMedia
+      ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
+      : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
   let take = null, mic = null, pendingMic = null, stopTimer = null;
+  let nativeBase = null, nativeLatency = 0, nativeStopDone = null;
   let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
   const mineIn = player.ctx.createGain(), mineOut = player.ctx.createGain();
@@ -1717,6 +1738,32 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     m.source.disconnect(); m.node.disconnect(); m.hush.disconnect();
     m.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); });
   }
+  function clearNativeHooks() {
+    if (!nativeRec) return;
+    window.karaokeMicStarted = null;
+    window.karaokeMicError = null;
+    window.karaokeMicChunk = null;
+    window.karaokeMicStopped = null;
+  }
+  async function saveNativeRecording(filename, bytes) {
+    const id = window.KaraokeTV.beginSaveRecording(filename);
+    if (!id) throw new Error("Could not create the recording file");
+    const CHUNK = 512 * 1024;
+    try {
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        if (!window.KaraokeTV.writeRecordingChunk(id, bytesToBase64(bytes.subarray(i, i + CHUNK)))) {
+          throw new Error("Could not write the recording file");
+        }
+        await new Promise((r) => setTimeout(r, 0));  // keep the page responsive on long songs
+      }
+      const res = window.KaraokeTV.finishSaveRecording(id);
+      if (res !== "ok" && res !== "picking") throw new Error(res.replace(/^error:/, "") || "Could not save the recording");
+      return res;
+    } catch (e) {
+      try { window.KaraokeTV.cancelSaveRecording(id); } catch {}
+      throw e;
+    }
+  }
   const beforeUnload = (e) => { if (take && !keep) e.preventDefault(); };
   window.addEventListener("beforeunload", beforeUnload);
 
@@ -1727,21 +1774,50 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     starting = true;
     let stream = null;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: choice.echo, noiseSuppression: false, autoGainControl: false } });
-      await addTaker(player.ctx);
-      if (closed) { stream.getTracks().forEach((t) => t.stop()); return; }
-      const source = player.ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(player.ctx, "karaoke-taker"), hush = player.ctx.createGain();
-      hush.gain.value = 0; source.connect(node); node.connect(hush); hush.connect(player.ctx.destination);  // the browser runs only what is heard
-      const track = stream.getAudioTracks()[0], known = typeof track.getSettings().latency === "number" && "outputLatency" in player.ctx;
-      if (!known && !guessed) {
-        guessed = true;
-        console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
+      if (nativeRec) {
+        if (player.ctx.state === "suspended") await player.ctx.resume();
+        const { rate, latencyMs } = await new Promise((resolve, reject) => {
+          window.karaokeMicStarted = (r, ms) => { window.karaokeMicStarted = null; window.karaokeMicError = null; resolve({ rate: r, latencyMs: ms }); };
+          window.karaokeMicError = (reason) => {
+            window.karaokeMicStarted = null; window.karaokeMicError = null;
+            reject(new Error(reason === "denied"
+              ? "allow the microphone for Karaoke when asked (or in your phone's app settings), then try again"
+              : reason || "could not start recording"));
+          };
+          window.KaraokeTV.startRecording(Math.round(take ? take.rate : player.ctx.sampleRate), choice.echo);
+        });
+        if (closed) { window.KaraokeTV.stopRecording(); clearNativeHooks(); return; }
+        take ||= new VoiceTake(player.duration, rate);
+        nativeBase = null;
+        nativeLatency = (latencyMs || 0) / 1000;
+        window.karaokeMicChunk = (sampleIndex, b64) => {
+          const samples = decodePcm16(b64);
+          if (!samples.length || !take || player.ctx.state !== "running") return;
+          if (nativeBase === null) nativeBase = player.ctx.currentTime - (sampleIndex + samples.length) / take.rate;
+          const frame = Math.round((nativeBase + sampleIndex / take.rate) * take.rate);
+          take.add(frame, samples, (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + nativeLatency);
+        };
+        window.karaokeMicStopped = () => {
+          if (nativeStopDone) { nativeStopDone(); return; }
+          if (recording) { stop(); nativeStopDone?.(); }
+        };
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: choice.echo, noiseSuppression: false, autoGainControl: false } });
+        await addTaker(player.ctx);
+        if (closed) { stream.getTracks().forEach((t) => t.stop()); return; }
+        const source = player.ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(player.ctx, "karaoke-taker"), hush = player.ctx.createGain();
+        hush.gain.value = 0; source.connect(node); node.connect(hush); hush.connect(player.ctx.destination);  // the browser runs only what is heard
+        const track = stream.getAudioTracks()[0], known = typeof track.getSettings().latency === "number" && "outputLatency" in player.ctx;
+        if (!known && !guessed) {
+          guessed = true;
+          console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
+        }
+        take ||= new VoiceTake(player.duration, player.ctx.sampleRate);
+        const m = { stream, source, node, hush };
+        mic = m;
+        node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late(m));
+        track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       }
-      take ||= new VoiceTake(player.duration, player.ctx.sampleRate);
-      const m = { stream, source, node, hush };
-      mic = m;
-      node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late(m));
-      track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       recording = true; keep = false;
       player.taking = take;
       hearing(); panel.hidden = true; show();
@@ -1749,6 +1825,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       else await ctl.play();
     } catch (e) {
       if (!mic) stream?.getTracks().forEach((t) => t.stop());
+      if (nativeRec && !recording) clearNativeHooks();
       report(new Error(e.name === "NotAllowedError" ? "allow the microphone for this page in the browser's address bar, then try again"
         : e.name === "NotFoundError" ? "no microphone is connected" : e.message), "Can't record");
       if (recording) stop();
@@ -1758,13 +1835,15 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (!recording) return;
     recording = false; stopping = true; player.taking = null; take.stopped(player.ctx.currentTime);
     if (player.playing) ctl.pause();
-    const m = mic; mic = null; pendingMic = m;
-    const wait = (TAKE_CHUNK / player.ctx.sampleRate + Math.max(0, late(m))) * 1000 + 200;
-    show();
-    // What the microphone heard last is still on its way.
-    stopTimer = setTimeout(() => {
-      stopTimer = null; stopping = false; pendingMic = null;
-      release(m);
+    const finish = () => {
+      if (!stopping) return;
+      clearTimeout(stopTimer); stopTimer = null; stopping = false; nativeStopDone = null;
+      if (nativeRec) {
+        clearNativeHooks();
+      } else {
+        const m = pendingMic; pendingMic = null;
+        release(m);
+      }
       if (closed) return;
       if (!take?.sung) {
         take = null; keep = true; setMine(); hearing();
@@ -1774,20 +1853,40 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       }
       setMine(); hearing();
       panel.hidden = false; show();
-    }, wait);
+    };
+    if (nativeRec) {
+      nativeStopDone = finish;
+      show();
+      window.KaraokeTV.stopRecording();
+      stopTimer = setTimeout(finish, 1500);
+      return;
+    }
+    const m = mic; mic = null; pendingMic = m;
+    const wait = (TAKE_CHUNK / player.ctx.sampleRate + Math.max(0, late(m))) * 1000 + 200;
+    show();
+    // What the microphone heard last is still on its way.
+    stopTimer = setTimeout(finish, wait);
   }
   async function download() {
     busy = true; show();
     try {
       const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
         voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([wavFile(mixed)], { type: "audio/wav" }));
-      a.download = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      keep = true;
-      toast("Your recording is in your downloads.", "ok");
+      const wav = wavFile(mixed);
+      const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
+      if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
+        const res = await saveNativeRecording(filename, new Uint8Array(wav));
+        keep = true;
+        if (res === "ok") toast("Your recording is in your Downloads.", "ok");
+      } else {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        keep = true;
+        toast("Your recording is in your downloads.", "ok");
+      }
     } catch (e) { report(e, "Could not make the sound file"); } finally { busy = false; show(); }
   }
 
@@ -1885,6 +1984,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     isOpen: () => !panel.hidden,
     hide,
     toggle: () => (recording ? stop() : start()),
+    stopIfRecording: () => { if (recording) stop(); },
     togglePreview,
     pausePreview,
     setSinger: (v) => preview.setMix({ singer: v }),
@@ -1897,7 +1997,11 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     close: () => {
       if (closed) return;
       closed = true;
-      clearTimeout(stopTimer); stopTimer = null; stopping = false;
+      if (nativeRec && (recording || starting || stopping)) {
+        try { window.KaraokeTV.stopRecording(); } catch {}
+      }
+      clearNativeHooks();
+      clearTimeout(stopTimer); stopTimer = null; stopping = false; nativeStopDone = null;
       stopTick(); preview.close();
       if (take && !keep) toast("Your recording was not downloaded, so it's gone.", "err");
       recording = false; player.taking = null; player.mine = null;
@@ -2811,7 +2915,7 @@ async function viewPlayer(id) {
         <span id="clock" class="muted small">0:00</span>
         <span class="spacer"></span>
         <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
-        <button class="fs-btn" id="rec" ${PHONE_APP ? "hidden" : ""}></button>
+        <button class="fs-btn" id="rec" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}></button>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
@@ -3059,6 +3163,7 @@ async function viewPlayer(id) {
   onAway = () => {
     stopUpNext();
     recorder?.pausePreview();
+    recorder?.stopIfRecording();
     if (!player.playing && !player.starting) return;
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
@@ -3169,7 +3274,8 @@ async function viewPlayer(id) {
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
     saving = WEB ? null : exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
     backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
-    recorder = PHONE_APP ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
+    const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
+    recorder = !canRecord ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
       play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
     const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time

@@ -177,3 +177,13 @@ def test_preview_seek_and_timing_shift_adjust_voice_offset():
     voice2 = next(s for s in got[2]["active"] if s["buf"] == "voice")
     assert voice2 == {"buf": "voice", "when": 3.06, "offset": 6.15, "duration": 4}
     assert got[3]["playing"] is False and got[3]["time"] == 10
+
+
+def test_native_android_pcm16_decode_and_chunked_base64():
+    raw = struct.pack("<5h", 0, 16384, 32767, -16384, -32768)
+    decoded = run(pcm16=base64.b64encode(raw).decode("ascii"))["pcm16"]
+    assert decoded == pytest.approx([0.0, 0.5, 32767 / 32768, -0.5, -1.0])
+    # > 32 KB chunk to exercise the subarray slicing in bytesToBase64
+    big = [i & 0xFF for i in range(40000)]
+    encoded = run(b64bytes=big)["b64bytes"]
+    assert base64.b64decode(encoded) == bytes(big)

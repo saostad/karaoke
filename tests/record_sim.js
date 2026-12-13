@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, TakePreview } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, TakePreview };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -56,6 +56,14 @@ const out = {};
     const chans = job.wav.channels.map((c) => Float32Array.from(c));
     const file = wavFile({ numberOfChannels: chans.length, length: chans[0].length, sampleRate: job.wav.rate, getChannelData: (c) => chans[c] });
     out.wav = Buffer.from(file).toString("base64");
+  }
+
+  if (job.pcm16 !== undefined) {
+    out.pcm16 = Array.from(decodePcm16(job.pcm16));
+  }
+
+  if (job.b64bytes !== undefined) {
+    out.b64bytes = bytesToBase64(Uint8Array.from(job.b64bytes));
   }
 
   if (job.preview) {

@@ -418,8 +418,9 @@ original voice isn't recorded too, and tick **The music comes from speakers** to
 take the music out (the voice gets a little less clear).
 
 Browsers allow the microphone only on a secure page. That means the computer that runs Karaoke
-(**Open Karaoke**, or `http://localhost:8765`) or the web player on your website. It isn't
-available on another device that opens the computer's address, and it isn't in the phone app.
+(**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android
+phone app** (which captures the microphone and saves WAV files to Downloads natively). It isn't
+available when opening the computer's plain HTTP address in another device's browser.
 Settings → Recording sets the effect, effect amount and voice volume a new recording starts with.
 Each browser remembers what you last chose.
 
