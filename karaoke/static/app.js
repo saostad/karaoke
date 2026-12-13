@@ -163,7 +163,9 @@ function lastFirst(songs, id) {
   return [...songs.filter((s) => s.id === id), ...songs.filter((s) => s.id !== id)];
 }
 
+let routeSeq = 0;  // which route() call is the latest: a retry of an older one is dropped
 async function route() {
+  const seq = ++routeSeq;
   if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
   if (cleanup) { try { cleanup(); } catch (e) { report(e, "Could not close the last page"); } cleanup = null; }
   document.body.classList.remove("stage-mode", "guest");
@@ -192,8 +194,18 @@ async function route() {
     if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer].includes(view)) break;
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
-        $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
-        report(e, "Could not open this page");
+        if (!e.status && seq === routeSeq) {
+          // The server did not answer (restarted, Wi-Fi dropped): open this page again as soon
+          // as it is back, instead of leaving the error until someone goes back. The apps also
+          // look for the server again, which may now be at another address.
+          $app.innerHTML = `<div class="notice err">${esc(e.message)} Trying again…</div>`;
+          console.warn("[karaoke] page not opened; the server did not answer, trying again", e);
+          if (TV || PHONE_APP) window.KaraokeTV?.serverLost?.();
+          setTimeout(() => { if (seq === routeSeq && (location.hash || "#/") === hash) route(); }, 3000);
+        } else {
+          $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+          report(e, "Could not open this page");
+        }
       }
       return;
     }
