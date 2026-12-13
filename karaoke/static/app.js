@@ -203,13 +203,32 @@ window.addEventListener("hashchange", route);
 const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
 let playNow = null;  // the song a phone asked for: start it when its player opens
 function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
+const SCREEN_ID = (() => {
+  let sid = sessionGet("screenId");
+  if (!sid) { sid = Math.random().toString(36).slice(2, 10); sessionSet("screenId", sid); }
+  return sid;
+})();
+const SCREEN_NAME = (() => {
+  if (TV) return "Karaoke TV";
+  if (PHONE_APP) return "Android Phone";
+  const ua = navigator.userAgent;
+  if (/iPhone/i.test(ua)) return "iPhone";
+  if (/iPad/i.test(ua)) return "iPad";
+  if (/Android/i.test(ua)) return "Android Browser";
+  if (/Macintosh|Mac OS/i.test(ua)) return "Mac Browser";
+  if (/Windows/i.test(ua)) return "Windows Browser";
+  return "Web Browser";
+})();
+const remoteEventsUrl = () =>
+  `/api/remote/events?screen=${TV ? "tv" : 1}&id=${encodeURIComponent(SCREEN_ID)}&name=${encodeURIComponent(SCREEN_NAME)}`;
+
 function listenForSongs() {
   if (!BIG_SCREEN || WEB) return () => {};
   let es = null;
   const update = () => {
     es?.close(); es = null;
     if (document.hidden) return;
-    es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
+    es = new EventSource(remoteEventsUrl());
     es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "play_song") playSong(m.id); };
   };
   document.addEventListener("visibilitychange", update);
@@ -1464,13 +1483,94 @@ function pickOutputs(devices, audienceId, headphonesId) {
   return { real, systemId, audience, audienceLost, headphones: problem ? null : headphonesId, problem };
 }
 
+// Persistent audio bridge for web browsers so songs keep playing when a phone screen turns off
+// (mobile Chrome/Safari suspend bare Web Audio contexts on lock unless routed through / anchored
+// by a real <audio> element, and reusing one context + element lets autoplay start the next song
+// while locked without a fresh user gesture).
+let _webAudioBridge = null;
+function silentWavUrl() {
+  const rate = 8000, len = rate, buf = new Uint8Array(44 + len), v = new DataView(buf.buffer);
+  const put = (at, s) => { for (let i = 0; i < s.length; i++) buf[at + i] = s.charCodeAt(i); };
+  put(0, "RIFF"); v.setUint32(4, 36 + len, true); put(8, "WAVE"); put(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true);
+  v.setUint16(34, 8, true); put(36, "data"); v.setUint32(40, len, true);
+  buf.fill(128, 44);  // 8-bit unsigned PCM midpoint = silence
+  let bin = "";
+  for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+class WebAudioBridge {
+  constructor() {
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    this.master = this.ctx.createGain();
+    this.onExternalPause = null;
+    this.onExternalPlay = null;
+    this.wantPlaying = false;
+    this.isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (this.isIOS) {
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch {}
+      this.master.connect(this.ctx.destination);
+      this.usingStream = false;
+      this.el = document.createElement("audio");
+      this.el.loop = true; this.el.playsInline = true; this.el.hidden = true;
+      this.el.src = silentWavUrl();
+      document.body.appendChild(this.el);
+    } else if (typeof this.ctx.createMediaStreamDestination === "function") {
+      this.dest = this.ctx.createMediaStreamDestination();
+      this.master.connect(this.dest);
+      this.usingStream = true;
+      this.el = document.createElement("audio");
+      this.el.playsInline = true; this.el.hidden = true;
+      this.el.srcObject = this.dest.stream;
+      document.body.appendChild(this.el);
+    } else {
+      this.master.connect(this.ctx.destination);
+      this.usingStream = false;
+      this.el = null;
+    }
+    if (this.el) {
+      this.el.addEventListener("pause", () => { if (this.wantPlaying) { this.wantPlaying = false; this.onExternalPause?.(); } });
+      this.el.addEventListener("play", () => { if (!this.wantPlaying) { this.onExternalPlay?.(); } });
+    }
+  }
+  async ensurePlaying() {
+    this.wantPlaying = true;
+    if (this.ctx.state === "suspended") await this.ctx.resume();
+    if (!this.el || !this.el.paused) return;
+    try {
+      await this.el.play();
+    } catch (e) {
+      if (this.usingStream) {
+        // Fallback to direct Web Audio destination if a browser refuses MediaStream <audio>.
+        console.warn("[karaoke] background audio stream unavailable; using direct output", e);
+        this.usingStream = false;
+        try { this.master.disconnect(this.dest); } catch {}
+        this.master.connect(this.ctx.destination);
+      }
+    }
+  }
+  pause() {
+    this.wantPlaying = false;
+    if (!this.el || this.el.paused) return;
+    this.el.pause();
+  }
+}
+function getWebAudioBridge() {
+  if (!_webAudioBridge) _webAudioBridge = new WebAudioBridge();
+  return _webAudioBridge;
+}
+
 class StemPlayer {
   // Plays instrumental + vocals in perfect sync through Web Audio, with a vocal volume.
   constructor(options) {
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)(options);
+    this.bridge = options?.bridge || null;
+    this.ctx = this.bridge ? this.bridge.ctx : new (window.AudioContext || window.webkitAudioContext)(options);
     this.gainI = this.ctx.createGain(); this.gainV = this.ctx.createGain();
     // All of it, for a fade-in: music and voice, whatever the Singer slider says.
-    this.gainAll = this.ctx.createGain(); this.gainAll.connect(this.ctx.destination);
+    this.gainAll = this.ctx.createGain();
+    this.gainAll.connect(this.bridge ? this.bridge.master : this.ctx.destination);
     this.gainI.connect(this.gainAll); this.gainV.connect(this.gainAll);
     this.fadeIn = 0;  // seconds: the next start comes up from silence (once)
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
@@ -1520,7 +1620,8 @@ class StemPlayer {
   }
   async play() {
     if (this.playing) return;
-    if (this.ctx.state === "suspended") await this.ctx.resume();
+    if (this.bridge) await this.bridge.ensurePlaying();
+    else if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
     const offset = Math.max(0, this.offset);
     this.offset = offset;
@@ -1546,13 +1647,25 @@ class StemPlayer {
     }
   }
   stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
-  pause() { if (!this.playing) return; this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false; }
+  pause({ keepBridge = false } = {}) {
+    if (!this.playing) return;
+    this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false;
+    if (this.bridge && !keepBridge) this.bridge.pause();
+  }
   seek(t) {
-    const was = this.playing; this.pause();
+    const was = this.playing; this.pause({ keepBridge: was });
     this.offset = Math.max(0, Math.min(t, this.duration - 0.1));
     if (was) this.play();
   }
-  close() { this.stopSources(); this.headphones?.close(); this.headphones = null; this.ctx.close(); }
+  close({ keepBridge = false } = {}) {
+    this.stopSources(); this.headphones?.close(); this.headphones = null;
+    if (this.bridge) {
+      try { this.gainAll.disconnect(); } catch {}
+      if (!keepBridge) this.bridge.pause();
+    } else {
+      this.ctx.close();
+    }
+  }
 }
 
 // Where the frames of an MP3 file (as Karaoke writes them) start, and what to leave out: the
@@ -3037,6 +3150,201 @@ function backgroundPicker(box, song, changed) {
   return { load, close: () => { closed = true; } };
 }
 
+// Cast / Broadcast panel: discovers LAN Karaoke screens, Chromecast displays/speakers, AirPlay
+// devices, and browser-native Presentation / AirPlay / Audio Output pickers.
+function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger }) {
+  let state = null, busy = "", closed = false, presentation = null;
+
+  const tvUrl = () => `${location.origin}/?tv=1#/play/${song.id}`;
+  const hasAirPlay = () => typeof bridge?.el?.webkitShowPlaybackTargetPicker === "function";
+  const hasPresent = () => typeof window.PresentationRequest === "function";
+  const hasAudioPick = () => typeof navigator.mediaDevices?.selectAudioOutput === "function";
+
+  function updateButton() {
+    const active = !!(state?.active?.active || presentation);
+    button.classList.toggle("on", active);
+  }
+
+  function render() {
+    if (closed || panel.hidden) return;
+    const active = state?.active;
+    const screens = (state?.screens || []).filter((s) => s.id !== SCREEN_ID);
+    const devices = state?.devices || [];
+    const castable = devices.filter((d) => d.can_cast);
+    const otherLan = devices.filter((d) => !d.can_cast);
+
+    const activeHtml = active?.active ? `<div class="cast-active">
+      <div class="cast-active-top">
+        <div><div class="small muted">Casting now</div><strong dir="auto">${esc(active.device.name)}</strong>
+          <div class="small muted" dir="auto">${esc(active.title || song.title)}</div></div>
+        <button class="lib-btn danger" data-cact="stop">Stop</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="lib-btn" data-cact="${active.state === "playing" ? "pause" : "play"}">${active.state === "playing" ? "❚❚ Pause" : "▶ Play"}</button>
+        <label class="cast-vol">🔊 <input type="range" id="castVol" min="0" max="100" value="70"></label>
+      </div>
+    </div>` : "";
+
+    const screensHtml = screens.length ? `<div class="cast-group"><div class="cast-label">Karaoke displays (full lyrics)</div>
+      ${screens.map((s) => `<button class="cast-item" data-screen="${esc(s.id)}" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">${s.kind === "tv" ? "📺" : "🖥️"}</span>
+        <span class="cast-meta"><b dir="auto">${esc(s.name)}</b><span class="muted small">Synced karaoke &amp; lyrics</span></span>
+        <span class="cast-go">Send →</span>
+      </button>`).join("")}</div>` : "";
+
+    const castHtml = castable.length ? `<div class="cast-group"><div class="cast-label">Displays &amp; speakers on Wi-Fi</div>
+      ${castable.map((d) => `<button class="cast-item" data-dev="${esc(d.id)}" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">${d.kind === "display" ? "📺" : "🔊"}</span>
+        <span class="cast-meta"><b dir="auto">${esc(d.name)}</b><span class="muted small">${esc(d.model)} · Cast</span></span>
+        <span class="cast-go">${active?.device?.id === d.id ? "Active" : "Cast →"}</span>
+      </button>`).join("")}</div>` : "";
+
+    const airplayLanHtml = otherLan.length ? `<div class="cast-group"><div class="cast-label">AirPlay &amp; smart TVs on Wi-Fi</div>
+      ${otherLan.map((d) => `<button class="cast-item" data-airplay="${esc(d.name)}" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">📺</span>
+        <span class="cast-meta"><b dir="auto">${esc(d.name)}</b><span class="muted small">${esc(d.model)} · AirPlay</span></span>
+        <span class="cast-go">${hasAirPlay() ? "AirPlay →" : "Info"}</span>
+      </button>`).join("")}</div>` : "";
+
+    const browserHtml = `<div class="cast-group"><div class="cast-label">This device &amp; browser</div>
+      ${hasPresent() ? `<button class="cast-item" data-browser="present" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">${icon("cast")}</span>
+        <span class="cast-meta"><b>Cast karaoke screen</b><span class="muted small">Chromecast / secondary display</span></span>
+        <span class="cast-go">Pick →</span>
+      </button>` : ""}
+      ${hasAirPlay() ? `<button class="cast-item" data-browser="airplay" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">📡</span>
+        <span class="cast-meta"><b>AirPlay</b><span class="muted small">Apple TV, AirPlay TVs &amp; speakers</span></span>
+        <span class="cast-go">Pick →</span>
+      </button>` : ""}
+      ${hasAudioPick() ? `<button class="cast-item" data-browser="audio" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">🔊</span>
+        <span class="cast-meta"><b>Audio output</b><span class="muted small">Bluetooth, HDMI or speakers</span></span>
+        <span class="cast-go">Pick →</span>
+      </button>` : ""}
+      <button class="cast-item" data-browser="tvlink" ${busy ? "disabled" : ""}>
+        <span class="cast-ic">🔗</span>
+        <span class="cast-meta"><b>Open / copy TV display link</b><span class="muted small">Show full lyrics on any screen</span></span>
+        <span class="cast-go">Copy</span>
+      </button>
+    </div>`;
+
+    const emptyLan = !WEB && !screens.length && !devices.length && !busy
+      ? `<p class="muted small">No Cast displays or speakers found on this Wi-Fi yet. Press Scan to check again.</p>` : "";
+
+    panel.innerHTML = `<div class="row" style="justify-content:space-between">
+        <h3>Cast &amp; Broadcast</h3>
+        ${WEB ? "" : `<button class="lib-btn" id="castRefresh" ${busy ? "disabled" : ""}>${icon("restart")} Scan</button>`}
+      </div>
+      ${busy ? `<p class="small" style="color:var(--accent)">${esc(busy)}</p>` : ""}
+      ${activeHtml}${screensHtml}${castHtml}${airplayLanHtml}${emptyLan}${browserHtml}`;
+    updateButton();
+  }
+
+  async function load(refresh = false) {
+    if (WEB) { state = { screens: [], devices: [], active: { active: false } }; render(); return; }
+    busy = refresh ? "Scanning Wi-Fi for displays & speakers…" : (state ? "" : "Looking for devices on Wi-Fi…");
+    render();
+    try {
+      state = await api(`/api/cast/devices${refresh ? "?refresh=1" : ""}`);
+    } catch (e) { report(e, "Could not scan network devices"); }
+    busy = "";
+    render();
+  }
+
+  panel.onclick = async (ev) => {
+    if (ev.target.closest("#castRefresh")) { load(true); return; }
+    const scr = ev.target.closest("[data-screen]");
+    if (scr) {
+      try {
+        pauseLocal();
+        await api("/api/remote", { json: { action: "play_song", id: song.id, target: scr.dataset.screen } });
+        toast("Sent to display", "ok");
+        panel.hidden = true;
+      } catch (e) { report(e, "Could not send to screen"); }
+      return;
+    }
+    const dev = ev.target.closest("[data-dev]");
+    if (dev) {
+      busy = "Connecting and casting…"; render();
+      try {
+        pauseLocal();
+        const active = await api("/api/cast/play", {
+          json: { device_id: dev.dataset.dev, song_id: song.id, singer: getSinger(), t: player.time },
+        });
+        state = { ...(state || {}), active };
+        toast(`Casting to ${active.device?.name || "device"}`, "ok");
+      } catch (e) { report(e, "Casting failed"); }
+      busy = ""; render();
+      return;
+    }
+    const ap = ev.target.closest("[data-airplay]");
+    if (ap) {
+      if (hasAirPlay()) {
+        await bridge.ensurePlaying();
+        bridge.el.webkitShowPlaybackTargetPicker();
+      } else {
+        toast(`To cast to ${ap.dataset.airplay}, use AirPlay from Safari/iPhone or Cast from Chrome.`, "ok");
+      }
+      return;
+    }
+    const cact = ev.target.closest("[data-cact]");
+    if (cact) {
+      try {
+        const active = await api("/api/cast/control", { json: { action: cact.dataset.cact } });
+        state = { ...(state || {}), active };
+        render();
+      } catch (e) { report(e, "Cast control failed"); }
+      return;
+    }
+    const br = ev.target.closest("[data-browser]");
+    if (br) {
+      const kind = br.dataset.browser;
+      if (kind === "present") {
+        try {
+          const req = new window.PresentationRequest([tvUrl()]);
+          presentation = await req.start();
+          presentation.onterminate = () => { presentation = null; updateButton(); };
+          pauseLocal();
+          toast("Casting Karaoke screen", "ok");
+          updateButton();
+        } catch (e) { if (e.name !== "AbortError") report(e, "Browser Cast cancelled or unavailable"); }
+      } else if (kind === "airplay" && hasAirPlay()) {
+        await bridge.ensurePlaying();
+        bridge.el.webkitShowPlaybackTargetPicker();
+      } else if (kind === "audio" && hasAudioPick()) {
+        try {
+          const out = await navigator.mediaDevices.selectAudioOutput();
+          if (bridge?.el?.setSinkId) await bridge.el.setSinkId(out.deviceId);
+          else if (player.ctx?.setSinkId) await player.ctx.setSinkId(out.deviceId);
+          toast(`Audio output: ${out.label || "selected device"}`, "ok");
+        } catch (e) { if (e.name !== "AbortError") report(e, "Could not switch audio output"); }
+      } else if (kind === "tvlink") {
+        const link = tvUrl();
+        try { await navigator.clipboard.writeText(link); toast("TV display link copied", "ok"); }
+        catch { window.open(link, "_blank"); }
+      }
+    }
+  };
+
+  panel.onchange = async (ev) => {
+    if (ev.target.id === "castVol") {
+      try { await api("/api/cast/control", { json: { action: "volume", value: Number(ev.target.value) / 100 } }); }
+      catch (e) { report(e, "Could not change cast volume"); }
+    }
+  };
+
+  button.onclick = () => {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) load(false);
+  };
+  return {
+    isOpen: () => !panel.hidden,
+    hide: () => { panel.hidden = true; },
+    close: () => { closed = true; },
+  };
+}
+
 function backgroundPanel(song, button, panel, changed) {
   let picker = null;
   button.onclick = () => {
@@ -3076,6 +3384,7 @@ const ICON = {
   windowed: "M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z",
   video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
   note: "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+  cast: "M21 3H3c-1.1 0-2 .9-2 2v3h2V5h18v14h-7v2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM1 18v3h3c0-1.66-1.34-3-3-3zm0-4v2c2.76 0 5 2.24 5 5h2c0-3.87-3.13-7-7-7zm0-4v2c4.97 0 9 4.03 9 9h2c0-6.08-4.93-11-11-11z",
 };
 const icon = (name, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICON[name]}"/></svg>`;
 
@@ -3698,6 +4007,7 @@ async function viewPlayer(id) {
       <div class="hp-panel" id="hpPanel" hidden></div>
       <div class="hp-panel" id="exPanel" hidden></div>
       <div class="hp-panel" id="bgPanel" hidden></div>
+      <div class="hp-panel" id="castPanel" hidden></div>
       <div class="hp-panel" id="recPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
@@ -3710,6 +4020,7 @@ async function viewPlayer(id) {
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
+        <button class="fs-btn" id="cast" title="Cast & Broadcast to displays or speakers" aria-label="Cast to displays or speakers">${icon("cast")}</button>
         <button class="fs-btn" id="auto">${icon("next")}</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
@@ -3718,7 +4029,8 @@ async function viewPlayer(id) {
   </div>`;
 
   const $ = (sel) => document.getElementById(sel);
-  const player = TV ? new TvStemPlayer() : new StemPlayer();
+  const bridge = !TV && !PHONE_APP ? getWebAudioBridge() : null;
+  const player = TV ? new TvStemPlayer() : new StemPlayer(bridge ? { bridge } : undefined);
   const backdrop = new Backdrop($("back"), song, player, cfg), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
   let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null;
@@ -3726,14 +4038,64 @@ async function viewPlayer(id) {
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, recorder = null;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, caster = null, recorder = null;
+  let handingOff = false, wakeLock = null;
   player.setVocals(savedVocals);
+
+  // Screen Wake Lock (keeps screen awake while actively watching lyrics; locking the phone still
+  // turns the screen off and audio keeps playing through WebAudioBridge).
+  async function syncWakeLock() {
+    if (TV || PHONE_APP || !("wakeLock" in navigator)) return;
+    if (alive && player.playing && !document.hidden) {
+      if (wakeLock) return;
+      try {
+        const lock = await navigator.wakeLock.request("screen");
+        if (!alive || !player.playing || document.hidden) { lock.release().catch(() => {}); return; }
+        wakeLock = lock;
+        lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+      } catch {}
+    } else if (wakeLock) {
+      const lock = wakeLock; wakeLock = null;
+      lock.release().catch(() => {});
+    }
+  }
+
+  // Lock-screen & Bluetooth/car media controls on mobile and desktop web browsers.
+  const ms = !TV && "mediaSession" in navigator ? navigator.mediaSession : null;
+  function syncMediaSession() {
+    if (!ms) return;
+    ms.playbackState = player.playing ? "playing" : "paused";
+    if (player.duration > 0 && Number.isFinite(player.duration) && ms.setPositionState) {
+      try {
+        ms.setPositionState({
+          duration: player.duration,
+          playbackRate: 1,
+          position: Math.min(player.duration, Math.max(0, player.time)),
+        });
+      } catch {}
+    }
+  }
+  if (ms && typeof MediaMetadata === "function") {
+    try {
+      ms.metadata = new MediaMetadata({
+        title: song.title,
+        artist: song.artist || "Karaoke",
+        album: "Karaoke",
+        artwork: [
+          { src: new URL(`/media/${id}/thumb.jpg`, location.href).href, sizes: "512x512", type: "image/jpeg" },
+          { src: new URL("/app-icon.png", location.href).href, sizes: "512x512", type: "image/png" },
+        ],
+      });
+    } catch {}
+  }
 
   // UI updates shared by the computer and TV layouts
   const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
   const singer = TV ? null : singerControls($("vocals"), cfg.singer_steps, (v) => setVocals(v / 100));
   function showPlaying() {
     window.KaraokeTV?.keepAwake?.(player.playing);  // the app keeps the phone's screen on
+    syncWakeLock();
+    syncMediaSession();
     if (TV) {
       playBtn.innerHTML = icon(player.playing ? "pause" : "play");
       playBtn.dataset.label = player.playing ? "Pause" : "Play";
@@ -3763,13 +4125,33 @@ async function viewPlayer(id) {
       backgrounds?.refresh();
     } catch (e) { if (alive) report(e, "Could not change the background"); }
   }
+  const onWebVisibility = () => {
+    if (!alive) return;
+    syncWakeLock();
+    if (!document.hidden && player.playing) {
+      backdrop.moveTo(player.time);
+      backdrop.play();
+      syncMediaSession();
+    }
+  };
+  if (!TV && !PHONE_APP) document.addEventListener("visibilitychange", onWebVisibility);
+
   cleanup = () => {
     alive = false; onAway = null;
-    try { player.close(); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
-    stopUpNext(); backdrop.close(); backgrounds?.close();
+    if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
+    try { player.close({ keepBridge: handingOff }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
+    stopUpNext(); backdrop.close(); backgrounds?.close(); caster?.close();
     cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
     window.KaraokeTV?.keepAwake?.(false);
+    if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    document.removeEventListener("visibilitychange", onWebVisibility);
     document.removeEventListener("fullscreenchange", showFullScreen);
+    if (ms && !handingOff) {
+      ms.playbackState = "none";
+      for (const act of ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "nexttrack", "previoustrack"]) {
+        try { ms.setActionHandler(act, null); } catch {}
+      }
+    }
     sendState(false, true);
   };
 
@@ -3908,8 +4290,14 @@ async function viewPlayer(id) {
     }
     if (!next || !alive) return false;
     let left = Math.ceil(cfg.autoplay_wait_seconds);
-    const go = () => { stopUpNext(); if (appAway()) return; playNow = next.id; location.hash = `#/play/${next.id}`; };
-    if (!left) { go(); return true; }
+    const go = () => {
+      stopUpNext();
+      if (appAway()) return;
+      handingOff = true;
+      playNow = next.id;
+      location.hash = `#/play/${next.id}`;
+    };
+    if (!left || (!TV && !PHONE_APP && document.hidden)) { go(); return true; }
     const el = document.createElement("div");
     el.className = "up-next";
     el.innerHTML = `<div class="muted small">Next song</div><div class="up-title" dir="auto">${esc(next.title)}</div>
@@ -3957,7 +4345,40 @@ async function viewPlayer(id) {
     if (!player.playing && !player.starting) return;
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
-  function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); sendState(true); }
+  function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); syncMediaSession(); sendState(true); }
+  if (bridge) {
+    bridge.onExternalPause = () => {
+      if (!alive || !player.playing) return;
+      player.pause({ keepBridge: true }); backdrop.pause(); showPlaying(); sendState(true);
+    };
+    bridge.onExternalPlay = () => {
+      if (alive && !player.playing) toggle();
+    };
+  }
+  if (ms) {
+    const bindMs = (act, fn) => { try { ms.setActionHandler(act, fn); } catch {} };
+    bindMs("play", () => { if (alive && !player.playing) toggle(); });
+    bindMs("pause", () => { if (alive && player.playing) toggle(); });
+    bindMs("stop", () => { if (alive && player.playing) toggle(); });
+    bindMs("seekbackward", (d) => { if (alive) seekTo(player.time - (d?.seekOffset || 10)); });
+    bindMs("seekforward", (d) => { if (alive) seekTo(player.time + (d?.seekOffset || 10)); });
+    bindMs("seekto", (d) => { if (alive && d?.seekTime != null) seekTo(d.seekTime); });
+    bindMs("nexttrack", async () => {
+      if (!alive) return;
+      try {
+        const next = await songAfter(id);
+        if (!next || !alive) return;
+        handingOff = true;
+        playNow = next.id;
+        location.hash = `#/play/${next.id}`;
+      } catch (e) { report(e, "Could not skip to the next song"); }
+    });
+    bindMs("previoustrack", () => {
+      if (!alive) return;
+      if (player.time > 3) startOver(); else history.back();
+    });
+    syncMediaSession();
+  }
   // The start of the singing, a few seconds early (Settings → Display: skip the intro).
   const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);
   // Songs come up from silence when they start, and when they start over.
@@ -3993,7 +4414,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
-  const panels = () => [headphones, saving, backgrounds, recorder].filter((p) => p?.isOpen());
+  const panels = () => [headphones, saving, backgrounds, caster, recorder].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -4064,10 +4485,15 @@ async function viewPlayer(id) {
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
     saving = WEB ? null : exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
     backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
+    caster = castPanel(song, $("cast"), $("castPanel"), {
+      bridge, player,
+      pauseLocal: () => { if (player.playing) { player.pause(); backdrop.pause(); showPlaying(); sendState(true); } },
+      getSinger: () => vocalsNow() / 100,
+    });
     const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
     recorder = !canRecord ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
       play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
-    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
+    const open = { hp: headphones, bg: backgrounds, cast: caster, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
@@ -4161,7 +4587,7 @@ async function viewPlayer(id) {
   }
   if (!WEB) {
     stateTimer = setInterval(() => sendState(), 1500);
-    es = new EventSource(`/api/remote/events?screen=${TV ? "tv" : 1}`);
+    es = new EventSource(remoteEventsUrl());
     es.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
       if (m.action === "toggle") toggle();
