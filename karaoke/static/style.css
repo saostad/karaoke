@@ -290,8 +290,10 @@ table.history td, table.history th { text-align: left; padding: 6px; border-bott
 .remote-big { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 12px 0; }
 .remote-big button { min-height: 64px; font-size: 20px; }
 
-#toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex;
-  flex-direction: column; gap: 8px; z-index: 100; width: min(92vw, 520px); }
+#toasts { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 8px; z-index: 100; width: min(92vw, 520px); pointer-events: none; }
+/* On the player screen, keep toasts below the top bar so they never cover the bottom controls. */
+body.stage-mode:not(.tv) #toasts { top: calc(72px + env(safe-area-inset-top)); bottom: auto; }
 .toast { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 14px; box-shadow: 0 6px 24px rgb(0 0 0 / .4); }
 .toast.err { border-color: var(--err); color: #fecaca; }
