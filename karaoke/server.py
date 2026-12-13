@@ -155,7 +155,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             auto_web.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
-                await announcer.start(announce_port, lan_addresses())
+                await announcer.start(
+                    announce_port, lan_addresses(), refresh=lambda: lan_addresses()
+                )
             else:
                 announcer.status = Announcement(ok=False, error="Turned off in Settings")
         try:

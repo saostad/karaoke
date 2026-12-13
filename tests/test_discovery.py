@@ -168,3 +168,33 @@ def test_connect_endpoint_shows_tv_status(service, monkeypatch):
     with TestClient(server.create_app(service, start_pipeline=False, announce_port=8765)) as c:
         tv = c.get("/api/connect").json()["tv"]
         assert not tv["announced"] and tv["error"] == "Turned off in Settings"
+
+
+def test_announcer_refreshes_mdns_when_addresses_change(monkeypatch):
+    _fake_zeroconf(monkeypatch)
+    current = ["192.168.0.187", "100.70.141.50"]
+
+    async def scenario():
+        a = discovery.Announcer()
+        try:
+            await a.start(8765, list(current), refresh=lambda: list(current), refresh_interval=0.02)
+            assert a.status.addresses == ("192.168.0.187", "100.70.141.50")
+            assert FakeAsyncZeroconf.registered[-1].parsed_addresses() == [
+                "192.168.0.187", "100.70.141.50",
+            ]
+
+            current[:] = ["192.168.88.16", "100.70.141.50"]
+            for _ in range(30):
+                if a.status.addresses == ("192.168.88.16", "100.70.141.50"):
+                    break
+                await asyncio.sleep(0.01)
+            assert a.status.addresses == ("192.168.88.16", "100.70.141.50")
+            assert FakeAsyncZeroconf.registered[-1].parsed_addresses() == [
+                "192.168.88.16", "100.70.141.50",
+            ]
+            assert len(FakeAsyncZeroconf.unregistered) == 1
+        finally:
+            await a.stop()
+
+    asyncio.run(scenario())
+    assert FakeAsyncZeroconf.registered == []

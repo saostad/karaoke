@@ -15,15 +15,21 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
@@ -31,6 +37,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -48,6 +55,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
@@ -57,11 +65,15 @@ import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.Collections
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.json.JSONException
 import org.json.JSONObject
@@ -81,6 +93,8 @@ class MainActivity : Activity() {
     private companion object {
         const val LOG = "KaraokeTV"
         const val SHARED = "shared"
+        const val PREF_KNOWN = "known_servers"
+        const val PREF_MANUAL = "manual"
         const val PICK_FILES = 1
         const val ASK_NETWORK = 2
         const val ASK_MIC = 3
@@ -92,20 +106,36 @@ class MainActivity : Activity() {
     private enum class Mode { BUSY, HELP, ADDRESS, BLOCKED }
     private val main = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
+    private lateinit var webContainer: FrameLayout
     private lateinit var panel: FrameLayout
+    private lateinit var panelScroll: ScrollView
     private lateinit var content: LinearLayout
     private lateinit var heading: TextView
     private lateinit var message: TextView
+    private lateinit var statusPill: LinearLayout
+    private lateinit var statusLabel: TextView
     private lateinit var spinner: ProgressBar
     private lateinit var address: EditText
+    private lateinit var savedBox: LinearLayout
+    private lateinit var savedChips: LinearLayout
     private lateinit var buttons: LinearLayout
     private lateinit var connectBtn: Button
     private lateinit var addressBtn: Button
     private lateinit var allowBtn: Button
     private lateinit var carBtn: Button
+    private lateinit var backBtn: Button
     private var mode = Mode.BUSY
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
+    private val serviceCallbacks = mutableListOf<Any>() // API 34+ NsdManager.ServiceInfoCallback
+    private val pendingResolves = ArrayDeque<NsdServiceInfo>() // serialized API <34 resolves
+    private var resolvingLegacy = false
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var cm: ConnectivityManager? = null
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private val lanNetworks = Collections.synchronizedSet(LinkedHashSet<Network>())
+    private val vpnNetworks = Collections.synchronizedSet(LinkedHashSet<Network>())
+    private var lastKnownProbeMs = 0L
     private var connected = false
     private var pageFailed = false // the karaoke page failed to load; keep the panel up
     private var attempt = 0 // ignores late answers from an earlier search
@@ -156,23 +186,37 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (isTv) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R..34) {
+            // Draw the connecting screen's violet backdrop edge-to-edge behind the system bars.
+            @Suppress("DEPRECATION")
+            window.setDecorFitsSystemWindows(false)
+        }
         buildUi()
+        if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+            )
+        }
         // Opened again from the recent apps, Android repeats the old share: don't add it twice.
         val again = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         shared = if (savedInstanceState != null) savedInstanceState.getString(SHARED)
             else if (again) null else sharedText(intent)
-        prefs.edit().remove("server").apply() // older versions stored the last server found
+        prefs.edit().remove("server").apply() // very old versions stored a single non-canonical server
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // Android 13+: Back arrives as a callback, not as a key event.
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
         }
+        watchNetworks()
         if (mayUseNetwork()) search() else askForNetwork()
     }
 
     override fun onResume() {
         super.onResume()
         if (mode == Mode.BLOCKED && mayUseNetwork()) search() // allowed in the phone's settings
+        else if (!connected && mayUseNetwork()) probeKnownServers(attempt, force = true)
     }
 
     /** Back in the app: the page may play again (it waits for OK or ▶; nothing starts by itself). */
@@ -280,9 +324,75 @@ class MainActivity : Activity() {
         recordingSaver.cleanup(cacheDir)
         pendingSaveFile?.delete()
         pendingSaveFile = null
+        unwatchNetworks()
         stopDiscovery()
         web.destroy()
         super.onDestroy()
+    }
+
+    /** Watch Wi-Fi, Ethernet, cellular and VPN (Tailscale) changes so we reconnect automatically. */
+    private fun watchNetworks() {
+        val mgr = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        cm = mgr
+        val req = NetworkRequest.Builder()
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = try { mgr.getNetworkCapabilities(network) } catch (_: Exception) { null }
+                if (caps != null) recordNetworkCaps(network, caps)
+                onNetworkChanged()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                recordNetworkCaps(network, caps)
+                onNetworkChanged()
+            }
+
+            override fun onLost(network: Network) {
+                lanNetworks.remove(network)
+                vpnNetworks.remove(network)
+                main.post { if (!isDestroyed) updateSearchPillText() }
+            }
+        }
+        try {
+            mgr.registerNetworkCallback(req, cb)
+            netCallback = cb
+        } catch (e: Exception) {
+            Log.w(LOG, "could not watch network changes: ${e.message}")
+        }
+    }
+
+    private fun recordNetworkCaps(network: Network, caps: NetworkCapabilities) {
+        val isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        if (isVpn) {
+            vpnNetworks.add(network)
+            lanNetworks.remove(network)
+        } else {
+            vpnNetworks.remove(network)
+            val isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (isLan) lanNetworks.add(network) else lanNetworks.remove(network)
+        }
+    }
+
+    private fun onNetworkChanged() {
+        main.post {
+            if (isDestroyed) return@post
+            updateSearchPillText()
+            if (!connected && mayUseNetwork()) {
+                probeKnownServers(attempt)
+                if (discovery == null && lanNetworks.isNotEmpty()) startDiscovery(attempt)
+            }
+        }
+    }
+
+    private fun unwatchNetworks() {
+        val cb = netCallback ?: return
+        netCallback = null
+        try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        lanNetworks.clear()
+        vpnNetworks.clear()
     }
 
     // ---------- UI ----------
@@ -350,89 +460,178 @@ class MainActivity : Activity() {
             visibility = View.INVISIBLE
         }
 
+        val logoSize = dp(if (isTv) 104 else 88)
         val logo = ImageView(this).apply { setImageResource(R.drawable.logo) }
         val eyebrow = TextView(this).apply {
             text = getString(R.string.app_name)
             isAllCaps = true
-            textSize = 14f
-            letterSpacing = 0.24f
+            textSize = if (isTv) 14f else 12.5f
+            letterSpacing = 0.26f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(color(R.color.gold))
         }
         heading = TextView(this).apply {
-            textSize = if (isTv) 34f else 26f
+            textSize = if (isTv) 34f else 24f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(color(R.color.text))
+            setLineSpacing(0f, 1.15f)
             gravity = Gravity.CENTER
         }
         message = TextView(this).apply {
-            textSize = if (isTv) 18f else 16f
+            textSize = if (isTv) 18f else 15f
             setTextColor(color(R.color.muted))
-            setLineSpacing(0f, 1.3f)
+            setLineSpacing(0f, 1.38f)
             gravity = Gravity.CENTER
         }
         spinner = ProgressBar(this).apply {
             isIndeterminate = true
             indeterminateTintList = ColorStateList.valueOf(color(R.color.gold))
         }
+        statusLabel = TextView(this).apply {
+            textSize = if (isTv) 15f else 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(color(R.color.text))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(color(R.color.pill_bg), dp(22), color(R.color.pill_line), dp(1))
+            setPadding(dp(16), dp(9), dp(18), dp(9))
+            addView(spinner, LinearLayout.LayoutParams(dp(18), dp(18)))
+            addView(statusLabel, wrap().apply { marginStart = dp(10) })
+        }
         address = EditText(this).apply {
-            textSize = 20f
+            textSize = if (isTv) 20f else 17f
             setTextColor(color(R.color.text))
             setHintTextColor(color(R.color.faint))
-            hint = "Server address, as shown on the computer"
+            hint = if (isTv) "192.168.1.10:8765 or Tailscale IP" else "192.168.1.10 or 100.x.y.z"
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             setSingleLine()
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ -> connectManually(); true }
-            setPadding(dp(24), dp(14), dp(24), dp(14))
+            setPadding(dp(20), dp(15), dp(20), dp(15))
             background = StateListDrawable().apply {
                 addState(intArrayOf(android.R.attr.state_focused),
-                    rounded(color(R.color.glass), dp(14), color(R.color.gold), dp(2)))
-                addState(intArrayOf(), rounded(color(R.color.glass), dp(14), color(R.color.glass_line), dp(1)))
+                    rounded(color(R.color.glass), dp(16), color(R.color.gold), dp(2)))
+                addState(intArrayOf(), rounded(color(R.color.glass), dp(16), color(R.color.glass_line), dp(1)))
             }
         }
-        connectBtn = pill("Connect") { connectManually() }
-        addressBtn = pill("Enter the address") { showAddressForm() }
-        allowBtn = pill("Allow") { allowNetwork() }
+        savedChips = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+        }
+        val savedTitle = TextView(this).apply {
+            text = "Saved servers"
+            textSize = 12f
+            isAllCaps = true
+            letterSpacing = 0.14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(color(R.color.faint))
+            gravity = Gravity.CENTER
+        }
+        savedBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            addView(savedTitle, wrap().apply { bottomMargin = dp(8) })
+            addView(savedChips, LinearLayout.LayoutParams(-1, -2))
+            visibility = View.GONE
+        }
+
+        connectBtn = pill("Connect", primary = true) { connectManually() }
+        addressBtn = pill("Enter server address", primary = true) { showAddressForm() }
+        allowBtn = pill("Allow", primary = true) { allowNetwork() }
         // Away from home there is no server, but the songs kept for the car are on the phone.
-        carBtn = pill(getString(R.string.car_songs)) { CarSongsActivity.open(this, null) }
+        carBtn = pill(getString(R.string.car_songs), primary = false) { CarSongsActivity.open(this, null) }
+        backBtn = pill("Back", primary = false) { showHelp() }
+
+        fun btnParams(secondary: Boolean = false): LinearLayout.LayoutParams = if (isTv) {
+            LinearLayout.LayoutParams(-2, -2).apply {
+                if (secondary) marginStart = dp(16)
+            }
+        } else {
+            LinearLayout.LayoutParams(-1, -2).apply {
+                if (secondary) topMargin = dp(12)
+            }
+        }
+
         buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (isTv) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             clipChildren = false // a focused button grows a little past the row
-            addView(connectBtn)
-            addView(addressBtn)
-            addView(allowBtn)
-            addView(carBtn)
+            clipToPadding = false
+            addView(connectBtn, btnParams())
+            addView(addressBtn, btnParams())
+            addView(allowBtn, btnParams())
+            addView(carBtn, btnParams(secondary = true))
+            addView(backBtn, btnParams(secondary = true))
         }
+
+        val colWidth = dp(fitting(if (isTv) 760 else 360))
+        val formWidth = if (isTv) dp(fitting(520)) else -1
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             clipChildren = false
-            addView(logo, LinearLayout.LayoutParams(dp(104), dp(104)))
-            addView(eyebrow, wrap().apply { topMargin = dp(28) })
-            addView(heading, LinearLayout.LayoutParams(dp(fitting(820)), -2).apply { topMargin = dp(8) })
-            addView(message, LinearLayout.LayoutParams(dp(fitting(620)), -2).apply { topMargin = dp(12) })
-            addView(spinner, LinearLayout.LayoutParams(dp(40), dp(40)).apply { topMargin = dp(32) })
-            addView(address, LinearLayout.LayoutParams(dp(fitting(520)), -2).apply { topMargin = dp(32) })
-            addView(buttons, wrap().apply { topMargin = dp(20) })
+            clipToPadding = false
+            addView(logo, LinearLayout.LayoutParams(logoSize, logoSize))
+            addView(eyebrow, wrap().apply { topMargin = dp(if (isTv) 28 else 20) })
+            addView(heading, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            addView(message, LinearLayout.LayoutParams(if (isTv) dp(fitting(620)) else -1, -2).apply {
+                topMargin = dp(10)
+            })
+            addView(statusPill, wrap().apply { topMargin = dp(24) })
+            addView(address, LinearLayout.LayoutParams(formWidth, -2).apply { topMargin = dp(24) })
+            addView(savedBox, LinearLayout.LayoutParams(formWidth, -2).apply { topMargin = dp(16) })
+            addView(buttons, LinearLayout.LayoutParams(if (isTv) -2 else -1, -2).apply {
+                topMargin = dp(24)
+            })
+        }
+
+        val scrollInner = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(content, FrameLayout.LayoutParams(colWidth, -2, Gravity.CENTER))
+        }
+        panelScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            clipToPadding = false
+            clipChildren = false
+            val pad = dp(if (isTv) 36 else 24)
+            setPadding(pad, pad, pad, pad)
+            addView(scrollInner, FrameLayout.LayoutParams(-1, -2))
         }
         panel = FrameLayout(this).apply {
             background = backdrop()
             clipChildren = false
-            addView(content, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            addView(panelScroll, FrameLayout.LayoutParams(-1, -1))
+        }
+        webContainer = FrameLayout(this).apply {
+            setBackgroundColor(color(R.color.bg))
+            addView(web, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(color(R.color.bg))
-            addView(web, FrameLayout.LayoutParams(-1, -1))
+            addView(webContainer, FrameLayout.LayoutParams(-1, -1))
             addView(panel, FrameLayout.LayoutParams(-1, -1))
             if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                // New Androids draw apps under the status bar, the camera and the keyboard.
-                setOnApplyWindowInsetsListener { v, insets ->
+                // Keep the violet panel full-bleed behind system bars; inset only the WebView
+                // and the panel's scrollable content so there is no black strip at the top.
+                setOnApplyWindowInsetsListener { _, insets ->
                     val i = insets.getInsets(WindowInsets.Type.systemBars() or
                         WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                    v.setPadding(i.left, i.top, i.right, i.bottom)
+                    webContainer.setPadding(i.left, i.top, i.right, i.bottom)
+                    val pad = dp(24)
+                    panelScroll.setPadding(i.left + pad, i.top + pad, i.right + pad, i.bottom + pad)
                     WindowInsets.CONSUMED
                 }
             }
@@ -457,28 +656,44 @@ class MainActivity : Activity() {
             glow(color(R.color.glow_gold), 380, 0.5f, 0.36f)))
     }
 
-    /** Rounded TV button: glassy at rest, white with dark text and slightly larger when focused. */
-    private fun pill(label: String, onClick: () -> Unit) = Button(this).apply {
+    /** Rounded pill button: gold primary on phones, crisp glassy secondary, TV focus highlight. */
+    private fun pill(label: String, primary: Boolean, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
-        textSize = 18f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        textSize = if (isTv) 18f else 16f
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        typeface = Typeface.create("sans-serif-medium", if (primary && !isTv) Typeface.BOLD else Typeface.NORMAL)
         stateListAnimator = null
-        minWidth = dp(168)
-        minimumWidth = dp(168)
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(dp(30), dp(13), dp(30), dp(13))
-        background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), rounded(color(R.color.text), dp(28)))
-            addState(intArrayOf(), rounded(color(R.color.glass), dp(28), color(R.color.glass_line), dp(1)))
+        val radius = dp(26)
+        minWidth = dp(if (isTv) 180 else 0)
+        minimumWidth = minWidth
+        minHeight = dp(52)
+        minimumHeight = minHeight
+        setPadding(dp(24), dp(13), dp(24), dp(13))
+        if (primary && !isTv) {
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed), rounded(color(R.color.gold_pressed), radius))
+                addState(intArrayOf(android.R.attr.state_focused), rounded(color(R.color.text), radius))
+                addState(intArrayOf(), rounded(color(R.color.gold), radius))
+            }
+            setTextColor(color(R.color.on_light))
+        } else {
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused), rounded(color(R.color.text), radius))
+                addState(intArrayOf(android.R.attr.state_pressed),
+                    rounded(color(R.color.glass_pressed), radius, color(R.color.glass_line), dp(1)))
+                addState(intArrayOf(), rounded(color(R.color.glass), radius, color(R.color.glass_line), dp(1)))
+            }
+            setTextColor(ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(color(R.color.on_light), color(R.color.text))))
         }
-        setTextColor(ColorStateList(
-            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
-            intArrayOf(color(R.color.on_light), color(R.color.text))))
-        setOnFocusChangeListener { v, focused ->
-            val s = if (focused) 1.07f else 1f
-            v.animate().scaleX(s).scaleY(s).setDuration(160).start()
+        if (isTv) {
+            setOnFocusChangeListener { v, focused ->
+                val s = if (focused) 1.07f else 1f
+                v.animate().scaleX(s).scaleY(s).setDuration(160).start()
+            }
         }
         setOnClickListener { onClick() }
     }
@@ -497,50 +712,116 @@ class MainActivity : Activity() {
     private fun tell(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    private fun updateSearchPillText(override: String? = null) {
+        if (!::statusLabel.isInitialized) return
+        if (override != null) {
+            statusLabel.text = override
+            return
+        }
+        val hasTailscale = vpnNetworks.isNotEmpty() || knownServers().any { ServerAddresses.isTailscale(it) }
+        statusLabel.text = when {
+            hasTailscale -> "Searching Wi-Fi & Tailscale…"
+            else -> "Searching home Wi-Fi…"
+        }
+    }
+
+    private fun rebuildSavedChips() {
+        savedChips.removeAllViews()
+        val saved = knownServers().take(3)
+        savedBox.visibility = if (mode == Mode.ADDRESS && saved.isNotEmpty()) View.VISIBLE else View.GONE
+        for ((index, url) in saved.withIndex()) {
+            val chip = Button(this).apply {
+                text = ServerAddresses.labelFor(url)
+                isAllCaps = false
+                textSize = 14f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                stateListAnimator = null
+                minHeight = dp(42)
+                minimumHeight = dp(42)
+                setPadding(dp(18), dp(8), dp(18), dp(8))
+                setTextColor(color(R.color.text))
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_focused),
+                        rounded(color(R.color.glass_pressed), dp(14), color(R.color.gold), dp(1)))
+                    addState(intArrayOf(android.R.attr.state_pressed),
+                        rounded(color(R.color.glass_pressed), dp(14), color(R.color.glass_line), dp(1)))
+                    addState(intArrayOf(),
+                        rounded(color(R.color.pill_bg), dp(14), color(R.color.pill_line), dp(1)))
+                }
+                setOnClickListener {
+                    address.setText(ServerAddresses.displayAddress(url))
+                    connectManually()
+                }
+            }
+            savedChips.addView(chip, LinearLayout.LayoutParams(-1, -2).apply {
+                if (index > 0) topMargin = dp(8)
+            })
+        }
+    }
+
     /** Update the panel. The search goes on in every mode until the server is found. */
-    private fun setStatus(title: String, text: String, newMode: Mode) {
+    private fun setStatus(title: String, text: String, newMode: Mode, pillText: String? = null) {
         mode = newMode
         heading.text = title
         message.text = text
-        spinner.visibility = if (newMode == Mode.ADDRESS || newMode == Mode.BLOCKED) View.GONE else View.VISIBLE
+        val showSpinner = newMode == Mode.BUSY || newMode == Mode.HELP
+        statusPill.visibility = if (showSpinner) View.VISIBLE else View.GONE
+        if (showSpinner) updateSearchPillText(pillText)
         allowBtn.visibility = if (newMode == Mode.BLOCKED) View.VISIBLE else View.GONE
         address.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         connectBtn.visibility = if (newMode == Mode.ADDRESS) View.VISIBLE else View.GONE
         addressBtn.visibility = if (newMode == Mode.HELP) View.VISIBLE else View.GONE
         carBtn.visibility = if (newMode == Mode.HELP && !isTv) View.VISIBLE else View.GONE
+        backBtn.visibility = if (newMode == Mode.ADDRESS && !isTv) View.VISIBLE else View.GONE
         buttons.visibility = if (newMode == Mode.BUSY) View.GONE else View.VISIBLE
+        rebuildSavedChips()
         when (newMode) {
-            Mode.HELP -> addressBtn.requestFocus()
+            Mode.HELP -> if (isTv) addressBtn.requestFocus()
             Mode.ADDRESS -> address.requestFocus()
             Mode.BLOCKED -> allowBtn.requestFocus()
             Mode.BUSY -> {}
         }
     }
 
-    private fun showPanel(title: String, text: String, newMode: Mode = Mode.BUSY) {
+    private fun showPanel(title: String, text: String, newMode: Mode = Mode.BUSY, pillText: String? = null) {
         connected = false
         panel.animate().cancel()
         panel.alpha = 1f
         panel.visibility = View.VISIBLE
         web.visibility = View.INVISIBLE
-        setStatus(title, text, newMode)
+        setStatus(title, text, newMode, pillText)
     }
 
     /** Still looking after a while: say what to check, and offer typing the address. */
     private fun showHelp() {
-        setStatus("Still looking for the Karaoke server",
-            "Start Karaoke on your computer: its icon is in the menu bar (Mac), next to the " +
-                "clock (Windows) or in the tray (Linux). The computer and $here need to be " +
-                "on the same Wi-Fi or network. $hereStart keeps looking and connects by itself." +
-                if (shared != null) " Then it sends your link." else "", Mode.HELP)
+        val hint = if (isTv) {
+            "Start Karaoke on your computer (menu bar on Mac, next to the clock on Windows, or " +
+                "in the tray on Linux). Make sure the computer and $here are on the same Wi-Fi."
+        } else {
+            "Make sure Karaoke is running on your computer. On home Wi-Fi it connects by itself; " +
+                "over Tailscale, enter your computer's Tailscale address once and $here will " +
+                "reconnect automatically on both networks."
+        }
+        setStatus("Still looking for Karaoke",
+            hint + if (shared != null) " Your shared link will be sent once connected." else "",
+            Mode.HELP)
     }
 
-    /** A last resort for networks that block both ways of finding the server. */
+    /** Enter a Wi-Fi or Tailscale address directly (remembered alongside auto-discovered ones). */
     private fun showAddressForm() {
-        if (address.text.isNullOrBlank()) address.setText(prefs.getString("manual", ""))
-        setStatus("Enter the server's address",
-            "On the computer, open Karaoke's menu → Connect a phone or TV, and type the " +
-                "address shown there. $hereStart keeps looking meanwhile.", Mode.ADDRESS)
+        if (address.text.isNullOrBlank()) {
+            val prefill = prefs.getString(PREF_MANUAL, null)?.takeIf { it.isNotBlank() }
+                ?: knownServers().firstOrNull()?.let { ServerAddresses.displayAddress(it) }
+                ?: ""
+            address.setText(prefill)
+            address.setSelection(address.text.length)
+        }
+        setStatus("Enter server address",
+            "On your computer, open Karaoke's menu → Connect a phone or TV, and enter its " +
+                "Wi-Fi or Tailscale address. Port ${ServerAddresses.DEFAULT_PORT} is used if omitted.",
+            Mode.ADDRESS)
     }
 
     /** The karaoke page has loaded under the panel: fade the panel away. */
@@ -656,6 +937,22 @@ class MainActivity : Activity() {
     }
 
     // ---------- finding the server ----------
+    private fun knownServers(): List<String> =
+        ServerAddresses.decodeList(prefs.getString(PREF_KNOWN, null), prefs.getString(PREF_MANUAL, null))
+
+    private fun saveKnownServers(urls: List<String>) {
+        prefs.edit().putString(PREF_KNOWN, ServerAddresses.encodeList(urls)).apply()
+    }
+
+    private fun probeKnownServers(myAttempt: Int, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastKnownProbeMs < 1500L) return
+        lastKnownProbeMs = now
+        for (base in knownServers()) {
+            check(base, myAttempt, ServerAddresses.displayAddress(base))
+        }
+    }
+
     private fun search(lost: Boolean = false) {
         val myAttempt = ++attempt
         stopDiscovery()
@@ -665,10 +962,9 @@ class MainActivity : Activity() {
             showPanel("Lost the Karaoke server",
                 "Looking for it again. $hereStart reconnects by itself when the server is back.")
         } else {
-            showPanel("Looking for the Karaoke server", waitingText())
+            showPanel("Looking for Karaoke", waitingText())
         }
-        // an address typed by hand on a network where the server can't be found
-        prefs.getString("manual", null)?.let { check("http://$it/", myAttempt, it) }
+        probeKnownServers(myAttempt, force = true)
         startDiscovery(myAttempt)
         startBroadcastSearch(myAttempt)
         main.postDelayed({
@@ -681,11 +977,13 @@ class MainActivity : Activity() {
 
     private fun waitingText() =
         if (shared != null) "Your link is sent as soon as the server is found."
-        else "Make sure Karaoke is running on your computer, on the same network as $here."
+        else if (isTv) "Make sure Karaoke is running on your computer, on the same Wi-Fi as $here."
+        else "Checking your home Wi-Fi and saved Tailscale servers…"
 
-    /** mDNS / DNS-SD: the server announces _karaoke._tcp with its address and port. */
+    /** mDNS / DNS-SD: the server announces _karaoke._tcp with all of its addresses and port. */
     private fun startDiscovery(myAttempt: Int) {
         stopDiscovery()
+        acquireMulticastLock()
         val manager = getSystemService(Context.NSD_SERVICE) as NsdManager
         nsd = manager
         val listener = object : NsdManager.DiscoveryListener {
@@ -699,17 +997,11 @@ class MainActivity : Activity() {
                 Log.e(LOG, "mDNS search failed to stop: $code")
             }
             override fun onServiceFound(info: NsdServiceInfo) {
-                @Suppress("DEPRECATION") // resolveService is the API available on Android 9 TVs
-                manager.resolveService(info, object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(i: NsdServiceInfo, code: Int) {
-                        Log.e(LOG, "could not resolve ${i.serviceName}: $code")
-                    }
-                    override fun onServiceResolved(i: NsdServiceInfo) {
-                        @Suppress("DEPRECATION")
-                        val host = i.host?.hostAddress ?: return
-                        main.post { check("http://$host:${i.port}/", myAttempt, i.serviceName) }
-                    }
-                })
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    watchServiceInfo(manager, info, myAttempt)
+                } else {
+                    main.post { enqueueLegacyResolve(manager, info, myAttempt) }
+                }
             }
         }
         discovery = listener
@@ -721,15 +1013,122 @@ class MainActivity : Activity() {
         }
     }
 
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun watchServiceInfo(manager: NsdManager, info: NsdServiceInfo, myAttempt: Int) {
+        val cb = object : NsdManager.ServiceInfoCallback {
+            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                Log.w(LOG, "could not watch ${info.serviceName}: $errorCode")
+            }
+            override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+                val port = serviceInfo.port
+                if (port <= 0) return
+                // Check every IPv4 address announced (both Wi-Fi and Tailscale if present).
+                val hosts = serviceInfo.hostAddresses
+                    .filterIsInstance<Inet4Address>()
+                    .mapNotNull { it.hostAddress }
+                    .distinct()
+                main.post {
+                    if (myAttempt != attempt || connected) return@post
+                    for (host in hosts) {
+                        check("http://$host:$port/", myAttempt, serviceInfo.serviceName)
+                    }
+                }
+            }
+            override fun onServiceLost() {}
+            override fun onServiceInfoCallbackUnregistered() {}
+        }
+        synchronized(serviceCallbacks) { serviceCallbacks.add(cb) }
+        try {
+            manager.registerServiceInfoCallback(info, Executor { main.post(it) }, cb)
+        } catch (e: Exception) {
+            Log.w(LOG, "registerServiceInfoCallback failed: ${e.message}")
+            synchronized(serviceCallbacks) { serviceCallbacks.remove(cb) }
+        }
+    }
+
+    /** Android 13 and older: resolveService is not re-entrant, so resolve one service at a time. */
+    private fun enqueueLegacyResolve(manager: NsdManager, info: NsdServiceInfo, myAttempt: Int) {
+        if (myAttempt != attempt || connected) return
+        pendingResolves.addLast(info)
+        if (!resolvingLegacy) drainLegacyResolves(manager, myAttempt)
+    }
+
+    private fun drainLegacyResolves(manager: NsdManager, myAttempt: Int) {
+        if (myAttempt != attempt || connected || pendingResolves.isEmpty()) {
+            resolvingLegacy = false
+            return
+        }
+        resolvingLegacy = true
+        val next = pendingResolves.removeFirst()
+        @Suppress("DEPRECATION")
+        manager.resolveService(next, object : NsdManager.ResolveListener {
+            override fun onResolveFailed(i: NsdServiceInfo, code: Int) {
+                Log.e(LOG, "could not resolve ${i.serviceName}: $code")
+                main.post { drainLegacyResolves(manager, myAttempt) }
+            }
+            override fun onServiceResolved(i: NsdServiceInfo) {
+                @Suppress("DEPRECATION")
+                val host = i.host?.hostAddress
+                main.post {
+                    if (host != null && myAttempt == attempt && !connected) {
+                        check("http://$host:${i.port}/", myAttempt, i.serviceName)
+                    }
+                    drainLegacyResolves(manager, myAttempt)
+                }
+            }
+        })
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val lock = multicastLock ?: wifi.createMulticastLock("karaoke-discovery").apply {
+                setReferenceCounted(false)
+                multicastLock = this
+            }
+            if (!lock.isHeld) lock.acquire()
+        } catch (e: Exception) {
+            Log.w(LOG, "could not acquire multicast lock: ${e.message}")
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            multicastLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {}
+    }
+
     private fun stopDiscovery() {
+        releaseMulticastLock()
+        pendingResolves.clear()
+        resolvingLegacy = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            unregisterServiceCallbacks()
+        }
         val l = discovery ?: return
         discovery = null
         try { nsd?.stopServiceDiscovery(l) } catch (e: Exception) { Log.w(LOG, "stop discovery: ${e.message}") }
     }
 
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun unregisterServiceCallbacks() {
+        val cbs = synchronized(serviceCallbacks) {
+            val copy = serviceCallbacks.toList()
+            serviceCallbacks.clear()
+            copy
+        }
+        for (cb in cbs) {
+            val typed = cb as? NsdManager.ServiceInfoCallback ?: continue
+            try { nsd?.unregisterServiceInfoCallback(typed) } catch (_: Exception) {}
+        }
+    }
+
     /**
-     * UDP broadcast: asks "is a Karaoke server here?" every few seconds; the server answers
-     * with its name and port, and the answer comes from its address. Works where mDNS doesn't.
+     * UDP broadcast + periodic known-server probe:
+     * - Broadcasts on both the default route and each active Wi-Fi/Ethernet network (binding the
+     *   socket bypasses Tailscale VPN so home Wi-Fi discovery still works while Tailscale is on).
+     * - Periodically re-checks remembered Wi-Fi and Tailscale addresses so turning on Wi-Fi or
+     *   Tailscale after opening the app reconnects automatically.
      */
     private fun startBroadcastSearch(myAttempt: Int) {
         val port = resources.getInteger(R.integer.discovery_port)
@@ -740,13 +1139,27 @@ class MainActivity : Activity() {
                 DatagramSocket().use { sock ->
                     sock.broadcast = true
                     val buf = ByteArray(2048)
+                    var round = 0
                     while (myAttempt == attempt && !connected) {
+                        round++
+                        if (round > 1 && round % 2 == 0) {
+                            main.post {
+                                if (myAttempt == attempt && !connected) probeKnownServers(myAttempt)
+                            }
+                        }
                         for (target in broadcastAddresses()) {
                             try {
                                 sock.send(DatagramPacket(probe, probe.size, target, port))
                             } catch (e: IOException) {
                                 Log.w(LOG, "broadcast to $target failed: ${e.message}")
                             }
+                        }
+                        // When a VPN (e.g. Tailscale) is active, default-route broadcasts can be
+                        // swallowed by tun0; also probe directly over any active Wi-Fi/Ethernet.
+                        val boundNetworks = synchronized(lanNetworks) { lanNetworks.toList() }
+                        for (net in boundNetworks) {
+                            if (myAttempt != attempt || connected) break
+                            probeLanNetwork(net, probe, port, myAttempt)
                         }
                         val until = SystemClock.elapsedRealtime() + every
                         while (myAttempt == attempt && !connected) {
@@ -764,6 +1177,66 @@ class MainActivity : Activity() {
                 Log.e(LOG, "broadcast search stopped (the mDNS search goes on)", e)
             }
         }
+    }
+
+    /** Send a UDP discovery probe bound explicitly to a non-VPN Wi-Fi/Ethernet network. */
+    private fun probeLanNetwork(network: Network, probe: ByteArray, port: Int, myAttempt: Int) {
+        try {
+            DatagramSocket().use { sock ->
+                network.bindSocket(sock)
+                sock.broadcast = true
+                for (target in broadcastAddressesFor(network)) {
+                    try {
+                        sock.send(DatagramPacket(probe, probe.size, target, port))
+                    } catch (e: IOException) {
+                        Log.w(LOG, "LAN broadcast to $target failed: ${e.message}")
+                    }
+                }
+                val buf = ByteArray(2048)
+                val until = SystemClock.elapsedRealtime() + 450L
+                while (myAttempt == attempt && !connected) {
+                    val left = until - SystemClock.elapsedRealtime()
+                    if (left <= 0) break
+                    sock.soTimeout = left.toInt()
+                    val packet = DatagramPacket(buf, buf.size)
+                    try { sock.receive(packet) } catch (e: SocketTimeoutException) { break }
+                    val found = parseAnswer(packet) ?: continue
+                    main.post { check(found.first, myAttempt, found.second) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(LOG, "LAN-bound broadcast failed: ${e.message}")
+        }
+    }
+
+    private fun broadcastAddressesFor(network: Network): List<InetAddress> {
+        val out = mutableListOf(InetAddress.getByName("255.255.255.255"))
+        try {
+            val props = cm?.getLinkProperties(network)
+            if (props != null) {
+                for (link in props.linkAddresses) {
+                    val addr = link.address as? Inet4Address ?: continue
+                    val prefix = link.prefixLength
+                    if (prefix !in 1..30) continue
+                    val bytes = addr.address
+                    val ip = ((bytes[0].toInt() and 0xFF) shl 24) or
+                        ((bytes[1].toInt() and 0xFF) shl 16) or
+                        ((bytes[2].toInt() and 0xFF) shl 8) or
+                        (bytes[3].toInt() and 0xFF)
+                    val mask = -1 shl (32 - prefix)
+                    val bcast = ip or mask.inv()
+                    out.add(InetAddress.getByAddress(byteArrayOf(
+                        (bcast ushr 24).toByte(),
+                        (bcast ushr 16).toByte(),
+                        (bcast ushr 8).toByte(),
+                        bcast.toByte(),
+                    )))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(LOG, "could not compute broadcast for $network: ${e.message}")
+        }
+        return out.distinct()
     }
 
     /** The network's broadcast addresses (a "255.255.255.255" broadcast alone is dropped by some TVs). */
@@ -821,14 +1294,50 @@ class MainActivity : Activity() {
         connected = true
         stopDiscovery()
         Log.i(LOG, "opening $base ($name)")
+        saveKnownServers(ServerAddresses.mergeKnown(knownServers(), base))
+        learnServerAddresses(base)
         pageFailed = false
-        setStatus("Opening Karaoke", "Connected to $name", Mode.BUSY)
+        setStatus("Opening Karaoke", "Connected to $name", Mode.BUSY, pillText = "Loading songs…")
         web.visibility = View.VISIBLE // loads and draws under the panel; revealPage() fades it in
         server = base
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(address.windowToken, 0) // after typing the address
         openPage()
         web.requestFocus()
+    }
+
+    /**
+     * Ask the connected server for all of its network addresses (/api/connect) so connecting
+     * once on home Wi-Fi also remembers its Tailscale address, and vice versa.
+     */
+    private fun learnServerAddresses(base: String) {
+        val timeout = resources.getInteger(R.integer.connect_timeout_ms)
+        thread(name = "learn-addresses", isDaemon = true) {
+            try {
+                val c = URL(base + "api/connect").openConnection() as HttpURLConnection
+                c.connectTimeout = timeout
+                c.readTimeout = timeout
+                val body = try {
+                    if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() }
+                    else null
+                } finally {
+                    c.disconnect()
+                }
+                if (body != null) {
+                    val discovered = ServerAddresses.parseConnectUrls(body)
+                    if (discovered.isNotEmpty()) {
+                        main.post {
+                            if (isDestroyed) return@post
+                            val merged = ServerAddresses.mergeKnown(knownServers(), base, discovered)
+                            saveKnownServers(merged)
+                            Log.i(LOG, "remembered server addresses: $merged")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(LOG, "could not read server addresses from ${base}api/connect: ${e.message}")
+            }
+        }
     }
 
     /** The server's page for this device; a shared link goes along and is added there. */
@@ -881,21 +1390,33 @@ class MainActivity : Activity() {
     }
 
     private fun connectManually() {
-        val a = address.text.toString().trim().removePrefix("http://").trimEnd('/')
-        if (a.isEmpty() || !a.contains(':')) {
-            message.text = "Type the whole address, with the port after the colon, exactly as " +
-                "the computer shows it under Connect a phone or TV."
+        val raw = address.text.toString().trim()
+        val candidates = ServerAddresses.normalizeManual(raw)
+        if (candidates.isEmpty()) {
+            message.text = "Enter a Wi-Fi IP, Tailscale IP, or hostname — for example " +
+                "192.168.1.10 or 100.70.141.50."
             address.requestFocus()
             return
         }
         val myAttempt = attempt // the search goes on meanwhile
-        setStatus("Connecting…", a, Mode.BUSY)
-        check("http://$a/", myAttempt, a, onFail = { err ->
-            Log.w(LOG, "nothing answered at the typed address $a: $err")
-            setStatus("Can't reach the server",
-                "Nothing answered at $a ($err). Check the address and that Karaoke is running " +
-                    "on the computer. $hereStart keeps looking meanwhile.", Mode.ADDRESS)
-        }, onOk = { prefs.edit().putString("manual", a).apply() })
+        val shown = ServerAddresses.displayAddress(candidates.first())
+        setStatus("Connecting…", shown, Mode.BUSY, pillText = "Trying $shown…")
+        val remaining = AtomicInteger(candidates.size)
+        var firstError: String? = null
+        for (candidate in candidates) {
+            val label = ServerAddresses.displayAddress(candidate)
+            check(candidate, myAttempt, label, onFail = { err ->
+                if (firstError == null) firstError = err
+                if (remaining.decrementAndGet() == 0 && !connected && myAttempt == attempt) {
+                    Log.w(LOG, "nothing answered at the typed address $shown: $firstError")
+                    setStatus("Can't reach the server",
+                        "Nothing answered at $shown ($firstError). Check that Karaoke is running " +
+                            "on your computer and that Wi-Fi or Tailscale is connected.", Mode.ADDRESS)
+                }
+            }, onOk = {
+                prefs.edit().putString(PREF_MANUAL, label).apply()
+            })
+        }
     }
 
     // ---------- remote control keys ----------

@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import socket
+from collections.abc import Callable
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 SERVICE_TYPE = "_karaoke._tcp.local."
 DISCOVERY_PORT = 48765  # UDP; the server's HTTP port can be anything, the answer tells it
 PROBE = b"KARAOKE_DISCOVER"
+REFRESH_INTERVAL = 15.0  # seconds between checks for changed Wi-Fi / Tailscale addresses
 
 DNS_LABEL_MAX = 63  # bytes in one DNS name label (RFC 1035, RFC 6763 instance names)
 NAME_PREFIX = "Karaoke on "
@@ -73,10 +75,27 @@ class Announcer:
         self._info = None
         self._registered = False
         self._udp: asyncio.DatagramTransport | None = None
+        self._refresh_task: asyncio.Task | None = None
         self.status = Announcement(ok=False, error="Not started")
 
-    async def start(self, port: int, addresses: list[str]) -> Announcement:
+    async def start(
+        self,
+        port: int,
+        addresses: list[str],
+        *,
+        refresh: Callable[[], list[str]] | None = None,
+        refresh_interval: float = REFRESH_INTERVAL,
+    ) -> Announcement:
+        await self._announce(port, addresses)
+        if refresh is not None:
+            self._refresh_task = asyncio.create_task(
+                self._refresh_loop(port, refresh, refresh_interval)
+            )
+        return self.status
+
+    async def _announce(self, port: int, addresses: list[str]) -> Announcement:
         if not addresses:
+            await self._stop_mdns()
             self.status = Announcement(ok=False, error="No Wi-Fi address found")
             log.warning("not announcing to TV app: no LAN address",
                         extra={"fallback": True})
@@ -88,7 +107,7 @@ class Announcer:
             name = self._info.name.split("._")[0]  # zeroconf may have renamed it ("-2")
         else:
             problems.append("mDNS announcement failed")
-        broadcast = await self._start_broadcast(port, name)
+        broadcast = self._udp is not None or await self._start_broadcast(port, name)
         if not broadcast:
             problems.append(f"UDP port {DISCOVERY_PORT} is in use")
         self.status = Announcement(ok=mdns or broadcast, name=name, addresses=tuple(addresses),
@@ -97,6 +116,28 @@ class Announcer:
             log.warning("TV discovery works only one way", extra={
                 "fallback": True, "mdns": mdns, "broadcast": broadcast})
         return self.status
+
+    async def _refresh_loop(
+        self,
+        port: int,
+        refresh: Callable[[], list[str]],
+        interval: float,
+    ) -> None:
+        """Re-announce mDNS whenever the computer's Wi-Fi or VPN addresses change."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                current = list(refresh())
+            except Exception as exc:
+                log.warning("could not check network addresses for discovery refresh",
+                            extra={"error": str(exc)})
+                continue
+            if tuple(current) == self.status.addresses:
+                continue
+            log.info("network addresses changed; refreshing TV discovery",
+                     extra={"old": list(self.status.addresses), "new": current})
+            await self._stop_mdns()
+            await self._announce(port, current)
 
     async def _start_mdns(self, port: int, addresses: list[str], name: str) -> bool:
         try:
@@ -138,6 +179,13 @@ class Announcer:
         return self._udp.get_extra_info("sockname")[1] if self._udp is not None else None
 
     async def stop(self) -> None:
+        task, self._refresh_task = self._refresh_task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         udp, self._udp = self._udp, None
         if udp is not None:
             udp.close()

@@ -500,14 +500,20 @@ async function viewLibrary() {
     if (box.innerHTML) { box.innerHTML = ""; return; }
     try {
       const c = await api("/api/connect");
+      const labelHost = (u) => {
+        const h = new URL(u).hostname;
+        const m = /^100\.(\d+)\.\d+\.\d+$/.exec(h);
+        const vpn = m && +m[1] >= 64 && +m[1] <= 127;
+        return vpn ? `${h} (Tailscale)` : h;
+      };
       box.innerHTML = c.urls.length ? `<div class="card row" style="margin-bottom:12px">
         <div class="qr">${c.qrs[0]}</div>
-        <div class="qr-text"><strong>Scan with your phone's camera</strong> (same network as this computer).<br>
+        <div class="qr-text"><strong>Scan with your phone's camera</strong> (same Wi-Fi or Tailscale).<br>
         Or open: <code id="qrUrl">${esc(c.urls[0])}</code><br>
-        ${c.urls.length > 1 ? `<span class="small">This computer is on ${c.urls.length} networks. If the page doesn't open on the phone, try another address:
-          ${c.urls.map((u, i) => `<button class="qr-pick" data-i="${i}" aria-pressed="${!i}">${esc(new URL(u).hostname)}</button>`).join(" ")}</span><br>` : ""}
+        ${c.urls.length > 1 ? `<span class="small">This computer is on ${c.urls.length} networks. Pick an address for home Wi-Fi or Tailscale:
+          ${c.urls.map((u, i) => `<button class="qr-pick" data-i="${i}" aria-pressed="${!i}">${esc(labelHost(u))}</button>`).join(" ")}</span><br>` : ""}
         <span class="muted small">On the phone you can upload songs, sing on the phone itself, or open <b>Remote</b> to control the player on this computer or the TV.</span><br>
-        ${c.tv.announced ? `<span class="small">📺 TV app: open <b>Karaoke</b> on the TV; it finds this server (“${esc(c.tv.name)}”) by itself.</span>`
+        ${c.tv.announced ? `<span class="small">📺 TV & phone app: open <b>Karaoke</b> on Wi-Fi to connect automatically. Once connected, it remembers both home Wi-Fi and Tailscale.</span>`
           : `<span class="notice small">📺 The TV app can't find this server by itself (${esc(c.tv.error)}). On the TV, choose <b>Enter the address</b> and type ${esc(c.urls[0])}</span>`}</div></div>`
         : `<div class="notice">Could not find this computer's Wi-Fi address. Check that you are connected to Wi-Fi.</div>`;
       const picks = box.querySelectorAll(".qr-pick");
