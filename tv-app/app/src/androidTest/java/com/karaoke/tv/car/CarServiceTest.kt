@@ -69,10 +69,19 @@ class CarServiceTest {
     }
 
     @Test fun theCarListsPlaysAndShowsTheLyrics() {
-        val rootItem = on { browser.getLibraryRoot(null) }.get(10, TimeUnit.SECONDS).value!!
-        val songs = on { browser.getChildren(rootItem.mediaId, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        val rootResult = on { browser.getLibraryRoot(null) }.get(10, TimeUnit.SECONDS)
+        val rootItem = rootResult.value!!
+        val tabs = on { browser.getChildren(rootItem.mediaId, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        assertEquals(listOf("Home", "Recents", "Artists", "Library"), tabs.map { it.mediaMetadata.title.toString() })
+        assertTrue(tabs.all { it.mediaMetadata.isBrowsable == true })
+
+        val songs = on { browser.getChildren(CarBrowse.TAB_LIBRARY, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
         assertEquals(listOf("La Prueba", "Segunda"), songs.map { it.mediaMetadata.title.toString() })
         assertTrue(songs.all { it.mediaMetadata.isPlayable == true })
+
+        val recentRoot = on { browser.getLibraryRoot(androidx.media3.session.MediaLibraryService.LibraryParams.Builder().setRecent(true).build()) }.get(10, TimeUnit.SECONDS).value!!
+        val recentItems = on { browser.getChildren(recentRoot.mediaId, 0, 10, null) }.get(10, TimeUnit.SECONDS).value!!
+        assertEquals(1, recentItems.size)
 
         // Android Auto plays a song by its id: the list plays from it on.
         on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare(); browser.play() }

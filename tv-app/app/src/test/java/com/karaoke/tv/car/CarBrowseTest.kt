@@ -1,0 +1,95 @@
+package com.karaoke.tv.car
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** Android Auto tabs, artwork-grid ordering, artist grouping, and startup resumption. */
+class CarBrowseTest {
+    private val root: File = Files.createTempDirectory("car-browse").toFile()
+    @After fun cleanUp() { root.deleteRecursively() }
+
+    private fun song(id: String, title: String, artist: String, duration: Double = 180.0, savedAt: Long = 0L) =
+        Kept(id, title, artist, duration, gone = false, dir = File(root, id), savedAt = savedAt)
+
+    @Test fun storePreservesCatalogOrderNewestFirst() {
+        val store = Store(root)
+        // Catalog lists newest first: "Zebra" before "Alpha"
+        store.setSite("https://karaoke.example.com", null, listOf("s3", "s1", "s2"))
+        store.saved("s2", "Alpha", "Artist A", 120.0, mapOf("song.json" to "\"1\""))
+        store.saved("s1", "Middle", "Artist B", 120.0, mapOf("song.json" to "\"1\""))
+        store.saved("s3", "Zebra", "Artist A", 120.0, mapOf("song.json" to "\"1\""))
+        assertEquals(listOf("s3", "s1", "s2"), store.songs().map { it.id })
+    }
+
+    @Test fun homeShowsRecentlyPlayedFirstThenNewestRemaining() {
+        val songs = listOf(
+            song("s3", "Zebra", "Mahasti"),
+            song("s2", "Bia", "Mahasti"),
+            song("s1", "Aadat", "Siavash"),
+        )
+        // Before anything has been played: newest-first, no section split
+        val initial = CarBrowse.homeEntries(songs, emptyList())
+        assertEquals(listOf("s3", "s2", "s1"), initial.map { it.song.id })
+        assertEquals(listOf(null, null, null), initial.map { it.group })
+
+        // After playing s1: "Recently played" section at top, then "Your songs" newest-first
+        val afterPlay = CarBrowse.homeEntries(songs, listOf("s1"))
+        assertEquals(listOf("s1", "s3", "s2"), afterPlay.map { it.song.id })
+        assertEquals(listOf("Recently played", "Your songs", "Your songs"), afterPlay.map { it.group })
+    }
+
+    @Test fun recentsArtistsAndLibraryOrderCorrectly() {
+        val songs = listOf(
+            song("s3", "Zebra", "Mahasti"),
+            song("s2", "Bia", "mahasti"),
+            song("s1", "Aadat", "Siavash"),
+            song("s4", "Mystery", ""),
+        )
+        // Recents falls back to newest-first when empty, otherwise MRU
+        assertEquals(listOf("s3", "s2", "s1", "s4"), CarBrowse.recents(songs, emptyList()).map { it.id })
+        assertEquals(listOf("s1", "s3"), CarBrowse.recents(songs, listOf("s1", "missing", "s3")).map { it.id })
+
+        // Artists grouped case-insensitively, ordered by song count desc
+        val artists = CarBrowse.artists(songs)
+        assertEquals(listOf("Mahasti", "Siavash", "Unknown artist"), artists.map { it.name })
+        assertEquals(listOf("s3", "s2"), CarBrowse.artistSongs(songs, artists[0].id).map { it.id })
+
+        // Library tab is A-Z
+        assertEquals(listOf("Aadat", "Bia", "Mystery", "Zebra"), CarBrowse.libraryAlphabetical(songs).map { it.title })
+    }
+
+    @Test fun recentHistoryDeduplicatesAndCaps() {
+        var ids = CarBrowse.parseRecents("s1, s2, s1")
+        assertEquals(listOf("s1", "s2"), ids)
+        ids = CarBrowse.recordRecent(ids, "s2")
+        assertEquals(listOf("s2", "s1"), ids)
+        assertEquals("s2,s1", CarBrowse.serializeRecents(ids))
+    }
+
+    @Test fun resumePlanRestoresLastSongAndResetsNearEnd() {
+        val songs = listOf(
+            song("s2", "Second", "A", duration = 200.0),
+            song("s1", "First", "B", duration = 100.0),
+        )
+        assertNull(CarBrowse.resumePlan(emptyList(), "s1", 10_000L))
+
+        // First car start (no history): starts at newest song, position 0
+        val fresh = CarBrowse.resumePlan(songs, null, 0L)!!
+        assertEquals(0, fresh.startIndex)
+        assertEquals(0L, fresh.positionMs)
+
+        // Resumes mid-song
+        val mid = CarBrowse.resumePlan(songs, "s1", 45_000L)!!
+        assertEquals(1, mid.startIndex)
+        assertEquals(45_000L, mid.positionMs)
+
+        // Within 5s of end -> restarts from 0
+        val nearEnd = CarBrowse.resumePlan(songs, "s1", 97_000L)!!
+        assertEquals(1, nearEnd.startIndex)
+        assertEquals(0L, nearEnd.positionMs)
+    }
+}

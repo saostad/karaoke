@@ -62,6 +62,14 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- Lets Android Auto and the steering-wheel Play button resume playback when the car starts. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
         <!-- The songs' pictures for the car's song list (read-only, only those). -->
         <provider
             android:name=".car.CarArt"

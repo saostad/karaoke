@@ -32,8 +32,9 @@ class Sync(private val store: Store, private val web: Web) {
         } catch (e: JSONException) {
             throw CarError("${host(site)} is not a Karaoke web player.", e)
         }
-        store.setSite(site, catalog.optJSONObject("settings"))
-        val there = songIds(catalog)
+        val ordered = songIdList(catalog)
+        store.setSite(site, catalog.optJSONObject("settings"), ordered)
+        val there = ordered.toSet()
         store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
         return catalog
     }
@@ -81,10 +82,11 @@ class Sync(private val store: Store, private val web: Web) {
 
     companion object {
         private val ID = Regex("\\w+")
-        fun songIds(catalog: JSONObject): Set<String> {
+        fun songIdList(catalog: JSONObject): List<String> {
             val songs = catalog.getJSONArray("songs")
-            return (0 until songs.length()).map { songs.getJSONObject(it).getString("id") }.toSet()
+            return (0 until songs.length()).map { songs.getJSONObject(it).getString("id") }
         }
+        fun songIds(catalog: JSONObject): Set<String> = songIdList(catalog).toSet()
     }
 }
 

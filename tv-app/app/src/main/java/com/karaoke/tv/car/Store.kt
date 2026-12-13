@@ -3,6 +3,7 @@ package com.karaoke.tv.car
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A problem the person with the phone can act on; the message says what. */
@@ -10,7 +11,7 @@ class CarError(message: String, cause: Throwable? = null) : Exception(message, c
 
 /** A song kept on the phone for the car. `gone`: no longer on the website (still kept). */
 data class Kept(val id: String, val title: String, val artist: String, val duration: Double,
-                val gone: Boolean, val dir: File) {
+                val gone: Boolean, val dir: File, val savedAt: Long = 0L) {
     val instrumental get() = File(dir, "instrumental.mp3")
     val vocals get() = File(dir, "vocals.mp3")
     val song get() = File(dir, "song.json")
@@ -55,24 +56,34 @@ class Store(private val root: File) {
 
     private fun songsJson() = index.optJSONObject("songs") ?: JSONObject()
 
+    /** Songs in newest-first order: catalog order when synced, else most recently downloaded first. */
     fun songs(): List<Kept> {
         val all = songsJson()
+        val order = mutableMapOf<String, Int>()
+        index.optJSONArray("order")?.let { arr ->
+            for (i in 0 until arr.length()) order[arr.optString(i)] = i
+        }
         return all.keys().asSequence().map { id -> kept(id, all.getJSONObject(id)) }
-            .sortedBy { it.title.lowercase() }.toList()
+            .sortedWith(compareBy<Kept>(
+                { order[it.id] ?: Int.MAX_VALUE },
+                { -(if (it.savedAt > 0L) it.savedAt else it.dir.lastModified()) },
+                { it.title.lowercase() }
+            )).toList()
     }
 
     fun song(id: String): Kept? = songsJson().optJSONObject(id)?.let { kept(id, it) }
 
     private fun kept(id: String, o: JSONObject) = Kept(id, o.optString("title"), o.optString("artist"),
-        o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id))
+        o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id), o.optLong("saved_at", 0L))
 
     fun etag(id: String, file: String): String? =
         songsJson().optJSONObject(id)?.optJSONObject("files")?.optString(file)?.takeIf { it.isNotEmpty() }
 
-    /** The website these songs come from, and its player settings (catalog.json). */
-    @Synchronized fun setSite(site: String, settings: JSONObject?) {
+    /** The website these songs come from, its player settings, and its newest-first song order. */
+    @Synchronized fun setSite(site: String, settings: JSONObject?, order: List<String>? = null) {
         val next = JSONObject(index.toString()).put("site", site)
         if (settings != null) next.put("settings", settings)
+        if (order != null) next.put("order", JSONArray(order))
         write(next)
     }
 
@@ -81,8 +92,10 @@ class Store(private val root: File) {
                             files: Map<String, String>) {
         val next = JSONObject(index.toString())
         val songs = next.optJSONObject("songs") ?: JSONObject().also { next.put("songs", it) }
+        val prevSavedAt = songs.optJSONObject(id)?.optLong("saved_at", 0L)?.takeIf { it > 0L }
         songs.put(id, JSONObject().put("title", title).put("artist", artist)
-            .put("duration", duration).put("files", JSONObject(files)))
+            .put("duration", duration).put("saved_at", prevSavedAt ?: System.currentTimeMillis())
+            .put("files", JSONObject(files)))
         write(next)
     }
 
