@@ -178,8 +178,8 @@ async function route() {
   // Full screen is the player's; it stays on when a phone switches to another song, and when a
   // song ended by itself: the next one is chosen from the list in between.
   const between = songEnded && (navBase === "#/" || navBase === "#/library");
-  if (document.fullscreenElement && !hash.startsWith("#/play/") && !between) {
-    document.exitFullscreen().catch((e) => report(e, "Could not leave full screen"));
+  if (fsElement() && !hash.startsWith("#/play/") && !between) {
+    fsExit().catch((e) => report(e, "Could not leave full screen"));
   }
   window.karaokeBack = () => false;
   if (TV && (hash === "#/" || hash === "#")) {
@@ -236,6 +236,20 @@ const SCREEN_NAME = (() => {
   if (/Windows/i.test(ua)) return "Windows Browser";
   return "Web Browser";
 })();
+// Full screen: the standard API, or Safari's webkit one (an iPad, an older Mac). An iPhone's
+// Safari has neither for a page: there, Karaoke fills the screen once added to the Home Screen.
+const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+const fsEnabled = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+function fsEnter() {
+  const el = document.documentElement;
+  return el.requestFullscreen ? el.requestFullscreen() : Promise.resolve(el.webkitRequestFullscreen());
+}
+function fsExit() {
+  return document.exitFullscreen ? document.exitFullscreen() : Promise.resolve(document.webkitExitFullscreen());
+}
+// Opened from the Home Screen (an installed web app): no browser bars, so already full screen.
+const INSTALLED = matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches
+  || navigator.standalone === true;
 // display=1: the TV app and the Karaoke computer, which a phone's "On TV" can send a song to.
 const remoteEventsUrl = () =>
   `/api/remote/events?screen=${TV ? "tv" : 1}&id=${encodeURIComponent(SCREEN_ID)}&name=${encodeURIComponent(SCREEN_NAME)}${BIG_SCREEN ? "&display=1" : ""}`;
@@ -3894,6 +3908,11 @@ async function viewPlayer(id) {
       <div class="hp-panel" id="exPanel" hidden></div>
       <div class="hp-panel" id="bgPanel" hidden></div>
       <div class="hp-panel" id="recPanel" hidden></div>
+      <div class="hp-panel" id="fsPanel" hidden>
+        <h3>Full screen</h3>
+        <p class="muted small">Safari on iPhone can't hide its bars for a web page. To fill the whole screen,
+          add Karaoke to your Home Screen: tap Share, then <b>Add to Home Screen</b>, and open Karaoke from there.</p>
+      </div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
         <button class="play-btn" id="play" disabled>▶</button>
@@ -3907,7 +3926,7 @@ async function viewPlayer(id) {
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
         <button class="fs-btn" id="auto">${icon("next")}</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
-        <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
+        <button class="fs-btn" id="fs" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}></button>
       </div>
     </div>
   </div>`;
@@ -3923,7 +3942,7 @@ async function viewPlayer(id) {
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
   let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, recorder = null;
-  let handingOff = false, wakeLock = null;
+  let handingOff = false, wakeLock = null, fsHelp = null;
   player.setVocals(savedVocals);
 
   // Screen Wake Lock (keeps screen awake while actively watching lyrics; locking the phone still
@@ -4030,6 +4049,7 @@ async function viewPlayer(id) {
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     document.removeEventListener("visibilitychange", onWebVisibility);
     document.removeEventListener("fullscreenchange", showFullScreen);
+    document.removeEventListener("webkitfullscreenchange", showFullScreen);
     if (ms && !handingOff) {
       ms.playbackState = "none";
       for (const act of ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "nexttrack", "previoustrack"]) {
@@ -4298,7 +4318,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
-  const panels = () => [headphones, saving, backgrounds, recorder].filter((p) => p?.isOpen());
+  const panels = () => [headphones, saving, backgrounds, recorder, fsHelp].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -4312,12 +4332,14 @@ async function viewPlayer(id) {
     else if (player.playing) stage.classList.add("idle");
   }
   function toggleFullScreen() {
-    if (!document.fullscreenEnabled) { toast("This browser can't show the player in full screen.", "err"); return; }
-    (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())
-      .catch((e) => report(e, "Full screen not available"));
+    if (!fsEnabled()) {  // an iPhone: how to get there (Add to Home Screen)
+      if (fsHelp) fsHelp.toggle(); else toast("This browser can't show the player in full screen.", "err");
+      return;
+    }
+    (fsElement() ? fsExit() : fsEnter()).catch((e) => report(e, "Full screen not available"));
   }
   function showFullScreen() {
-    const on = !!document.fullscreenElement;
+    const on = !!fsElement();
     $("fs").innerHTML = icon(on ? "windowed" : "fullscreen");
     $("fs").title = `${on ? "Exit full screen" : "Full screen"} (F)`;
     $("fs").setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
@@ -4372,7 +4394,11 @@ async function viewPlayer(id) {
     const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
     recorder = !canRecord ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
       play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
-    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
+    const fsPanel = $("fsPanel");
+    fsHelp = fsEnabled() ? null : { isOpen: () => !fsPanel.hidden, hide: () => { fsPanel.hidden = true; },
+      toggle: () => { fsPanel.hidden = !fsPanel.hidden; } };
+    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }),
+      ...(fsHelp && { fs: fsHelp }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
@@ -4381,6 +4407,7 @@ async function viewPlayer(id) {
     };
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
+    document.addEventListener("webkitfullscreenchange", showFullScreen);
     let touch = false, at = "";
     stage.onpointerdown = (e) => { touch = e.pointerType === "touch"; };
     // Give the keyboard back to the player after a button or slider was used with the mouse.

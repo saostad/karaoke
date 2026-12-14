@@ -353,6 +353,10 @@ the button at the bottom right for full screen (Esc leaves it). Space plays/paus
 5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the
 screen (Settings → Display → Hide player controls).
 
+An iPhone's Safari can't show a web page in full screen; there the full-screen button explains
+the way to get it: **Share → Add to Home Screen**, then open Karaoke from the Home Screen. It
+opens without Safari's bars, over the whole screen.
+
 A song starts 10 seconds before the singer comes in, not at the beginning of a long intro, and
 **Start over** goes back there; ⏪ still goes into the intro. The music fades in over the first 3
 of those seconds, so it doesn't start loud; the other 7 are for everyone to get ready.
