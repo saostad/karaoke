@@ -33,6 +33,7 @@ async function song() {
     async resume() { this.currentTime; this.on = true; }
     close() {}
     createGain() { return { gain: param(), connect() {}, disconnect() {} }; }
+    createDelay() { return { delayTime: param(), connect() {}, disconnect() {} }; }
     createBufferSource() {
       const s = { connect() {}, stop() { s.end = -1; }, start: (when, offset, length) => {
         if (when < this.currentTime) log.late++;

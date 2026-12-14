@@ -93,6 +93,7 @@ const out = {};
       destination: { kind: "dest" },
       async resume() {},
       createGain: gainNode,
+      createDelay: () => ({ delayTime: { value: 0 }, connect() {}, disconnect() {} }),
       createBuffer: (ch, n, rate) => {
         const d = Array.from({ length: ch }, () => new Float32Array(n));
         return { length: n, duration: n / rate, sampleRate: rate, copyToChannel: (a, c) => d[c].set(a), getChannelData: (c) => d[c] };

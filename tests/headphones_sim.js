@@ -25,6 +25,7 @@ if (process.argv[3] === "pick") {
     get currentTime() { return this.timeAt(wall); }
     getOutputTimestamp() { return { contextTime: this.timeAt(wall) - this.latency, performanceTime: wall }; }
     createGain() { return { gain: { value: 1 }, connect() {} }; }
+    createDelay() { return { delayTime: { value: 0 }, connect() {} }; }
     createBufferSource() {
       const ctx = this, segments = [];  // [context time, song position, rate]
       const s = { connect() {}, stopped: false, stop() { s.stopped = true; },
