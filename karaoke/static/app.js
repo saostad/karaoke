@@ -3939,7 +3939,7 @@ async function viewPlayer(id) {
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
-        <button class="fs-btn" id="auto">${icon("next")}</button>
+        <button class="auto-switch" id="auto"><span class="auto-track" aria-hidden="true"><i></i></span>Autoplay</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
         <button class="fs-btn" id="fs" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}></button>
       </div>
