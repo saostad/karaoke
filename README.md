@@ -380,6 +380,13 @@ filters included), and after the last one the first. Its name shows for a few se
 Settings → Display sets how it starts and how long to wait. It works on the web player and in
 the phone app too.
 
+**Playlists** (in the menu) are your own lists of songs, kept on the phone or computer you make
+them on (in its browser, or in the phone app), never on the server: on the web player they are
+your visitors' own. Add a song with **＋** next to it (Library, Search) or in the player, where
+you tick the playlists it goes in or name a new one. A playlist plays from the top or shuffled,
+and autoplay goes on down it; its songs can be moved up and down or taken out, and the playlist
+renamed or deleted. A song the library no longer has stays in the list as not available.
+
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
 and only the next lines stay, dimmed (both times are in Settings → Display).
 

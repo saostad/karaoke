@@ -124,6 +124,8 @@ const routes = [
   [/^#\/?$/, viewHome],
   [/^#\/search$/, viewSearch],
   [/^#\/library(?:\?(.*))?$/, viewLibrary],
+  [/^#\/playlists$/, viewPlaylists],
+  [/^#\/playlist\/(\w+)$/, viewPlaylist],
   [/^#\/play\/(\w+)$/, viewPlayer],
   [/^#\/edit\/(\w+)$/, viewEditor],
   [/^#\/settings$/, viewSettings],
@@ -205,7 +207,7 @@ async function route() {
   }
   for (const [re, view] of routes) {
     const m = hash.match(re);
-    if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer].includes(view)) break;
+    if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer, viewPlaylists, viewPlaylist].includes(view)) break;
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
         if (!e.status && seq === routeSeq) {
@@ -433,12 +435,13 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
       <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
     </div>`;
-  return `<div class="song${last ? " last" : ""}" data-id="${s.id}">
+  const toList = playable ? `<button class="icon-btn" data-act="playlist" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>` : "";
+  return `<div class="song${last ? " last" : ""}" data-id="${s.id}" data-title="${esc(s.title)}" data-artist="${esc(s.artist || "")}">
     ${playable ? `<a class="song-hit" href="#/play/${s.id}">${info}</a>` : `<div class="song-hit">${info}</div>`}
     <div class="song-acts">
-      ${WEB ? `<a class="btn icon-btn primary" href="#/play/${s.id}">▶ Sing</a>`
+      ${WEB ? `${toList}<a class="btn icon-btn primary" href="#/play/${s.id}">▶ Sing</a>`
         : `${!playable ? `<span class="badge ${s.status}">${esc(s.status)}</span>` : ""}
-           ${playable ? `<a class="btn icon-btn primary" href="#/play/${s.id}" title="Sing on this device">▶ Sing</a>`
+           ${toList}${playable ? `<a class="btn icon-btn primary" href="#/play/${s.id}" title="Sing on this device">▶ Sing</a>`
              : `<button class="icon-btn" data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
            ${playable && !BIG_SCREEN ? `<button class="icon-btn tv-only" data-act="tv" title="Play on the TV" aria-label="Play on the TV">📺</button>` : ""}
            <a class="btn icon-btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
@@ -646,6 +649,7 @@ function wireSongListActions(container, warningsOpen, onRefresh) {
     if (!row) return;
     const id = row.dataset.id;
     if (btn.dataset.act === "tv") { playOnScreen(id); return; }
+    if (btn.dataset.act === "playlist") { addToPlaylist({ id, title: row.dataset.title, artist: row.dataset.artist }); return; }
     if (btn.dataset.act === "warnings") {
       const open = !warningsOpen.has(id);
       if (open) warningsOpen.add(id); else warningsOpen.delete(id);
@@ -665,6 +669,206 @@ function wireSongListActions(container, warningsOpen, onRefresh) {
       onRefresh();
     } catch (e) { report(e, "Action failed"); }
   });
+}
+
+// ---------- playlists ----------
+// Kept on this device only (localStorage of this browser or app), never on the server: each one
+// is { id, name, songs: [{ id, title, artist }] }. A song's title and singer are kept with it, so
+// one that this server or the web player doesn't have (any more) still shows, as not available.
+function playlistsGet() {
+  try {
+    const list = JSON.parse(localStorageGet("playlists", "[]"));
+    return Array.isArray(list) ? list.filter((p) => p && typeof p.id === "string" && Array.isArray(p.songs)) : [];
+  } catch (e) { console.warn("[karaoke] playlists unreadable", e); return []; }
+}
+function playlistsSave(list) {
+  try { localStorage.setItem("karaoke.playlists", JSON.stringify(list)); }
+  catch (e) { report(e, "Could not save the playlists on this device"); }
+}
+function playlistNew(name, songs = []) {
+  const list = playlistsGet();
+  const p = { id: Math.random().toString(36).slice(2, 10), name: name.trim().slice(0, 60) || `Playlist ${list.length + 1}`, songs };
+  playlistsSave([...list, p]);
+  return p;
+}
+function playlistUpdate(id, change) {
+  const list = playlistsGet(), p = list.find((x) => x.id === id);
+  if (!p) return null;
+  change(p);
+  playlistsSave(list);
+  return p;
+}
+const songRef = (s) => ({ id: s.id, title: s.title || "", artist: s.artist || "" });
+
+// "Add to playlist" (＋ next to a song, and in the player): tick the playlists it is in.
+function addToPlaylist(song) {
+  document.querySelector("dialog.pl-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.className = "pl-dialog";
+  const draw = () => {
+    const lists = playlistsGet();
+    dlg.innerHTML = `<form method="dialog">
+      <h3>Add to playlist</h3>
+      <div class="muted small pl-song" dir="auto">${esc(song.title)}${song.artist ? ` · ${esc(song.artist)}` : ""}</div>
+      <div class="pl-choices">${lists.map((p) => `<label class="pl-choice">
+          <input type="checkbox" data-pl="${p.id}" ${p.songs.some((x) => x.id === song.id) ? "checked" : ""}>
+          <span class="pl-name" dir="auto">${esc(p.name)}</span><span class="muted small">${p.songs.length}</span></label>`).join("")
+        || `<div class="muted small">No playlists yet: name your first one.</div>`}</div>
+      <div class="pl-new"><input id="plName" maxlength="60" placeholder="New playlist" autocomplete="off" dir="auto">
+        <button type="button" class="primary" id="plCreate">Create</button></div>
+      <div class="pl-foot"><span class="muted small">Kept on this device only.</span><button value="done">Done</button></div>
+    </form>`;
+  };
+  draw();
+  dlg.addEventListener("change", (ev) => {
+    const box = ev.target.closest("[data-pl]");
+    if (!box) return;
+    playlistUpdate(box.dataset.pl, (p) => {
+      p.songs = p.songs.filter((x) => x.id !== song.id);
+      if (box.checked) p.songs.push(songRef(song));
+    });
+  });
+  const create = () => {
+    const name = dlg.querySelector("#plName").value;
+    const p = playlistNew(name, [songRef(song)]);
+    toast(`Added to “${p.name}”.`);
+    draw();
+  };
+  dlg.addEventListener("click", (ev) => { if (ev.target.id === "plCreate") create(); });
+  dlg.addEventListener("keydown", (ev) => {
+    ev.stopPropagation();  // the player's keys (space: play) are not for this box
+    if (ev.key === "Enter" && ev.target.id === "plName") { ev.preventDefault(); create(); }
+  });
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });  // outside the box
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// A playlist's songs as this server (or the web player) has them; missing ones: { gone: true }.
+async function playlistSongs(p) {
+  const { songs } = await api("/api/songs");
+  const byId = new Map(songs.map((s) => [s.id, s]));
+  return p.songs.map((ref) => {
+    const s = byId.get(ref.id);
+    return s && s.status === "ready" ? s : { ...ref, notices: [], gone: true };
+  });
+}
+// Play the playlist from its first song (or shuffled): autoplay goes on down the playlist.
+function playPlaylist(songs, shuffle = false) {
+  const ready = songs.filter((s) => !s.gone);
+  if (!ready.length) { toast("None of this playlist's songs can play here.", "err"); return; }
+  const order = shuffle ? ready.map((s) => [Math.random(), s]).sort((a, b) => a[0] - b[0]).map((x) => x[1]) : ready;
+  keepPlayOrder(order);
+  if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
+  playSong(order[0].id);
+}
+const playlistLength = (songs) => fmt(songs.reduce((t, s) => t + (s.gone ? 0 : s.duration || 0), 0));
+
+async function viewPlaylists() {
+  const draw = async () => {
+    const lists = playlistsGet();
+    let songs = [];
+    try { songs = (await api("/api/songs")).songs; } catch (e) { report(e, "Could not load the songs"); }
+    const byId = new Map(songs.map((s) => [s.id, s]));
+    $app.innerHTML = `
+      <div class="lib-bar"><h1 class="lib-title">Playlists <span class="lib-count">${lists.length || ""}</span></h1>
+        <span class="spacer"></span><button class="lib-btn primary" id="plNew">${icon("add")} New playlist</button></div>
+      <p class="muted small">Your own lists of songs, kept on this device only (in ${PHONE_APP ? "this app" : "this browser"}).
+        Add songs with ${icon("add")} next to a song, or in the player.</p>
+      <div class="pl-new" id="plNewBox" hidden><input id="plName" maxlength="60" placeholder="Playlist name" autocomplete="off" dir="auto">
+        <button class="primary" id="plCreate">Create</button></div>
+      <div class="pl-grid">${lists.map((p) => {
+        const first = p.songs.map((r) => byId.get(r.id)).find(Boolean);
+        return `<a class="pl-card" href="#/playlist/${p.id}">
+          <span class="pl-art" style="${first ? artStyle(first) : artStyle({ id: p.id, title: p.name })}">${icon("playlist")}${first ? artImg(first) : ""}</span>
+          <span class="pl-info"><b dir="auto">${esc(p.name)}</b><span class="muted small">${p.songs.length} song${p.songs.length === 1 ? "" : "s"}</span></span>
+          <button class="pl-play" data-pl-play="${p.id}" title="Play" aria-label="Play ${esc(p.name)}" ${p.songs.length ? "" : "disabled"}>${icon("play")}</button>
+        </a>`;
+      }).join("") || `<div class="card muted">No playlists yet. Make one with <b>New playlist</b>, or with ${icon("add")} next to any song.</div>`}</div>`;
+    const box = document.getElementById("plNewBox"), name = document.getElementById("plName");
+    document.getElementById("plNew").onclick = () => { box.hidden = false; name.focus(); };
+    const create = () => { const p = playlistNew(name.value); location.hash = `#/playlist/${p.id}`; };
+    document.getElementById("plCreate").onclick = create;
+    name.onkeydown = (ev) => { if (ev.key === "Enter") create(); };
+    $app.querySelectorAll("[data-pl-play]").forEach((b) => b.onclick = async (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const p = playlistsGet().find((x) => x.id === b.dataset.plPlay);
+      if (p) playPlaylist(p.songs.map((r) => byId.get(r.id)?.status === "ready" ? byId.get(r.id) : { ...r, gone: true }));
+    });
+  };
+  await draw();
+}
+
+async function viewPlaylist(id) {
+  let p = playlistsGet().find((x) => x.id === id);
+  if (!p) { $app.innerHTML = `<div class="notice">This playlist isn't on this device. <a href="#/playlists">All playlists</a></div>`; return; }
+  let songs = await playlistSongs(p), renaming = false;
+  const draw = () => {
+    const ready = songs.filter((s) => !s.gone);
+    keepPlayOrder(ready);  // a song opened from here: autoplay goes on down the playlist
+    $app.innerHTML = `
+      <a class="muted small pl-back" href="#/playlists">← Playlists</a>
+      <div class="pl-head">
+        <span class="pl-art big" style="${ready[0] ? artStyle(ready[0]) : artStyle({ id: p.id, title: p.name })}">${icon("playlist")}${ready[0] ? artImg(ready[0]) : ""}</span>
+        <div class="pl-head-info">
+          ${renaming ? `<div class="pl-new"><input id="plRename" maxlength="60" value="${esc(p.name)}" dir="auto"><button class="primary" id="plRenameOk">Save</button></div>`
+            : `<h1 class="lib-title" dir="auto">${esc(p.name)}</h1>`}
+          <div class="muted small">${songs.length} song${songs.length === 1 ? "" : "s"}${ready.length ? ` · ${playlistLength(songs)}` : ""} · on this device</div>
+          <div class="pl-acts">
+            <button class="lib-btn primary" data-pl="play" ${ready.length ? "" : "disabled"}>${icon("play")} Play</button>
+            <button class="lib-btn" data-pl="shuffle" ${ready.length > 1 ? "" : "disabled"}>🔀 Shuffle</button>
+            <button class="lib-btn" data-pl="rename">✎ Rename</button>
+            <button class="lib-btn" data-pl="delete">✕ Delete</button>
+          </div>
+        </div>
+      </div>
+      <div class="songs">${songs.map((s, i) => `<div class="song pl-row${s.gone ? " gone" : ""}" data-i="${i}">
+          ${s.gone ? `<div class="song-hit">${songPic(s)}<div class="info"><div class="title" dir="auto">${esc(s.title || "A song")}</div>
+              <div class="muted small" dir="auto">${esc(s.artist || "")}${s.artist ? " · " : ""}not available here</div></div></div>`
+            : `<a class="song-hit" href="#/play/${s.id}">${songPic(s)}<div class="info"><div class="title" dir="auto">${esc(s.title)}</div>
+              <div class="muted small" dir="auto">${[s.artist, s.duration ? fmt(s.duration) : ""].filter(Boolean).map(esc).join(" · ")}</div></div></a>`}
+          <div class="song-acts">
+            <button class="icon-btn" data-move="-1" ${i ? "" : "disabled"} title="Move up" aria-label="Move up">↑</button>
+            <button class="icon-btn" data-move="1" ${i < songs.length - 1 ? "" : "disabled"} title="Move down" aria-label="Move down">↓</button>
+            <button class="icon-btn danger" data-remove title="Take out of the playlist" aria-label="Take out of the playlist">✕</button>
+          </div></div>`).join("")
+        || `<div class="card muted">No songs yet. Add some with ${icon("add")} next to a song in <a href="#/library">Library</a> or <a href="#/search">Search</a>, or in the player.</div>`}</div>`;
+    if (renaming) {
+      const input = document.getElementById("plRename");
+      input.focus(); input.select();
+      const save = () => { p = playlistUpdate(id, (x) => { x.name = input.value.trim().slice(0, 60) || x.name; }) || p; renaming = false; draw(); };
+      document.getElementById("plRenameOk").onclick = save;
+      input.onkeydown = (ev) => { if (ev.key === "Enter") save(); if (ev.key === "Escape") { renaming = false; draw(); } };
+    }
+  };
+  const save = (change) => { p = playlistUpdate(id, change) || p; };
+  $app.onclick = (ev) => {
+    const act = ev.target.closest("[data-pl]")?.dataset.pl;
+    if (act === "play") playPlaylist(songs);
+    else if (act === "shuffle") playPlaylist(songs, true);
+    else if (act === "rename") { renaming = true; draw(); }
+    else if (act === "delete") {
+      if (!confirm(`Delete the playlist “${p.name}”? (The songs stay in the library.)`)) return;
+      playlistsSave(playlistsGet().filter((x) => x.id !== id));
+      location.hash = "#/playlists";
+    }
+    const row = ev.target.closest(".pl-row");
+    const btn = ev.target.closest("[data-move], [data-remove]");
+    if (!row || !btn) return;
+    ev.preventDefault();
+    const i = Number(row.dataset.i);
+    if (btn.dataset.move) {
+      const j = i + Number(btn.dataset.move);
+      [songs[i], songs[j]] = [songs[j], songs[i]];
+      save((x) => { [x.songs[i], x.songs[j]] = [x.songs[j], x.songs[i]]; });
+    } else {
+      songs.splice(i, 1);
+      save((x) => { x.songs.splice(i, 1); });
+    }
+    draw();
+  };
+  draw();
 }
 
 const fmtBytes = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
@@ -3279,6 +3483,8 @@ const ICON = {
   filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
+  add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+  playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
   rew: "M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z",
@@ -3914,6 +4120,7 @@ async function viewPlayer(id) {
       <a class="btn" href="#/">←</a>
       <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
         <div class="muted small" title="Where these lyrics came from">${esc(provenance(song.lyrics))}</div></div>
+      <button class="btn" id="plAdd" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>
       ${WEB ? "" : `<a class="btn" href="#/edit/${id}">✎ Lyrics</a>`}
     </div>
     <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
@@ -4432,6 +4639,7 @@ async function viewPlayer(id) {
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
+    $("plAdd").onclick = () => addToPlaylist(song);
     stage.querySelector(".stage-top a[href='#/']").onclick = (e) => {
       if (recorder?.unsaved() && !confirm("Leave this song? Your recording isn't downloaded, so it will be lost.")) e.preventDefault();
     };
