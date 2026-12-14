@@ -1587,7 +1587,10 @@ class StemPlayer {
     this.gainI = this.ctx.createGain(); this.gainV = this.ctx.createGain();
     // All of it, for a fade-in: music and voice, whatever the Singer slider says.
     this.gainAll = this.ctx.createGain();
-    this.gainAll.connect(this.bridge ? this.bridge.master : this.ctx.destination);
+    // Screen mirroring (AirPlay) shows the picture late: the sound waits as long, this.lag seconds.
+    this.lag = 0; this.lagNode = this.ctx.createDelay(10);
+    this.gainAll.connect(this.lagNode);
+    this.lagNode.connect(this.bridge ? this.bridge.master : this.ctx.destination);
     this.gainI.connect(this.gainAll); this.gainV.connect(this.gainAll);
     this.fadeIn = 0;  // seconds: the next start comes up from silence (once)
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
@@ -1596,6 +1599,21 @@ class StemPlayer {
     this.headphones = null;  // a HeadphoneMix while the singer uses headphones
     this.taking = null;  // a VoiceTake while the singer is recorded
     this.mine = null;  // the singer's recording, played with the song: { buffer, shift (s), input }
+    this.outside = null;  // an <audio> playing the song elsewhere (AirPlay): its clock is the song's
+  }
+  setLag(s) { this.lag = Math.max(0, Math.min(10, s)); this.lagNode.delayTime.value = this.lag; }
+  // AirPlay: `el` plays the song on the TV from `t`, and the lyrics follow it; null: here again.
+  useOutside(el, t = this.time) {
+    if (this.playing) this.pause({ keepBridge: true });
+    if (this.outside) { this.outside.onplay = this.outside.onpause = this.outside.onended = null; this.outside.pause(); }
+    this.outside = el;
+    this.offset = Math.max(0, Math.min(t, (this.duration || Infinity) - 0.1));
+    if (!el) return;
+    if (Math.abs(el.currentTime - this.offset) > 0.3) el.currentTime = this.offset;
+    // Played or paused from the TV, the lock screen or Control Center.
+    el.onpause = () => { if (this.outside === el && this.playing && el.paused) { this.playing = false; this.offset = el.currentTime; this.onOutsidePause?.(); } };
+    el.onplay = () => { if (this.outside === el && !this.playing && !el.paused) { this.playing = true; this.onOutsidePlay?.(); } };
+    el.onended = () => { if (this.outside === el) { this.playing = false; this.offset = 0; this.onended?.(); } };
   }
   async download(urls, tell) {  // { track: its MP3 file }; tell(track, bytes so far, all bytes)
     const keys = Object.keys(urls);
@@ -1625,7 +1643,10 @@ class StemPlayer {
       [k, await this.ctx.decodeAudioData(buf)])));
     this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
   }
-  get time() { return Math.max(0, this.playing ? this.ctx.currentTime - this.startedAt : this.offset); }
+  get time() {
+    if (this.outside) return this.playing ? this.outside.currentTime : this.offset;
+    return Math.max(0, this.playing ? this.ctx.currentTime - this.startedAt : this.offset);
+  }
   setVocals(v) { this.gainV.gain.value = v; }
   // The sound starts at `at` (the audio clock): full, or from silence over this.fadeIn seconds.
   rampUp(at) {
@@ -1637,6 +1658,13 @@ class StemPlayer {
   }
   async play() {
     if (this.playing) return;
+    if (this.outside) {
+      const el = this.outside;
+      if (Math.abs(el.currentTime - this.offset) > 0.3) el.currentTime = this.offset;
+      this.playing = true;
+      try { await el.play(); } catch (e) { this.playing = false; throw e; }
+      return;
+    }
     if (this.bridge) await this.bridge.ensurePlaying();
     else if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
@@ -1657,7 +1685,7 @@ class StemPlayer {
       s.start(at + Math.max(0, -from), Math.max(0, from)); this.sources.push(s);
     }
     this.startedAt = at - offset; this.playing = true;
-    this.taking?.started(at, this.startedAt);
+    this.taking?.started(at + this.lag, this.startedAt + this.lag);  // heard (and sung to) that late
     if (this.headphones) {
       this.headphones.ctx.resume().catch((e) => report(e, "The headphones could not start"));
       this.headphones.start();
@@ -1666,6 +1694,7 @@ class StemPlayer {
   stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
   pause({ keepBridge = false } = {}) {
     if (!this.playing) return;
+    if (this.outside) { this.offset = this.outside.currentTime; this.playing = false; this.outside.pause(); return; }
     this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false;
     if (this.bridge && !keepBridge) this.bridge.pause();
   }
@@ -1675,9 +1704,10 @@ class StemPlayer {
     if (was) this.play();
   }
   close({ keepBridge = false } = {}) {
+    if (this.outside) this.useOutside(null);
     this.stopSources(); this.headphones?.close(); this.headphones = null;
     if (this.bridge) {
-      try { this.gainAll.disconnect(); } catch {}
+      try { this.gainAll.disconnect(); this.lagNode.disconnect(); } catch {}
       if (!keepBridge) this.bridge.pause();
     } else {
       this.ctx.close();
@@ -3171,16 +3201,62 @@ function backgroundPicker(box, song, changed) {
 
 // Cast / Broadcast panel: discovers LAN Karaoke screens, Chromecast displays/speakers, AirPlay
 // devices, and browser-native Presentation / AirPlay / Audio Output pickers.
-function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger }) {
+function castPanel(song, button, panel, { bridge, player, pauseLocal, toggleLocal, getSinger }) {
   let state = null, busy = "", closed = false, presentation = null;
 
   const tvUrl = () => `${location.origin}/?tv=1#/play/${song.id}`;
-  const hasAirPlay = () => typeof bridge?.el?.webkitShowPlaybackTargetPicker === "function";
+  const hasAirPlay = () => typeof HTMLMediaElement !== "undefined"
+    && typeof HTMLMediaElement.prototype.webkitShowPlaybackTargetPicker === "function";
+  // AirPlay sends the TV a sound file to play itself: it can't take this page's Web Audio (it
+  // dropped the connection at once). The lyrics here follow where the TV is. Here the server
+  // mixes in the singer as set; the web player has no server to mix: the TV gets the music.
+  let air = null, airOn = false;
+  const airUrl = () => (WEB ? `${location.origin}/media/${song.id}/instrumental.mp3`
+    : `${location.origin}/api/cast/audio/${song.id}?singer=${getSinger().toFixed(2)}`);
+  function airplay() {
+    if (!air) {
+      air = document.createElement("audio");
+      air.setAttribute("x-webkit-airplay", "allow");
+      air.preload = "auto"; air.hidden = true;
+      document.body.appendChild(air);
+      air.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => {
+        const on = !!air.webkitCurrentPlaybackTargetIsWireless;
+        if (on === airOn) return;
+        airOn = on;
+        if (on) toast("Playing on the TV with AirPlay", "ok");
+        else if (player.outside === air) airOff("AirPlay ended: the song is paused here");
+        render(); updateButton();
+      });
+    }
+    const url = airUrl();
+    if (air.src !== url) air.src = url;
+    // Started here, by this tap: Safari lets it play (and the TV pick it up) only that way.
+    const was = player.playing;
+    if (!was) { air.play().catch(() => {}); air.pause(); }  // allowed to play later, by the TV
+    pauseLocal();
+    if (bridge) bridge.pause();  // its silent sound must not take the iPhone's "now playing" back
+    player.useOutside(air, player.time);
+    if (was) toggleLocal();
+    air.webkitShowPlaybackTargetPicker();
+    render(); updateButton();
+  }
+  function airOff(say) {
+    const t = player.time;
+    pauseLocal();
+    player.useOutside(null, t);
+    airOn = false;
+    if (say) toast(say, "ok");
+    render(); updateButton();
+  }
+  // Screen mirroring: the TV shows this screen about two seconds late. The sound waits as long,
+  // so what is sung and the lyrics on the TV match. For this visit only: then it is off again.
+  const lagNow = () => Number(sessionGet("mirrorLag")) || 0;
+  player.setLag(lagNow());
   const hasPresent = () => typeof window.PresentationRequest === "function";
   const hasAudioPick = () => typeof navigator.mediaDevices?.selectAudioOutput === "function";
 
   function updateButton() {
-    const active = !!(state?.active?.active || presentation);
+    const active = !!(state?.active?.active || presentation || player.outside || player.lag);
     button.classList.toggle("on", active);
   }
 
@@ -3192,6 +3268,16 @@ function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger 
     const castable = devices.filter((d) => d.can_cast);
     const otherLan = devices.filter((d) => !d.can_cast);
 
+    const airHtml = player.outside && player.outside === air ? `<div class="cast-active">
+      <div class="cast-active-top">
+        <div><div class="small muted">AirPlay</div><strong>${airOn ? "Playing on the TV" : "Waiting for the TV…"}</strong>
+          <div class="small muted">${WEB ? "The music plays without the singer" : "The singer is mixed in as it was set"}</div></div>
+        <button class="lib-btn danger" data-air="stop">Stop</button>
+      </div></div>` : "";
+    const lagHtml = `<div class="cast-group"><div class="cast-label">Screen mirroring</div>
+      <div class="cast-lag"><span class="muted small">Is the TV's picture late? Delay the sound to match it.</span>
+        <span class="cast-lag-ctl"><button class="lib-btn" data-lag="-0.25" aria-label="Less delay">−</button>
+          <b>${player.lag.toFixed(2)} s</b><button class="lib-btn" data-lag="0.25" aria-label="More delay">+</button></span></div></div>`;
     const activeHtml = active?.active ? `<div class="cast-active">
       <div class="cast-active-top">
         <div><div class="small muted">Casting now</div><strong dir="auto">${esc(active.device.name)}</strong>
@@ -3256,7 +3342,7 @@ function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger 
         ${WEB ? "" : `<button class="lib-btn" id="castRefresh" ${busy ? "disabled" : ""}>${icon("restart")} Scan</button>`}
       </div>
       ${busy ? `<p class="small" style="color:var(--accent)">${esc(busy)}</p>` : ""}
-      ${activeHtml}${screensHtml}${castHtml}${airplayLanHtml}${emptyLan}${browserHtml}`;
+      ${airHtml}${activeHtml}${screensHtml}${castHtml}${airplayLanHtml}${emptyLan}${browserHtml}${TV ? "" : lagHtml}`;
     updateButton();
   }
 
@@ -3297,12 +3383,18 @@ function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger 
       busy = ""; render();
       return;
     }
+    const lag = ev.target.closest("[data-lag]");
+    if (lag) {
+      player.setLag(Math.round((player.lag + Number(lag.dataset.lag)) * 100) / 100);
+      sessionSet("mirrorLag", String(player.lag));
+      render(); updateButton();
+      return;
+    }
+    if (ev.target.closest("[data-air=stop]")) { airOff(""); return; }
     const ap = ev.target.closest("[data-airplay]");
     if (ap) {
-      if (hasAirPlay()) {
-        await bridge.ensurePlaying();
-        bridge.el.webkitShowPlaybackTargetPicker();
-      } else {
+      if (hasAirPlay()) airplay();
+      else {
         toast(`To cast to ${ap.dataset.airplay}, use AirPlay from Safari/iPhone or Cast from Chrome.`, "ok");
       }
       return;
@@ -3329,8 +3421,7 @@ function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger 
           updateButton();
         } catch (e) { if (e.name !== "AbortError") report(e, "Browser Cast cancelled or unavailable"); }
       } else if (kind === "airplay" && hasAirPlay()) {
-        await bridge.ensurePlaying();
-        bridge.el.webkitShowPlaybackTargetPicker();
+        airplay();
       } else if (kind === "audio" && hasAudioPick()) {
         try {
           const out = await navigator.mediaDevices.selectAudioOutput();
@@ -3360,7 +3451,7 @@ function castPanel(song, button, panel, { bridge, player, pauseLocal, getSinger 
   return {
     isOpen: () => !panel.hidden,
     hide: () => { panel.hidden = true; },
-    close: () => { closed = true; },
+    close: () => { closed = true; if (air) { air.pause(); air.removeAttribute("src"); air.load(); air.remove(); } },
   };
 }
 
@@ -4365,6 +4456,9 @@ async function viewPlayer(id) {
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); syncMediaSession(); sendState(true); }
+  // AirPlay: played or paused on the TV, the lock screen or Control Center.
+  player.onOutsidePause = () => { if (alive) { backdrop.pause(); showPlaying(); sendState(true); } };
+  player.onOutsidePlay = () => { if (alive) { backdrop.play(); showPlaying(); sendState(true); } };
   if (bridge) {
     bridge.onExternalPause = () => {
       if (!alive || !player.playing) return;
@@ -4507,6 +4601,7 @@ async function viewPlayer(id) {
     caster = castPanel(song, $("cast"), $("castPanel"), {
       bridge, player,
       pauseLocal: () => { if (player.playing) { player.pause(); backdrop.pause(); showPlaying(); sendState(true); } },
+      toggleLocal: () => toggle(),
       getSinger: () => vocalsNow() / 100,
     });
     const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
