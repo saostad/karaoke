@@ -100,6 +100,8 @@ class MainActivity : Activity() {
         const val ASK_NETWORK = 2
         const val ASK_MIC = 3
         const val SAVE_RECORDING = 4
+        const val ASK_NOTIFY = 5
+        const val PREF_ASKED_NOTIFY = "asked_notify"
     }
 
     /** The status screen: looking (spinner), still looking (+ Enter the address), the form,
@@ -193,6 +195,9 @@ class MainActivity : Activity() {
             window.setDecorFitsSystemWindows(false)
         }
         buildUi()
+        if (!isTv) PlaybackService.pageMedia = { act ->
+            web.evaluateJavascript("window.karaokeMedia && window.karaokeMedia('$act')", null)
+        }
         if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.setSystemBarsAppearance(
                 0,
@@ -227,18 +232,19 @@ class MainActivity : Activity() {
         if (connected) tellPageAway(false) // not a page left under "Lost the Karaoke server"
     }
 
-    /** Left the app (Home, another app, the screen went off): like any other app, the song
-     *  pauses and nothing plays in the background. */
+    /** Left the app (Home, another app, the screen went off): a song that plays goes on, as in a
+     *  music player (PlaybackService); else the page pauses and nothing starts until back. */
     override fun onStop() {
         micRecorder.stop()
         tellPageAway(true)
-        web.onPause()
+        if (!PlaybackService.active) web.onPause()
         super.onStop()
     }
 
-    /** window.karaokeAway in karaoke/static/app.js: pause, and start nothing until back. */
-    private fun tellPageAway(away: Boolean) =
-        web.evaluateJavascript("window.karaokeAway && window.karaokeAway($away)", null)
+    /** window.karaokeAway in karaoke/static/app.js: pause (unless a song plays on in the
+     *  background), and start nothing until back. lost: the server is gone, so pause anyway. */
+    private fun tellPageAway(away: Boolean, lost: Boolean = false) =
+        web.evaluateJavascript("window.karaokeAway && window.karaokeAway($away, $lost)", null)
 
     // Android 17 and newer ask the user before an app may reach devices on the local network.
     private fun mayUseNetwork() = Build.VERSION.SDK_INT < 37 ||
@@ -249,6 +255,15 @@ class MainActivity : Activity() {
         showPanel("Allow Karaoke to find your computer",
             "Choose Allow, so $here can reach the Karaoke server on your network.")
         requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), ASK_NETWORK)
+    }
+
+    /** Android 13+: the song's notification (its ❚❚ ▶ ⏭) needs leave, asked once. Without it the
+     *  song still plays on with the screen off. */
+    private fun askToNotify() {
+        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean(PREF_ASKED_NOTIFY, false) ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        prefs.edit().putBoolean(PREF_ASKED_NOTIFY, true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_NOTIFY)
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
@@ -321,6 +336,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (!isTv) {
+            PlaybackService.pageMedia = null
+            PlaybackService.stop() // the page and its song are gone
+        }
         micRecorder.stop()
         recordingSaver.cleanup(cacheDir)
         pendingSaveFile?.delete()
@@ -858,6 +877,19 @@ class MainActivity : Activity() {
             if (!isTv) main.post { web.keepScreenOn = on }
         }
 
+        /** What the page plays (title ""): the song left, not for the next one. With the screen
+         *  off or another app in front, PlaybackService keeps it playing and shows its buttons. */
+        @JavascriptInterface
+        fun playing(on: Boolean, title: String, artist: String, durationMs: Long, positionMs: Long) {
+            if (isTv) return
+            main.post {
+                if (title.isEmpty()) { PlaybackService.stop(); return@post }
+                if (on) askToNotify()
+                PlaybackService.update(this@MainActivity,
+                    PlaybackService.NowPlaying(on, title, artist, durationMs, positionMs))
+            }
+        }
+
         /** Native microphone recording on the phone (plain-HTTP WebView withholds getUserMedia). */
         @JavascriptInterface
         fun startRecording(sampleRate: Int, echoCancel: Boolean) {
@@ -959,7 +991,7 @@ class MainActivity : Activity() {
         stopDiscovery()
         if (lost) {
             micRecorder.stop()
-            tellPageAway(true) // the page stays under the panel: it must not play on unseen
+            tellPageAway(true, lost = true) // the page stays under the panel: it must not play on unseen
             showPanel("Lost the Karaoke server",
                 "Looking for it again. $hereStart reconnects by itself when the server is back.")
         } else {

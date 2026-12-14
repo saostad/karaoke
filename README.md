@@ -601,9 +601,17 @@ UDP broadcast on port 48765 that the server answers with its port), so it works 
 that drop one of them, and the server can run on any port. If the server stops or moves to
 another address, the TV goes back to looking and reconnects by itself.
 
-Like any other app, leaving it (Home, another app, the TV or phone screen going off) pauses the
-song, and nothing plays in the background or starts until you're back. Press OK (▶ on a phone)
-to go on. A song also pauses while the app has lost the server. If the TV is ever too busy to
+On a phone the app is a music player: lock the phone or switch to another app while a song
+plays and it goes on, and with autoplay on, the next songs too. The notification and the lock
+screen show the song with ⏮ ❚❚/▶ ⏭ (so do the headphones' buttons); open the app again and
+the lyrics and the background are where the song is. Android asks once whether Karaoke may show
+notifications; without them the song still goes on, but the buttons don't show. A song paused
+this way stays there for 10 minutes. While you record your singing, leaving the app stops the
+recording and pauses the song (the microphone stops).
+
+On the TV, leaving the app (Home, another app, the screen going off) pauses the song, and
+nothing plays in the background or starts until you're back; press OK to go on. A song also
+pauses while the app has lost the server. If the TV is ever too busy to
 keep up, the song goes on from where it should be (with a short note on screen) instead of
 falling behind.
 

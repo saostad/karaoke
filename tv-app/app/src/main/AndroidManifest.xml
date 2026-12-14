@@ -6,8 +6,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- Android 17+: asked for at the first start; without it the server can't be reached. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
-    <!-- Android Auto (car/CarService): playing the songs kept on the phone, also with the
-         screen off; the notification has the player's buttons. -->
+    <!-- Android Auto (car/CarService), and a song in the phone app (PlaybackService): playing
+         on with the screen off; the notification has the player's buttons. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -45,6 +45,12 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Phone app: a song goes on with the screen off; its notification has the buttons. -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- Android Auto: the songs kept on the phone (car/). -->
         <activity

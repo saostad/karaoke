@@ -18,12 +18,26 @@ if (WEB) document.querySelectorAll("[data-local]").forEach((a) => a.remove());
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
 // Left the TV or phone app (Home, another app, the screen went off), or it lost the server and
-// covers the page: as in any other app, the song pauses and nothing starts until it is back.
-// The app says so (karaokeAway); the page also sees itself hidden.
-let appLeft = false, onAway = null;
+// covers the page: the song pauses and nothing starts until it is back. The app says so
+// (karaokeAway; lost: the server is gone); the page also sees itself hidden.
+// The phone app is a music player, though: a song that plays when the phone is locked or the app
+// is left goes on, and autoplay goes on to the next one (bgPlay). Its notification and the lock
+// screen have ❚❚ / ▶ / ⏭ (karaokeMedia); KaraokeTV.playing tells the app what plays.
+let appLeft = false, onAway = null, bgPlay = false;
+const BG_APP = PHONE_APP && typeof window.KaraokeTV?.playing === "function";  // an app that can
 const appAway = () => (TV || PHONE_APP) && (appLeft || document.hidden);
-window.karaokeAway = (left) => { appLeft = !!left; if (appAway()) onAway?.(); };
-document.addEventListener("visibilitychange", () => { if (appAway()) onAway?.(); });
+window.karaokeAway = (left, lost) => {
+  appLeft = !!left;
+  if (!appAway()) bgPlay = false; else onAway?.(!!lost);
+};
+document.addEventListener("visibilitychange", () => {
+  if (appAway()) onAway?.(false); else if (!appLeft) bgPlay = false;
+});
+let mediaActs = {};  // the player's ❚❚ ▶ ⏭ …, for the app's notification (and navigator.mediaSession)
+window.karaokeMedia = (act) => {  // "seekto:<ms>" too
+  const [name, ms] = String(act).split(":");
+  mediaActs[name]?.(ms ? { seekTime: Number(ms) / 1000 } : undefined);
+};
 // A tap or key press on the visible page means the app is in front again, even if the app's
 // "back" was lost (it reconnected to the server without reloading this page).
 for (const type of ["pointerdown", "keydown"]) {
@@ -2960,6 +2974,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     hide,
     toggle: () => (recording ? stop() : start()),
     stopIfRecording: () => { if (recording) stop(); },
+    recording: () => !!recording,
     togglePreview,
     pausePreview,
     setSinger: (v) => preview.setMix({ singer: v }),
@@ -3966,6 +3981,13 @@ async function viewPlayer(id) {
   // Lock-screen & Bluetooth/car media controls on mobile and desktop web browsers.
   const ms = !TV && "mediaSession" in navigator ? navigator.mediaSession : null;
   function syncMediaSession() {
+    // The phone app's notification and lock screen (BG_APP): what plays, and where in it.
+    if (BG_APP && alive) {
+      try {
+        window.KaraokeTV.playing(player.playing, song.title, song.artist || "",
+          Math.round((Number.isFinite(player.duration) ? player.duration : 0) * 1000), Math.round(Math.max(0, player.time) * 1000));
+      } catch (e) { console.warn("[karaoke] could not tell the app what plays", e); }
+    }
     if (!ms) return;
     ms.playbackState = player.playing ? "playing" : "paused";
     if (player.duration > 0 && Number.isFinite(player.duration) && ms.setPositionState) {
@@ -4037,10 +4059,11 @@ async function viewPlayer(id) {
       syncMediaSession();
     }
   };
-  if (!TV && !PHONE_APP) document.addEventListener("visibilitychange", onWebVisibility);
+  if (!TV) document.addEventListener("visibilitychange", onWebVisibility);
 
   cleanup = () => {
-    alive = false; onAway = null;
+    alive = false; onAway = null; mediaActs = {};
+    if (BG_APP && !handingOff) { try { window.KaraokeTV.playing(false, "", "", 0, 0); } catch {} }
     if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
     try { player.close({ keepBridge: handingOff }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
     stopUpNext(); backdrop.close(); backgrounds?.close();
@@ -4153,7 +4176,7 @@ async function viewPlayer(id) {
   raf = requestAnimationFrame(tick);
 
   async function toggle() {
-    if (appAway() && !player.playing) return;  // not while the app is in the background
+    if (appAway() && !player.playing && !bgPlay) return;  // not while the app is in the background
     // Started from a phone, a browser may hold the sound back until someone clicks here.
     const blocked = setTimeout(() => {
       if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
@@ -4196,12 +4219,12 @@ async function viewPlayer(id) {
     let left = Math.ceil(cfg.autoplay_wait_seconds);
     const go = () => {
       stopUpNext();
-      if (appAway()) return;
+      if (appAway() && !bgPlay) return;
       handingOff = true;
       playNow = next.id;
       location.hash = `#/play/${next.id}`;
     };
-    if (!left || (!TV && !PHONE_APP && document.hidden)) { go(); return true; }
+    if (!left || (!TV && (!PHONE_APP || bgPlay) && document.hidden)) { go(); return true; }
     const el = document.createElement("div");
     el.className = "up-next";
     el.innerHTML = `<div class="muted small">Next song</div><div class="up-title" dir="auto">${esc(next.title)}</div>
@@ -4242,7 +4265,10 @@ async function viewPlayer(id) {
     skipTold = true;
     toast("The TV was busy, so a moment of the song was skipped.", "err");
   };
-  onAway = () => {
+  onAway = (lost) => {
+    // The phone app plays on in the background (not while recording: the microphone stops).
+    if (BG_APP && !lost && (player.playing || upNext) && !recorder?.recording()) { bgPlay = true; return; }
+    bgPlay = false;
     stopUpNext();
     recorder?.pausePreview();
     recorder?.stopIfRecording();
@@ -4259,15 +4285,15 @@ async function viewPlayer(id) {
       if (alive && !player.playing) toggle();
     };
   }
-  if (ms) {
-    const bindMs = (act, fn) => { try { ms.setActionHandler(act, fn); } catch {} };
-    bindMs("play", () => { if (alive && !player.playing) toggle(); });
-    bindMs("pause", () => { if (alive && player.playing) toggle(); });
-    bindMs("stop", () => { if (alive && player.playing) toggle(); });
-    bindMs("seekbackward", (d) => { if (alive) seekTo(player.time - (d?.seekOffset || 10)); });
-    bindMs("seekforward", (d) => { if (alive) seekTo(player.time + (d?.seekOffset || 10)); });
-    bindMs("seekto", (d) => { if (alive && d?.seekTime != null) seekTo(d.seekTime); });
-    bindMs("nexttrack", async () => {
+  // The media buttons: the browser's (lock screen, headphones, car) and the phone app's notification.
+  const acts = {
+    play: () => { if (alive && !player.playing) toggle(); },
+    pause: () => { if (alive && player.playing) toggle(); },
+    stop: () => { if (alive && player.playing) toggle(); },
+    seekbackward: (d) => { if (alive) seekTo(player.time - (d?.seekOffset || 10)); },
+    seekforward: (d) => { if (alive) seekTo(player.time + (d?.seekOffset || 10)); },
+    seekto: (d) => { if (alive && d?.seekTime != null) seekTo(d.seekTime); },
+    nexttrack: async () => {
       if (!alive) return;
       try {
         const next = await songAfter(id);
@@ -4276,13 +4302,17 @@ async function viewPlayer(id) {
         playNow = next.id;
         location.hash = `#/play/${next.id}`;
       } catch (e) { report(e, "Could not skip to the next song"); }
-    });
-    bindMs("previoustrack", () => {
+    },
+    previoustrack: () => {
       if (!alive) return;
       if (player.time > 3) startOver(); else history.back();
-    });
-    syncMediaSession();
+    },
+  };
+  if (!TV) mediaActs = acts;
+  if (ms) {
+    for (const act in acts) { try { ms.setActionHandler(act, acts[act]); } catch {} }
   }
+  syncMediaSession();
   // The start of the singing, a few seconds early (Settings → Display: skip the intro).
   const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);
   // Songs come up from silence when they start, and when they start over.
