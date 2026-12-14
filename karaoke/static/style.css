@@ -189,6 +189,14 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .shelf { margin-bottom: 22px; }
 .shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .shelf-head h2 { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -.015em; }
+/* Home's "In progress": folded to its counts until the heading is tapped */
+.queue-toggle { width: 100%; min-height: 0; padding: 4px 0; margin-bottom: 2px; border: 0; background: none;
+  color: inherit; text-align: left; cursor: pointer; align-items: center; }
+.queue-more { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 13px; font-weight: 700; white-space: nowrap; }
+.queue-more .ic { width: 20px; height: 20px; transition: transform .2s; }
+.queue-toggle[aria-expanded=true] .queue-more .ic { transform: rotate(180deg); }
+.queue-sum { margin-bottom: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-err { color: var(--err, #ff6b6b); }
 .shelf-link { font-size: 13px; font-weight: 600; color: var(--muted); background: none; border: 0;
   padding: 2px 6px; min-height: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .shelf-link:hover { color: var(--text); }

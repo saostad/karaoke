@@ -941,6 +941,11 @@ async function viewHome() {
   const tools = mountHeaderTools(() => { clearTimeout(timer); load(); });
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); load(); });
   wireSongListActions(queueEl, warningsOpen, () => { clearTimeout(timer); load(); });
+  queueEl.addEventListener("click", (ev) => {
+    if (!ev.target.closest("[data-queue-toggle]")) return;
+    localStorageSet("queueOpen", localStorageGet("queueOpen", "0") === "1" ? "0" : "1");
+    clearTimeout(timer); load();
+  });
 
   function filteredReady() {
     const ready = lastSongs.filter((s) => s.status === "ready");
@@ -1056,7 +1061,19 @@ async function viewHome() {
         }
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
 
-      queueEl.innerHTML = busy.length ? `<section class="shelf"><div class="shelf-head"><h2>In progress</h2></div><div class="songs">${busy.map((s) => songRow(s, warningsOpen.has(s.id))).join("")}</div></section>` : "";
+      // Folded (the default): only how many songs are processing, waiting or failed; a tap on
+      // the heading shows them all. Each screen remembers which.
+      const open = localStorageGet("queueOpen", "0") === "1";
+      const count = (st) => busy.filter((s) => s.status === st).length;
+      const now = busy.find((s) => s.status === "processing");
+      const summary = [now ? `Now: <span dir="auto">${esc(now.title)}</span>` : "",
+        count("queued") ? `${count("queued")} waiting` : "", count("error") ? `<span class="q-err">${count("error")} failed</span>` : ""]
+        .filter(Boolean).join(" · ");
+      queueEl.innerHTML = busy.length ? `<section class="shelf"><button class="shelf-head queue-toggle" data-queue-toggle aria-expanded="${open}">
+          <h2>In progress <span class="lib-count">${busy.length}</span></h2>
+          <span class="queue-more">${open ? "Hide" : "Show all"} ${icon("chevron")}</span></button>
+        <div class="muted small queue-sum">${summary}</div>
+        ${open ? `<div class="songs">${busy.map((s) => songRow(s, warningsOpen.has(s.id))).join("")}</div>` : ""}</section>` : "";
       renderChips();
       renderFeed();
       if (alive) timer = setTimeout(load, busy.length || res.runtime?.state === "installing" ? 2000 : 12000);
@@ -3484,6 +3501,7 @@ const ICON = {
   play: "M8 5v14l11-7z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
   add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
+  chevron: "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z",
   playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
