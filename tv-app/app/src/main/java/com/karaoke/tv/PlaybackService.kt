@@ -13,6 +13,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -88,6 +89,9 @@ class PlaybackService : Service() {
         session = MediaSession(this, "Karaoke").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = page("play")
+                // "Play …" by voice: Android Auto's songs have their own service (car/CarService);
+                // here it goes on with the song in the page.
+                override fun onPlayFromSearch(query: String?, extras: Bundle?) = page("play")
                 override fun onPause() = page("pause")
                 override fun onStop() = page("pause")
                 override fun onSkipToNext() = page("nexttrack")
@@ -127,8 +131,7 @@ class PlaybackService : Service() {
     private fun finish() {
         main.removeCallbacks(finishLater)
         if (foreground) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
-            else @Suppress("DEPRECATION") stopForeground(true)
+            stopForeground(STOP_FOREGROUND_REMOVE)
             foreground = false
         }
         stopSelf()
