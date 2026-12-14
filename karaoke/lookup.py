@@ -132,7 +132,11 @@ def agreed_words(titles: list[str], persian: bool) -> str:
     """The words of one alphabet that uploads of a song agree on: its title and singer. Every
     upload adds its own ("live", "cover by ..."), which the others don't have."""
     pieces = [title_parts(t)[persian] for t in titles]
-    words = [list(dict.fromkeys(" ".join(p).translate(_LETTER_FORMS).split())) for p in pieces]
+    # Persian typed on an Arabic keyboard (ي for ی): written in Persian letters. Not an Arabic
+    # title, which has none of the letters only Persian writes.
+    if persian and _PERSIAN_ONLY.search(" ".join(" ".join(p) for p in pieces)):
+        pieces = [[w.translate(_LETTER_FORMS) for w in p] for p in pieces]
+    words = [list(dict.fromkeys(" ".join(p).split())) for p in pieces]
     words = [w for w in words if w]
     if not words:
         return ""
@@ -143,6 +147,7 @@ def agreed_words(titles: list[str], persian: bool) -> str:
 
 
 _LETTER_FORMS = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک"})  # Arabic keyboards
+_PERSIAN_ONLY = re.compile(r"[پچژگکی]")
 
 
 def heard_lines(heard: Lyrics, count: int, size: int) -> list[str]:

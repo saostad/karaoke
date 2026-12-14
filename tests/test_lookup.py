@@ -128,6 +128,12 @@ def test_title_parts(title, latin, persian):
     assert lookup.title_parts(title) == (latin, persian)
 
 
+def test_titles_typed_on_an_arabic_keyboard_are_written_in_persian_letters_but_arabic_ones_not():
+    assert lookup.agreed_words(["دلم براي تو تنگ شده", "دلم برای تو تنگ شده (Live)"],
+                               True) == "دلم برای تو تنگ شده"
+    assert lookup.agreed_words(["يا حبيبي (Live)", "يا حبيبي"], True) == "يا حبيبي"
+
+
 # ---------- the pipeline step ---------------------------------------------------------
 
 @pytest.fixture

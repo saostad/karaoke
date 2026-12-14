@@ -46,6 +46,7 @@ class MatchOptions:
     min_line_score: float = 0.4  # a lyrics line matching less than this stays as heard
     max_added_words: int = 2  # words in a row the model missed inside a line it heard
     max_extra_letters: int = 3  # a word this short it heard inside a line but isn't in it
+    arabic: bool = False  # the lyrics are Arabic: its letters stay as written (ي, not Persian ی)
 
 
 @dataclass
@@ -265,9 +266,10 @@ _ZWNJ = "\u200c"
 _ONE_LETTER_WORDS = "وی"  # the only ones Persian has; others in lyrics are slips ("أ" for از)
 
 
-def clean_word(text: str) -> str:
-    """A lyrics word for the screen: Persian letters, no brackets, commas or dots around it."""
-    bare = _EDGES.sub("", text.translate(_CLEAN))
+def clean_word(text: str, arabic: bool = False) -> str:
+    """A lyrics word for the screen: Persian letters (Arabic ones in Arabic lyrics), no
+    brackets, commas or dots around it."""
+    bare = _EDGES.sub("", text if arabic else text.translate(_CLEAN))
     return _EDGES_LATIN.sub("", bare_word(text)) if _LATIN.match(bare) else bare
 
 
@@ -328,7 +330,7 @@ def fix(heard: Lyrics, found: Match, opts: MatchOptions | None = None) -> Fixed:
     opts = opts or MatchOptions()
     h, r = found.heard, found.lyrics
     words = [w for ln in heard.lines for w in ln.words]
-    written_as = _calm([clean_word(w) for w in r.words])
+    written_as = _calm([clean_word(w, opts.arabic) for w in r.words])
     out: list[_Out] = []
     changes: list[Change] = []
     unmatched = 0

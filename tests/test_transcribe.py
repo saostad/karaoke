@@ -167,6 +167,8 @@ def test_punctuation_shows_where_lines_end():
          "I'm goin' home"]
     (words,) = tr._spread("یک، دو. سه", 3.0, False)
     assert [(w.text, w.line_end) for w in words] == [("یک", False), ("دو", False), ("سه", False)]
+    assert lines("يا حبيبي يا نور عيني، انت عمري وكل حياتي؟ قلبي معك") == \
+        ["يا حبيبي يا نور عيني", "انت عمري وكل حياتي", "قلبي معك"]
 
 
 def test_a_chorus_is_not_taken_for_a_loop_in_english(monkeypatch):

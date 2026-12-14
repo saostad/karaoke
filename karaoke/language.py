@@ -5,8 +5,9 @@ between them, so each language has its own model for the words and for their tim
 test models on songs with known lyrics, add a row to LANGUAGES and its settings (config.py).
 
 `detect` listens to the isolated voice. A title says little: Persian songs often have English
-titles. English, Spanish and Portuguese share an alphabet, so in text they are told apart by
-their most common words.
+titles. English, Spanish and Portuguese share an alphabet, and so do Persian and Arabic, so in
+text they are told apart by their most common words, then by the letters only one of them
+writes (Persian گ and ی, Arabic ة and ي).
 """
 
 from __future__ import annotations
@@ -41,6 +42,11 @@ class Language:
     # Its most common words in songs. Those that no other language with its letters has tell
     # which one a text is in ("que" is Spanish and Portuguese, "você" only Portuguese).
     words: frozenset[str] = frozenset()
+    # Letters that the others with its letters don't write, for when the words say nothing.
+    own_letters: re.Pattern | None = None
+    # The guess for a text in its letters that nothing else tells apart: Persian, which this
+    # was before Arabic came (a song list's language filter stays as it was).
+    fallback: bool = False
 
 
 ARABIC = re.compile(r"[؀-ۿ]")
@@ -48,7 +54,12 @@ LATIN = re.compile(r"[A-Za-zÀ-ɏ]")
 LANGUAGES = {x.code: x for x in (
     Language("fa", "Persian", ARABIC, False, "asr_model_hf", "align_model",
              "asr_initial_prompt", "asr_suppress_words", "asr_loop_compression_ratio",
-             "asr_max_words_per_second"),
+             "asr_max_words_per_second", frozenset(
+                 "تو که از به را رو این اون با در نه دل یه یک هم چی چه بی همه ای عشق دیگه دارم "
+                 "میخوام می‌خوام نمیدونم نمی‌دونم برای مثل باشه بود شد کن کرد بازم هنوز خیلی "
+                 "چشمات چشمای قلبم دلم میشه می‌شه نیست هست کجا چرا وقتی منو تورو بمون برو بیا "
+                 "شب گریه دنیا".split()),
+             re.compile(r"[پچژگکی]"), fallback=True),
     Language("en", "English", LATIN, True, "asr_model_en", "align_model_en",
              "asr_initial_prompt_en", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
              "asr_max_words_per_second_en", frozenset(
@@ -70,6 +81,15 @@ LANGUAGES = {x.code: x for x in (
                  "mas como mais quero amor coração tudo está quando porque nada vida sem se já sou "
                  "estou tem muito bem assim noite do da no na ao contigo ti isso posso vou "
                  "também".split())),
+    # The same models and settings as English: Cohere Transcribe 2 writes Arabic, and the word
+    # timing model learned Arabic letters too.
+    Language("ar", "Arabic", ARABIC, True, "asr_model_en", "align_model_en",
+             "asr_initial_prompt_ar", "asr_suppress_words_en", "asr_loop_compression_ratio_en",
+             "asr_max_words_per_second_en", frozenset(
+                 "في على أنا انا انت إنت أنت انتي إنتي يا لا ما هو هي احنا نحن قلبي حبيبي حبيبتي "
+                 "الله هذا هذي كل مع عن إلى الى كان اللي ليش ليه شو إيش عيني عيوني روحي الحب حبك "
+                 "لو لما كيف وين بس عم راح ليلة الليل والله يلا معك عليك عندي قلبك".split()),
+             re.compile(r"[ةيكىأإؤ]")),
 )}
 
 
@@ -109,7 +129,15 @@ def of_text(text: str, likely: str | None = None) -> str | None:
         hits = {c: len(words & own[c]) for c in fits}
         best = max(hits.values())
         fits = [c for c in fits if hits[c] == best] if best else fits
-    return likely if likely in fits else fits[0] if len(fits) == 1 else None
+    if len(fits) > 1:  # the same words, or none: letters only one of them writes
+        marks = {c: len(m.findall(text)) if (m := LANGUAGES[c].own_letters) else 0 for c in fits}
+        best = max(marks.values())
+        fits = [c for c in fits if marks[c] == best] if best else fits
+    if likely in fits:
+        return likely
+    if len(fits) > 1:
+        fits = [c for c in fits if LANGUAGES[c].fallback] or fits
+    return fits[0] if len(fits) == 1 else None
 
 
 def of_lyrics(lyrics: Lyrics, likely: str | None) -> str:

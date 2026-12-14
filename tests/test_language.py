@@ -124,8 +124,19 @@ def test_languages_with_the_same_letters_by_their_common_words():
     assert of_text("Do panjereh", "fa") != "fa"  # Persian in Latin letters
 
 
+def test_arabic_and_persian_are_told_apart_by_their_words_and_letters():
+    assert of_text("يا حبيبي انت عمري") == "ar"
+    assert of_text("والله ما نسيتك\nقلبي معك") == "ar"
+    assert of_text("دلم برای تو تنگ شده") == "fa"
+    assert of_text("دلم براي تو تنگ شده") == "fa"  # typed on an Arabic keyboard
+    assert of_text("مدرسة") == "ar"  # letters only Arabic writes
+    # Words both write: Persian, as songs were before Arabic, unless it seems to be Arabic.
+    assert of_text("سلام") == "fa"
+    assert of_text("سلام", "ar") == "ar"
+
+
 def test_the_languages_in_a_sentence():
-    assert language.names() == "Persian, English, Spanish and Portuguese"
+    assert language.names() == "Persian, English, Spanish, Portuguese and Arabic"
 
 
 # ---------- what follows from it --------------------------------------------------------
@@ -144,7 +155,7 @@ def test_an_english_song_gets_the_english_models_and_settings(service, song, run
     assert stored["notices"] == []
 
 
-@pytest.mark.parametrize("code", ["es", "pt"])
+@pytest.mark.parametrize("code", ["es", "pt", "ar"])
 def test_spanish_and_portuguese_songs_get_their_own_settings(service, run, code):
     s = service.settings
     """Their own prompt; the rest is English's, which measured as well on their songs."""
@@ -175,8 +186,8 @@ def test_the_large_model_only_with_a_graphics_card():
 
 
 def test_a_song_in_another_language_stops_and_says_which(service, song, run):
-    with pytest.raises(StepError,
-                       match="seems to be in Italian.*Persian, English, Spanish and Portuguese"):
+    with pytest.raises(StepError, match="seems to be in Italian.*Persian, English, Spanish, "
+                                        "Portuguese and Arabic"):
         run(heard("en", 0.1, "it", "Italian", 0.85))
     assert service.db.song(song["id"])["language"] is None  # looks again next time
 
@@ -277,7 +288,7 @@ def test_choosing_the_language_writes_the_words_down_again(service, song):
         got = c.get(f"/api/songs/{sid}").json()
     assert (got["language"], got["language_source"]) == ("en", "human")
     assert got["languages"] == {"fa": "Persian", "en": "English", "es": "Spanish",
-                                "pt": "Portuguese"}
+                                "pt": "Portuguese", "ar": "Arabic"}
     assert queue.calls == [(sid, "extract")]  # no voice track yet
     service.db.update_song(sid, status="queued")
     with pytest.raises(ServiceError) as exc:  # it is in the queue now

@@ -126,6 +126,11 @@ def test_brackets_and_arabic_letters_in_the_lyrics_are_cleaned():
     assert shown(out) == ["چو عضوی به درد آورد روزگار"]
 
 
+def test_arabic_lyrics_keep_their_own_letters():
+    out = run(heard("يا حبيبي انت عمري"), "(يا حبيبي انت عمري)، [x2]", arabic=True)
+    assert shown(out) == ["يا حبيبي انت عمري"]  # ي, not Persian's ی
+
+
 # ---------- English ---------------------------------------------------------------------
 
 ROSES = """O my Luve is like a red, red rose

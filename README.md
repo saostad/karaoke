@@ -2,7 +2,7 @@
 
 # Karaoke
 
-A local karaoke maker for Persian, English, Spanish and Portuguese songs. Paste a YouTube link (or give it your music or video
+A local karaoke maker for Persian, English, Spanish, Portuguese and Arabic songs. Paste a YouTube link (or give it your music or video
 files) and press **Make karaoke**. It downloads the song, removes the singer's voice, finds out the
 language, writes down the lyrics, fixes words with the song's real lyrics, times every
 word, and shows them on screen as the song plays: the current word fills in yellow, in the
@@ -23,9 +23,9 @@ of this off.
 | 0. Download | For links: downloads the video or audio, plus the uploader's lyrics subtitles if there are any | [yt-dlp](https://github.com/yt-dlp/yt-dlp) 2026.12.06 with its bundled Deno JavaScript runtime (YouTube requires one) |
 | 1. Read | Opens the audio or video file | ffmpeg |
 | 2. Split vocals | Separates the singer from the music | [mlx-audio-separator](https://github.com/ssmall256/mlx-audio-separator) 0.1.20 (BS-RoFormer on the Apple GPU) on a Mac; [python-audio-separator](https://github.com/nomadkaraoke/python-audio-separator) (BS-RoFormer) elsewhere or when chosen in Settings |
-| 3. Transcribe | Finds out the language, then writes down the lyrics from the sung parts of the singer-only track | Language: [openai/whisper-small](https://huggingface.co/openai/whisper-small). English, Spanish and Portuguese: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), or its small version (nano) without a graphics card. Persian: [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
+| 3. Transcribe | Finds out the language, then writes down the lyrics from the sung parts of the singer-only track | Language: [openai/whisper-small](https://huggingface.co/openai/whisper-small). English, Spanish, Portuguese and Arabic: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), or its small version (nano) without a graphics card. Persian: [givia/whisper-large-v3-turbo-persian](https://huggingface.co/givia/whisper-large-v3-turbo-persian) (Persian Whisper-large-v3-turbo fine-tune, v5) via transformers, in timestamp mode with the language set to Persian. Lines the word-timing model cannot hear are removed as made-up text. Stock Whisper via mlx-whisper or faster-whisper is selectable in Settings |
 | 4. Check words | Finds the song's real lyrics online and writes misheard words the way they do (see [below](#fixing-misheard-words)) | The video's description; [LRCLIB](https://lrclib.net), a free lyrics database; lyrics websites |
-| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | English, Spanish and Portuguese: [w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc), which learned from songs. Persian: wav2vec2 CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
+| 5. Time words | Times every word against the singer's voice and splits passages into lines at pauses | English, Spanish, Portuguese and Arabic: [w2v-bert-2.0-music-lyrics-ctc](https://huggingface.co/mrfakename/w2v-bert-2.0-music-lyrics-ctc), which learned from songs. Persian: wav2vec2 CTC model ([jonatasgrosman/wav2vec2-large-xlsr-53-persian](https://huggingface.co/jonatasgrosman/wav2vec2-large-xlsr-53-persian)) |
 
 ### Languages
 
@@ -33,7 +33,11 @@ The app listens to the singer of each song to find out the language: the title s
 Persian songs often have English ones. It was right for all of 9 Persian, 20 English, 20 Spanish
 and 7 Portuguese test songs (2026-12-09 and 2026-12-10). English, Spanish and Portuguese are
 written with the same letters, so lyrics that come with a song are told apart by their most
-common words ("você" is only Portuguese, "eres" only Spanish). If it is ever wrong, choose the language on the song's **✎ Lyrics** page; if all your
+common words ("você" is only Portuguese, "eres" only Spanish). Arabic and Persian share most
+letters, so they are told apart the same way ("انت" is Arabic, "است" Persian), then by the
+letters only one of them writes (ة in Arabic, گ or پ in Persian); if nothing tells, it is Persian.
+Arabic songs use the English models and settings, with their own transcription prompt; they were
+not measured on test songs. If it is ever wrong, choose the language on the song's **✎ Lyrics** page; if all your
 songs are in one language, choose that in Settings → Transcription. A song in another language
 stops with a message that says which one it seems to be. You can still type or paste its lyrics.
 
@@ -155,7 +159,7 @@ finds nothing, the titles of other uploads on YouTube are tried.
 
 When LRCLIB doesn't have the song, lyrics websites are searched (`karaoke/websites.py`), with the
 Persian title and singer that most YouTube uploads agree on, then the Latin ones, then a few
-pieces of what was heard (for English, Spanish and Portuguese songs, only genius.com and lyricstranslate.com). The first pages found are opened and compared with what was heard, and
+pieces of what was heard (for English, Spanish, Portuguese and Arabic songs, only genius.com and lyricstranslate.com). The first pages found are opened and compared with what was heard, and
 only the part that was sung is kept:
 
 | Website | How a song is found |
@@ -248,7 +252,7 @@ What downloads, and when (measured 2026-12-08 on an M1 Pro, empty caches):
 | --- | --- | --- |
 | First start | [uv](https://docs.astral.sh/uv/) (installs Python and the libraries), Python 3.13, the app's own libraries and an ffmpeg (if the computer has none); a progress window (Windows) or notification (macOS, Linux) shows meanwhile | about 130 MB; the app opens about 15 s after the double-click |
 | First song | The AI components, built for this computer: Apple GPU (MLX) on a Mac with Apple Silicon, NVIDIA GPU (CUDA 13.2 PyTorch) on a Windows PC that has one with a current driver, otherwise CPU | 389 MB on a Mac (30 s); over 2 GB for the NVIDIA build. Progress shows on the Songs page and the TV |
-| First use of each model | The AI models (vocal separation, language, transcription, word timing) | about 5 GB for Persian songs and 7 GB more for English, Spanish and Portuguese ones, which share their models (3 GB without a graphics card) |
+| First use of each model | The AI models (vocal separation, language, transcription, word timing) | about 5 GB for Persian songs and 7 GB more for English, Spanish, Portuguese and Arabic ones, which share their models (3 GB without a graphics card) |
 
 On a computer without a GPU, vocals are split with htdemucs (about 3 to 4 minutes for a
 5-minute song on a recent 8-thread CPU) instead of BS-RoFormer (about 9 minutes; still

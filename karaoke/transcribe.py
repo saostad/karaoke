@@ -95,8 +95,8 @@ def resolve_backend(setting: str) -> str:
     return setting
 
 
-_PHRASE_END = re.compile(r"[,.!?;:…][\"”')]*$")
-_FULL_STOP = re.compile(r"[.!?…][\"”')]*$")
+_PHRASE_END = re.compile(r"[,.!?;:…،؟؛][\"”')»]*$")  # also Arabic's comma, ? and ;
+_FULL_STOP = re.compile(r"[.!?…؟][\"”')»]*$")
 MIN_PHRASE = 3  # words; "Hey, light your heart" is one line
 
 
