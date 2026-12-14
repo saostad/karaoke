@@ -141,6 +141,14 @@ h2 { font-size: 18px; margin: 22px 0 10px; letter-spacing: -.01em; }
 .quick-play { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
   background: var(--accent-strong); color: #fff; font-size: 14px; opacity: .9; }
 
+/* 📺 Play on the TV: only while a Karaoke display is open (body.tv-on, watchDisplays in app.js) */
+body:not(.tv-on) .tv-only { display: none !important; }
+.card-tv { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 14px; background: rgb(255 255 255 / .12); border: 1px solid rgb(255 255 255 / .16); cursor: pointer; }
+.card-tv:hover, .card-tv:focus-visible { background: rgb(255 255 255 / .24); }
+.media-art .card-tv { position: absolute; right: 7px; top: 7px; width: 32px; height: 32px;
+  background: rgb(0 0 0 / .62); backdrop-filter: blur(4px); }
+
 /* Spotlight Hero card */
 .hero-card { position: relative; display: flex; align-items: center; gap: 16px; padding: 16px;
   border-radius: 16px; margin-bottom: 20px; overflow: hidden;
@@ -414,7 +422,7 @@ body.guest main { max-width: 560px; }
 .fs-btn { width: 44px; height: 44px; padding: 0; font-size: 28px; background: none; border: 0; }
 .fs-btn[hidden] { display: none; }
 @media (max-width: 480px) { .controls .row { column-gap: 8px; } .fs-btn { width: 38px; } }
-#hp.on, #ex.on, #cast.on { color: var(--ok); }
+#hp.on, #ex.on, #bg.on { color: var(--ok); }
 #hp.bad { color: var(--warn); }
 /* ● REC: looks like a recorder's button so singers spot it; solid red and pulsing while it
    records (■ STOP); a green ring when there is a recording to hear. */
@@ -460,26 +468,12 @@ body.guest main { max-width: 560px; }
   display: flex; flex-direction: column; gap: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: 0 12px 40px rgb(0 0 0 / .5); z-index: 4; }
 .hp-panel[hidden] { display: none; }
-#exPanel, #bgPanel, #castPanel, #recPanel { max-height: min(70vh, 520px); overflow-y: auto; }
-.cast-group { display: flex; flex-direction: column; gap: 6px; }
-.cast-label { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--muted); margin-top: 4px; }
-.cast-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 11px;
-  border-radius: 10px; text-align: left; justify-content: flex-start; min-height: 0;
-  background: rgb(255 255 255 / .05); border: 1px solid rgb(255 255 255 / .08); }
-.cast-item:hover { background: rgb(255 255 255 / .11); border-color: var(--accent); }
-.cast-ic { flex: none; font-size: 18px; width: 24px; text-align: center; display: grid; place-items: center; }
-.cast-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
-.cast-meta b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cast-go { flex: none; font-size: 12px; font-weight: 700; color: var(--accent); }
-.cast-active { padding: 10px 12px; border-radius: 10px;
-  background: color-mix(in srgb, var(--ok) 12%, var(--panel-2));
-  border: 1px solid color-mix(in srgb, var(--ok) 35%, transparent); }
-.cast-active-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.cast-lag { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px; }
-.cast-lag-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
-.cast-lag-ctl b { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
-.cast-vol { flex: 1; display: flex !important; align-items: center; gap: 6px; font-size: 14px; }
+#exPanel, #bgPanel, #recPanel { max-height: min(70vh, 520px); overflow-y: auto; }
+.mirror-lag { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 14px; padding-top: 12px; border-top: 1px solid rgb(255 255 255 / .08); }
+.mirror-title { font-size: 13.5px; }
+.mirror-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+.mirror-ctl b { min-width: 52px; text-align: center; font-variant-numeric: tabular-nums; }
 .bg-picker { display: flex; flex-direction: column; gap: 12px; }
 .bg-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
 .bg-tile { position: relative; min-width: 0; }

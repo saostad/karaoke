@@ -236,8 +236,41 @@ const SCREEN_NAME = (() => {
   if (/Windows/i.test(ua)) return "Windows Browser";
   return "Web Browser";
 })();
+// display=1: the TV app and the Karaoke computer, which a phone's "On TV" can send a song to.
 const remoteEventsUrl = () =>
-  `/api/remote/events?screen=${TV ? "tv" : 1}&id=${encodeURIComponent(SCREEN_ID)}&name=${encodeURIComponent(SCREEN_NAME)}`;
+  `/api/remote/events?screen=${TV ? "tv" : 1}&id=${encodeURIComponent(SCREEN_ID)}&name=${encodeURIComponent(SCREEN_NAME)}${BIG_SCREEN ? "&display=1" : ""}`;
+
+// A phone's 📺 "On TV" buttons show only while a Karaoke display is open to play the song on:
+// the TV app, or the song list on the Karaoke computer (body.tv-on, see style.css).
+const TV_BUTTONS = !WEB && !BIG_SCREEN;
+const tvButton = (id) => (TV_BUTTONS
+  ? `<span class="card-tv tv-only" role="button" tabindex="0" data-card-tv="${id}" title="Play on the TV" aria-label="Play on the TV">📺</span>` : "");
+function watchDisplays() {
+  if (!TV_BUTTONS) return;
+  const check = async () => {
+    if (document.hidden) return;
+    try {
+      const { screens } = await api("/api/remote/screens");
+      document.body.classList.toggle("tv-on", screens.length > 0);
+    } catch (e) {
+      if (e.status) console.warn("[karaoke] could not tell if a Karaoke display is open", e);  // else: the server is away
+    }
+  };
+  check();
+  setInterval(check, 8000);
+  document.addEventListener("visibilitychange", check);
+  // The 📺 on a song card, which is a link to the player: play it on the TV instead.
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-card-tv]");
+    if (!b) return;
+    ev.preventDefault(); ev.stopPropagation();
+    playOnScreen(b.dataset.cardTv);
+  }, true);
+  document.addEventListener("keydown", (ev) => {
+    const b = ev.target.closest?.("[data-card-tv]");
+    if (b && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); ev.stopPropagation(); playOnScreen(b.dataset.cardTv); }
+  }, true);
+}
 
 function listenForSongs() {
   if (!BIG_SCREEN || WEB) return () => {};
@@ -379,7 +412,7 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
         : `${!playable ? `<span class="badge ${s.status}">${esc(s.status)}</span>` : ""}
            ${playable ? `<a class="btn icon-btn primary" href="#/play/${s.id}" title="Sing on this device">▶ Sing</a>`
              : `<button class="icon-btn" data-act="process" ${["queued", "processing"].includes(s.status) ? "disabled" : ""}>Process</button>`}
-           ${playable && !BIG_SCREEN ? `<button class="icon-btn" data-act="tv" title="Play on the TV" aria-label="Play on the TV">📺</button>` : ""}
+           ${playable && !BIG_SCREEN ? `<button class="icon-btn tv-only" data-act="tv" title="Play on the TV" aria-label="Play on the TV">📺</button>` : ""}
            <a class="btn icon-btn" href="#/edit/${s.id}" title="Edit title, singer and lyrics" aria-label="Edit title, singer and lyrics">✎</a>
            <button class="icon-btn danger" data-act="delete" title="Remove" aria-label="Remove">✕</button>`}
     </div>
@@ -390,6 +423,7 @@ function songRow(s, warningsOpen = false, last = false, line = null) {
 const quickCard = (s) => `<a class="quick-card" href="#/play/${s.id}" data-song-id="${s.id}">
   <span class="quick-art" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>
   <span class="quick-title" dir="auto">${esc(s.title)}</span>
+  ${tvButton(s.id)}
   <span class="quick-play" aria-hidden="true">${icon("play")}</span>
 </a>`;
 
@@ -398,6 +432,7 @@ const mediaCard = (s) => `<a class="media-card" href="#/play/${s.id}" data-song-
     ${icon(s.has_video ? "video" : "note")}${artImg(s)}
     ${s.has_video ? `<span class="media-tag">Video</span>` : ""}
     ${s.duration ? `<span class="media-dur">${fmt(s.duration)}</span>` : ""}
+    ${tvButton(s.id)}
     <span class="media-fab" aria-hidden="true">${icon("play")}</span>
   </span>
   <span class="media-title" dir="auto">${esc(s.title)}</span>
@@ -414,7 +449,7 @@ function heroCardHtml(s) {
       <div class="hero-sub" dir="auto">${meta}</div>
       <div class="hero-actions">
         <a class="btn hero-play" href="#/play/${s.id}">▶ Sing now</a>
-        ${!WEB && !BIG_SCREEN ? `<button class="hero-ghost" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
+        ${TV_BUTTONS ? `<button class="hero-ghost tv-only" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
       </div>
     </div>
     <button class="hero-shuffle" id="heroShuffle" title="Show another pick" aria-label="Show another pick">${icon("restart")}</button>
@@ -1599,22 +1634,8 @@ class StemPlayer {
     this.headphones = null;  // a HeadphoneMix while the singer uses headphones
     this.taking = null;  // a VoiceTake while the singer is recorded
     this.mine = null;  // the singer's recording, played with the song: { buffer, shift (s), input }
-    this.outside = null;  // an <audio> playing the song elsewhere (AirPlay): its clock is the song's
   }
   setLag(s) { this.lag = Math.max(0, Math.min(10, s)); this.lagNode.delayTime.value = this.lag; }
-  // AirPlay: `el` plays the song on the TV from `t`, and the lyrics follow it; null: here again.
-  useOutside(el, t = this.time) {
-    if (this.playing) this.pause({ keepBridge: true });
-    if (this.outside) { this.outside.onplay = this.outside.onpause = this.outside.onended = null; this.outside.pause(); }
-    this.outside = el;
-    this.offset = Math.max(0, Math.min(t, (this.duration || Infinity) - 0.1));
-    if (!el) return;
-    if (Math.abs(el.currentTime - this.offset) > 0.3) el.currentTime = this.offset;
-    // Played or paused from the TV, the lock screen or Control Center.
-    el.onpause = () => { if (this.outside === el && this.playing && el.paused) { this.playing = false; this.offset = el.currentTime; this.onOutsidePause?.(); } };
-    el.onplay = () => { if (this.outside === el && !this.playing && !el.paused) { this.playing = true; this.onOutsidePlay?.(); } };
-    el.onended = () => { if (this.outside === el) { this.playing = false; this.offset = 0; this.onended?.(); } };
-  }
   async download(urls, tell) {  // { track: its MP3 file }; tell(track, bytes so far, all bytes)
     const keys = Object.keys(urls);
     const raw = await Promise.all(keys.map(async (k) => {
@@ -1644,7 +1665,6 @@ class StemPlayer {
     this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
   }
   get time() {
-    if (this.outside) return this.playing ? this.outside.currentTime : this.offset;
     return Math.max(0, this.playing ? this.ctx.currentTime - this.startedAt : this.offset);
   }
   setVocals(v) { this.gainV.gain.value = v; }
@@ -1658,13 +1678,6 @@ class StemPlayer {
   }
   async play() {
     if (this.playing) return;
-    if (this.outside) {
-      const el = this.outside;
-      if (Math.abs(el.currentTime - this.offset) > 0.3) el.currentTime = this.offset;
-      this.playing = true;
-      try { await el.play(); } catch (e) { this.playing = false; throw e; }
-      return;
-    }
     if (this.bridge) await this.bridge.ensurePlaying();
     else if (this.ctx.state === "suspended") await this.ctx.resume();
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
@@ -1694,7 +1707,6 @@ class StemPlayer {
   stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
   pause({ keepBridge = false } = {}) {
     if (!this.playing) return;
-    if (this.outside) { this.offset = this.outside.currentTime; this.playing = false; this.outside.pause(); return; }
     this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false;
     if (this.bridge && !keepBridge) this.bridge.pause();
   }
@@ -1704,7 +1716,6 @@ class StemPlayer {
     if (was) this.play();
   }
   close({ keepBridge = false } = {}) {
-    if (this.outside) this.useOutside(null);
     this.stopSources(); this.headphones?.close(); this.headphones = null;
     if (this.bridge) {
       try { this.gainAll.disconnect(); this.lagNode.disconnect(); } catch {}
@@ -3199,270 +3210,35 @@ function backgroundPicker(box, song, changed) {
   return { load, close: () => { closed = true; } };
 }
 
-// Cast / Broadcast panel: discovers LAN Karaoke screens, Chromecast displays/speakers, AirPlay
-// devices, and browser-native Presentation / AirPlay / Audio Output pickers.
-function castPanel(song, button, panel, { bridge, player, pauseLocal, toggleLocal, getSinger }) {
-  let state = null, busy = "", closed = false, presentation = null;
-
-  const tvUrl = () => `${location.origin}/?tv=1#/play/${song.id}`;
-  const hasAirPlay = () => typeof HTMLMediaElement !== "undefined"
-    && typeof HTMLMediaElement.prototype.webkitShowPlaybackTargetPicker === "function";
-  // AirPlay sends the TV a sound file to play itself: it can't take this page's Web Audio (it
-  // dropped the connection at once). The lyrics here follow where the TV is. Here the server
-  // mixes in the singer as set; the web player has no server to mix: the TV gets the music.
-  let air = null, airOn = false;
-  const airUrl = () => (WEB ? `${location.origin}/media/${song.id}/instrumental.mp3`
-    : `${location.origin}/api/cast/audio/${song.id}?singer=${getSinger().toFixed(2)}`);
-  function airplay() {
-    if (!air) {
-      air = document.createElement("audio");
-      air.setAttribute("x-webkit-airplay", "allow");
-      air.preload = "auto"; air.hidden = true;
-      document.body.appendChild(air);
-      air.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => {
-        const on = !!air.webkitCurrentPlaybackTargetIsWireless;
-        if (on === airOn) return;
-        airOn = on;
-        if (on) toast("Playing on the TV with AirPlay", "ok");
-        else if (player.outside === air) airOff("AirPlay ended: the song is paused here");
-        render(); updateButton();
-      });
-    }
-    const url = airUrl();
-    if (air.src !== url) air.src = url;
-    // Started here, by this tap: Safari lets it play (and the TV pick it up) only that way.
-    const was = player.playing;
-    if (!was) { air.play().catch(() => {}); air.pause(); }  // allowed to play later, by the TV
-    pauseLocal();
-    if (bridge) bridge.pause();  // its silent sound must not take the iPhone's "now playing" back
-    player.useOutside(air, player.time);
-    if (was) toggleLocal();
-    air.webkitShowPlaybackTargetPicker();
-    render(); updateButton();
-  }
-  function airOff(say) {
-    const t = player.time;
-    pauseLocal();
-    player.useOutside(null, t);
-    airOn = false;
-    if (say) toast(say, "ok");
-    render(); updateButton();
-  }
-  // Screen mirroring: the TV shows this screen about two seconds late. The sound waits as long,
-  // so what is sung and the lyrics on the TV match. For this visit only: then it is off again.
-  const lagNow = () => Number(sessionGet("mirrorLag")) || 0;
-  player.setLag(lagNow());
-  const hasPresent = () => typeof window.PresentationRequest === "function";
-  const hasAudioPick = () => typeof navigator.mediaDevices?.selectAudioOutput === "function";
-
-  function updateButton() {
-    const active = !!(state?.active?.active || presentation || player.outside || player.lag);
-    button.classList.toggle("on", active);
-  }
-
-  function render() {
-    if (closed || panel.hidden) return;
-    const active = state?.active;
-    const screens = (state?.screens || []).filter((s) => s.id !== SCREEN_ID);
-    const devices = state?.devices || [];
-    const castable = devices.filter((d) => d.can_cast);
-    const otherLan = devices.filter((d) => !d.can_cast);
-
-    const airHtml = player.outside && player.outside === air ? `<div class="cast-active">
-      <div class="cast-active-top">
-        <div><div class="small muted">AirPlay</div><strong>${airOn ? "Playing on the TV" : "Waiting for the TV…"}</strong>
-          <div class="small muted">${WEB ? "The music plays without the singer" : "The singer is mixed in as it was set"}</div></div>
-        <button class="lib-btn danger" data-air="stop">Stop</button>
-      </div></div>` : "";
-    const lagHtml = `<div class="cast-group"><div class="cast-label">Screen mirroring</div>
-      <div class="cast-lag"><span class="muted small">Is the TV's picture late? Delay the sound to match it.</span>
-        <span class="cast-lag-ctl"><button class="lib-btn" data-lag="-0.25" aria-label="Less delay">−</button>
-          <b>${player.lag.toFixed(2)} s</b><button class="lib-btn" data-lag="0.25" aria-label="More delay">+</button></span></div></div>`;
-    const activeHtml = active?.active ? `<div class="cast-active">
-      <div class="cast-active-top">
-        <div><div class="small muted">Casting now</div><strong dir="auto">${esc(active.device.name)}</strong>
-          <div class="small muted" dir="auto">${esc(active.title || song.title)}</div></div>
-        <button class="lib-btn danger" data-cact="stop">Stop</button>
-      </div>
-      <div class="row" style="margin-top:8px">
-        <button class="lib-btn" data-cact="${active.state === "playing" ? "pause" : "play"}">${active.state === "playing" ? "❚❚ Pause" : "▶ Play"}</button>
-        <label class="cast-vol">🔊 <input type="range" id="castVol" min="0" max="100" value="70"></label>
-      </div>
-    </div>` : "";
-
-    const screensHtml = screens.length ? `<div class="cast-group"><div class="cast-label">Karaoke displays (full lyrics)</div>
-      ${screens.map((s) => `<button class="cast-item" data-screen="${esc(s.id)}" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">${s.kind === "tv" ? "📺" : "🖥️"}</span>
-        <span class="cast-meta"><b dir="auto">${esc(s.name)}</b><span class="muted small">Synced karaoke &amp; lyrics</span></span>
-        <span class="cast-go">Send →</span>
-      </button>`).join("")}</div>` : "";
-
-    const castHtml = castable.length ? `<div class="cast-group"><div class="cast-label">Displays &amp; speakers on Wi-Fi</div>
-      ${castable.map((d) => `<button class="cast-item" data-dev="${esc(d.id)}" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">${d.kind === "display" ? "📺" : "🔊"}</span>
-        <span class="cast-meta"><b dir="auto">${esc(d.name)}</b><span class="muted small">${esc(d.model)} · Cast</span></span>
-        <span class="cast-go">${active?.device?.id === d.id ? "Active" : "Cast →"}</span>
-      </button>`).join("")}</div>` : "";
-
-    const airplayLanHtml = otherLan.length ? `<div class="cast-group"><div class="cast-label">AirPlay &amp; smart TVs on Wi-Fi</div>
-      ${otherLan.map((d) => `<button class="cast-item" data-airplay="${esc(d.name)}" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">📺</span>
-        <span class="cast-meta"><b dir="auto">${esc(d.name)}</b><span class="muted small">${esc(d.model)} · AirPlay</span></span>
-        <span class="cast-go">${hasAirPlay() ? "AirPlay →" : "Info"}</span>
-      </button>`).join("")}</div>` : "";
-
-    const browserHtml = `<div class="cast-group"><div class="cast-label">This device &amp; browser</div>
-      ${hasPresent() ? `<button class="cast-item" data-browser="present" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">${icon("cast")}</span>
-        <span class="cast-meta"><b>Cast karaoke screen</b><span class="muted small">Chromecast / secondary display</span></span>
-        <span class="cast-go">Pick →</span>
-      </button>` : ""}
-      ${hasAirPlay() ? `<button class="cast-item" data-browser="airplay" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">📡</span>
-        <span class="cast-meta"><b>AirPlay</b><span class="muted small">Apple TV, AirPlay TVs &amp; speakers</span></span>
-        <span class="cast-go">Pick →</span>
-      </button>` : ""}
-      ${hasAudioPick() ? `<button class="cast-item" data-browser="audio" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">🔊</span>
-        <span class="cast-meta"><b>Audio output</b><span class="muted small">Bluetooth, HDMI or speakers</span></span>
-        <span class="cast-go">Pick →</span>
-      </button>` : ""}
-      <button class="cast-item" data-browser="tvlink" ${busy ? "disabled" : ""}>
-        <span class="cast-ic">🔗</span>
-        <span class="cast-meta"><b>Open / copy TV display link</b><span class="muted small">Show full lyrics on any screen</span></span>
-        <span class="cast-go">Copy</span>
-      </button>
-    </div>`;
-
-    const emptyLan = !WEB && !screens.length && !devices.length && !busy
-      ? `<p class="muted small">No Cast displays or speakers found on this Wi-Fi yet. Press Scan to check again.</p>` : "";
-
-    panel.innerHTML = `<div class="row" style="justify-content:space-between">
-        <h3>Cast &amp; Broadcast</h3>
-        ${WEB ? "" : `<button class="lib-btn" id="castRefresh" ${busy ? "disabled" : ""}>${icon("restart")} Scan</button>`}
-      </div>
-      ${busy ? `<p class="small" style="color:var(--accent)">${esc(busy)}</p>` : ""}
-      ${airHtml}${activeHtml}${screensHtml}${castHtml}${airplayLanHtml}${emptyLan}${browserHtml}${TV ? "" : lagHtml}`;
-    updateButton();
-  }
-
-  async function load(refresh = false) {
-    if (WEB) { state = { screens: [], devices: [], active: { active: false } }; render(); return; }
-    busy = refresh ? "Scanning Wi-Fi for displays & speakers…" : (state ? "" : "Looking for devices on Wi-Fi…");
-    render();
-    try {
-      state = await api(`/api/cast/devices${refresh ? "?refresh=1" : ""}`);
-    } catch (e) { report(e, "Could not scan network devices"); }
-    busy = "";
-    render();
-  }
-
-  panel.onclick = async (ev) => {
-    if (ev.target.closest("#castRefresh")) { load(true); return; }
-    const scr = ev.target.closest("[data-screen]");
-    if (scr) {
-      try {
-        pauseLocal();
-        await api("/api/remote", { json: { action: "play_song", id: song.id, target: scr.dataset.screen } });
-        toast("Sent to display", "ok");
-        panel.hidden = true;
-      } catch (e) { report(e, "Could not send to screen"); }
-      return;
-    }
-    const dev = ev.target.closest("[data-dev]");
-    if (dev) {
-      busy = "Connecting and casting…"; render();
-      try {
-        pauseLocal();
-        const active = await api("/api/cast/play", {
-          json: { device_id: dev.dataset.dev, song_id: song.id, singer: getSinger(), t: player.time },
-        });
-        state = { ...(state || {}), active };
-        toast(`Casting to ${active.device?.name || "device"}`, "ok");
-      } catch (e) { report(e, "Casting failed"); }
-      busy = ""; render();
-      return;
-    }
-    const lag = ev.target.closest("[data-lag]");
-    if (lag) {
-      player.setLag(Math.round((player.lag + Number(lag.dataset.lag)) * 100) / 100);
-      sessionSet("mirrorLag", String(player.lag));
-      render(); updateButton();
-      return;
-    }
-    if (ev.target.closest("[data-air=stop]")) { airOff(""); return; }
-    const ap = ev.target.closest("[data-airplay]");
-    if (ap) {
-      if (hasAirPlay()) airplay();
-      else {
-        toast(`To cast to ${ap.dataset.airplay}, use AirPlay from Safari/iPhone or Cast from Chrome.`, "ok");
-      }
-      return;
-    }
-    const cact = ev.target.closest("[data-cact]");
-    if (cact) {
-      try {
-        const active = await api("/api/cast/control", { json: { action: cact.dataset.cact } });
-        state = { ...(state || {}), active };
-        render();
-      } catch (e) { report(e, "Cast control failed"); }
-      return;
-    }
-    const br = ev.target.closest("[data-browser]");
-    if (br) {
-      const kind = br.dataset.browser;
-      if (kind === "present") {
-        try {
-          const req = new window.PresentationRequest([tvUrl()]);
-          presentation = await req.start();
-          presentation.onterminate = () => { presentation = null; updateButton(); };
-          pauseLocal();
-          toast("Casting Karaoke screen", "ok");
-          updateButton();
-        } catch (e) { if (e.name !== "AbortError") report(e, "Browser Cast cancelled or unavailable"); }
-      } else if (kind === "airplay" && hasAirPlay()) {
-        airplay();
-      } else if (kind === "audio" && hasAudioPick()) {
-        try {
-          const out = await navigator.mediaDevices.selectAudioOutput();
-          if (bridge?.el?.setSinkId) await bridge.el.setSinkId(out.deviceId);
-          else if (player.ctx?.setSinkId) await player.ctx.setSinkId(out.deviceId);
-          toast(`Audio output: ${out.label || "selected device"}`, "ok");
-        } catch (e) { if (e.name !== "AbortError") report(e, "Could not switch audio output"); }
-      } else if (kind === "tvlink") {
-        const link = tvUrl();
-        try { await navigator.clipboard.writeText(link); toast("TV display link copied", "ok"); }
-        catch { window.open(link, "_blank"); }
-      }
-    }
-  };
-
-  panel.onchange = async (ev) => {
-    if (ev.target.id === "castVol") {
-      try { await api("/api/cast/control", { json: { action: "volume", value: Number(ev.target.value) / 100 } }); }
-      catch (e) { report(e, "Could not change cast volume"); }
-    }
-  };
-
-  button.onclick = () => {
-    panel.hidden = !panel.hidden;
-    if (!panel.hidden) load(false);
-  };
-  return {
-    isOpen: () => !panel.hidden,
-    hide: () => { panel.hidden = true; },
-    close: () => { closed = true; if (air) { air.pause(); air.removeAttribute("src"); air.load(); air.remove(); } },
-  };
-}
-
-function backgroundPanel(song, button, panel, changed) {
+function backgroundPanel(song, button, panel, changed, player) {
   let picker = null;
+  // Screen mirroring to a TV shows the picture a couple of seconds late. The sound waits as
+  // long, so the lyrics on the TV match what is heard. For this visit only: then it is off.
+  const mirror = !TV && player;
+  if (mirror) player.setLag(Number(sessionGet("mirrorLag")) || 0);
+  const showLag = () => {
+    button.classList.toggle("on", !!player?.lag);
+    const out = panel.querySelector(".mirror-lag b");
+    if (out) out.textContent = `${player.lag.toFixed(2)} s`;
+  };
+  showLag();
   button.onclick = () => {
     panel.hidden = !panel.hidden;
     if (panel.hidden) return;
     if (picker) { picker.load(); return; }
-    panel.innerHTML = `<h3>Background</h3><div class="bg-picker"></div>`;
-    picker = backgroundPicker(panel.lastChild, song, changed);
+    panel.innerHTML = `<h3>Background</h3><div class="bg-picker"></div>
+      ${mirror ? `<div class="mirror-lag"><div><b class="mirror-title">Screen mirroring to a TV</b>
+          <div class="muted small">Picture late on the TV? Delay the sound to match it.</div></div>
+        <span class="mirror-ctl"><button class="lib-btn" data-lag="-0.25" aria-label="Less sound delay">−</button>
+          <b>${player.lag.toFixed(2)} s</b><button class="lib-btn" data-lag="0.25" aria-label="More sound delay">+</button></span></div>` : ""}`;
+    picker = backgroundPicker(panel.querySelector(".bg-picker"), song, changed);
+    panel.querySelector(".mirror-lag")?.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-lag]");
+      if (!b) return;
+      player.setLag(Math.round((player.lag + Number(b.dataset.lag)) * 100) / 100);
+      sessionSet("mirrorLag", String(player.lag));
+      showLag();
+    });
   };
   return { isOpen: () => !panel.hidden, hide: () => { panel.hidden = true; }, close: () => picker?.close(),
     refresh: () => { if (!panel.hidden) picker?.load(); } };
@@ -4117,7 +3893,6 @@ async function viewPlayer(id) {
       <div class="hp-panel" id="hpPanel" hidden></div>
       <div class="hp-panel" id="exPanel" hidden></div>
       <div class="hp-panel" id="bgPanel" hidden></div>
-      <div class="hp-panel" id="castPanel" hidden></div>
       <div class="hp-panel" id="recPanel" hidden></div>
       <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
       <div class="row">
@@ -4130,7 +3905,6 @@ async function viewPlayer(id) {
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
-        <button class="fs-btn" id="cast" title="Cast & Broadcast to displays or speakers" aria-label="Cast to displays or speakers">${icon("cast")}</button>
         <button class="fs-btn" id="auto">${icon("next")}</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
         <button class="fs-btn" id="fs" ${document.fullscreenEnabled ? "" : "hidden"}></button>
@@ -4148,7 +3922,7 @@ async function viewPlayer(id) {
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
-  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, caster = null, recorder = null;
+  let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, recorder = null;
   let handingOff = false, wakeLock = null;
   player.setVocals(savedVocals);
 
@@ -4250,7 +4024,7 @@ async function viewPlayer(id) {
     alive = false; onAway = null;
     if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
     try { player.close({ keepBridge: handingOff }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
-    stopUpNext(); backdrop.close(); backgrounds?.close(); caster?.close();
+    stopUpNext(); backdrop.close(); backgrounds?.close();
     cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
     window.KaraokeTV?.keepAwake?.(false);
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -4456,9 +4230,6 @@ async function viewPlayer(id) {
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
   function seekTo(t) { player.seek(t); backdrop.moveTo(player.time); syncMediaSession(); sendState(true); }
-  // AirPlay: played or paused on the TV, the lock screen or Control Center.
-  player.onOutsidePause = () => { if (alive) { backdrop.pause(); showPlaying(); sendState(true); } };
-  player.onOutsidePlay = () => { if (alive) { backdrop.play(); showPlaying(); sendState(true); } };
   if (bridge) {
     bridge.onExternalPause = () => {
       if (!alive || !player.playing) return;
@@ -4527,7 +4298,7 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
-  const panels = () => [headphones, saving, backgrounds, caster, recorder].filter((p) => p?.isOpen());
+  const panels = () => [headphones, saving, backgrounds, recorder].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -4597,17 +4368,11 @@ async function viewPlayer(id) {
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));
     saving = WEB ? null : exportPanel(id, $("ex"), $("exPanel"), () => ({ singer: vocalsNow() / 100, offset_ms: offsetMs }), () => backdrop.now.label);
-    backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground);
-    caster = castPanel(song, $("cast"), $("castPanel"), {
-      bridge, player,
-      pauseLocal: () => { if (player.playing) { player.pause(); backdrop.pause(); showPlaying(); sendState(true); } },
-      toggleLocal: () => toggle(),
-      getSinger: () => vocalsNow() / 100,
-    });
+    backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground, player);
     const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
     recorder = !canRecord ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
       play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
-    const open = { hp: headphones, bg: backgrounds, cast: caster, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
+    const open = { hp: headphones, bg: backgrounds, ...(saving && { ex: saving }), ...(recorder && { rec: recorder }) };
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
@@ -5022,4 +4787,5 @@ async function viewRemote() {
   cleanup = () => { es.close(); picker?.close(); ask.stop(); };
 }
 
+watchDisplays();
 route();

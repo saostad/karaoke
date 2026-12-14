@@ -441,6 +441,11 @@ The choice is for this song; **Use for all songs** makes it the one for every so
 button of the control bar goes to the next background. The phone's **Remote** page can change it too. How
 bright it is, how strongly the animations move and how detailed they are is in Settings → Background.
 
+**Screen mirroring to a TV** (AirPlay from an iPhone, or casting a phone's screen) shows the picture a
+couple of seconds late. At the bottom of **Background**, delay the sound until it matches the lyrics on
+the TV; about 2 s is a good start. The Background button turns green while the sound is delayed. The
+delay is for this visit only, so the sound isn't left late when you sing on the phone again.
+
 How it works: the server measures how loud each pitch range is, once per song, for the music and the
 voice (`karaoke/visuals.py`). The player draws from that on the graphics chip
 (`karaoke/static/visuals.js`), so it stays light on a TV, and exported videos get the same pictures.
@@ -526,9 +531,9 @@ itself on the same Wi-Fi (allow it to find nearby devices when Android asks). Th
 - **Send a YouTube song**: in the YouTube app tap **Share → Karaoke** (under More if it isn't
   listed), or copy the link and paste it in the app. The server downloads it and makes the karaoke.
 - **Send music or video files** that are on the phone.
-- **Play a song on the TV**: open Karaoke on the TV, then tap **📺 On TV** next to the song on the
-  phone. **Remote** pauses, skips, and sets the singer volume, sync and background. If Karaoke isn't
-  open on the TV but on the computer, the song plays there.
+- **Play a song on the TV**: open Karaoke on the TV, then tap **📺** on the song on the phone. The
+  📺 buttons only show while Karaoke is open on the TV, or on the computer, where the song then
+  plays. **Remote** pauses, skips, and sets the singer volume, sync and background.
 - **Sing on the phone**: tap **▶ Sing here**.
 
 Without the app, the same pages work in the phone's browser: press **📱 Use your phone** on the

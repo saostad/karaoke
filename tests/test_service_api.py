@@ -286,18 +286,33 @@ def test_remote_counts_only_screens():
     from karaoke.server import Remote
 
     remote = Remote()
-    watching, screen = asyncio.Queue(), asyncio.Queue()
+    watching, phone, screen = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
     remote.subscribers[watching] = ""  # a phone's Remote page
     assert remote.publish({"action": "toggle"}) == 0  # so the phone says no screen is there
-    remote.subscribers[screen] = "1"
+    remote.subscribers[phone] = "1"  # a phone with a song open: remote control, not songs
+    remote.meta[phone] = {"id": "p", "name": "iPhone", "display": ""}
+    assert remote.screens() == []  # so phones show no "On TV" button
+    assert remote.publish({"action": "play_song", "id": "x"}) == 0
+    remote.subscribers[screen] = "1"  # the Karaoke computer's song list
+    remote.meta[screen] = {"id": "c", "name": "Mac Browser", "display": "1"}
+    assert remote.screens() == [{"id": "c", "name": "Mac Browser", "kind": "browser"}]
     assert remote.publish({"action": "play_song", "id": "x"}) == 1
-    assert (watching.qsize(), screen.qsize()) == (2, 1)
+    assert (watching.qsize(), phone.qsize(), screen.qsize()) == (1, 0, 1)
     # With the TV open too, the song plays there, and not a second time on the computer.
     tv = asyncio.Queue()
     remote.subscribers[tv] = "tv"
+    remote.meta[tv] = {"id": "t", "name": "Karaoke TV", "display": "1"}
+    assert [s["kind"] for s in remote.screens()] == ["tv", "browser"]
     assert remote.publish({"action": "play_song", "id": "x"}) == 1
     assert (screen.qsize(), tv.qsize()) == (1, 1)
-    assert remote.publish({"action": "toggle"}) == 2  # buttons work for both
+    assert remote.publish({"action": "toggle"}) == 3  # buttons work for all of them
+
+
+def test_phones_ask_whether_a_display_is_open(service):
+    from karaoke.server import create_app
+
+    client = TestClient(create_app(service, start_pipeline=False))
+    assert client.get("/api/remote/screens").json() == {"screens": []}
 
 
 def test_browsers_check_for_new_pages_after_an_update(service):

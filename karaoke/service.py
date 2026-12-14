@@ -7,7 +7,6 @@ import logging
 import random
 import re
 import shutil
-import subprocess
 import tempfile
 import threading
 import uuid
@@ -548,44 +547,6 @@ class Service:
                 log.error("could not measure the song's sound",
                           extra={"song_id": song_id, "error": str(exc)})
                 raise ServiceError("The song's sound could not be read", 502) from exc
-        return out
-
-    def cast_audio(self, song_id: str, singer: float = 0.0) -> Path:
-        """Seekable MP3 of the song with the singer mixed at `singer` (0..1) for Cast devices."""
-        self._song(song_id)
-        d = self.song_dir(song_id)
-        inst, voc = d / "instrumental.mp3", d / "vocals.mp3"
-        if not inst.exists() or not voc.exists():
-            raise ServiceError("This song is not ready yet; process it first", 409)
-        level = max(0.0, min(1.0, float(singer)))
-        if level <= 0.001:
-            return inst
-        pct = int(round(level * 100))
-        out = d / f"cast_{pct}.mp3"
-        newest = max(inst.stat().st_mtime, voc.stat().st_mtime)
-        if out.exists() and out.stat().st_mtime >= newest:
-            return out
-        with self._measuring:
-            if out.exists() and out.stat().st_mtime >= newest:
-                return out
-            for old in d.glob("cast_*.mp3"):
-                if old != out:
-                    old.unlink(missing_ok=True)
-            tmp = d / f".cast_{pct}.tmp.mp3"
-            try:
-                subprocess.run(
-                    [media.ffmpeg_exe(), "-v", "error", "-y",
-                     "-i", str(inst), "-i", str(voc),
-                     "-filter_complex",
-                     f"[1:a]volume={level:.3f}[v];[0:a][v]amix=inputs=2:duration=longest:normalize=0",
-                     "-c:a", "libmp3lame", "-b:a", "192k", str(tmp)],
-                    check=True, capture_output=True, text=True,
-                )
-            except subprocess.CalledProcessError as exc:
-                tmp.unlink(missing_ok=True)
-                raise ServiceError(f"Could not prepare audio for casting: {exc.stderr.strip()}",
-                                   500) from exc
-            tmp.replace(out)
         return out
 
     # lyrics --------------------------------------------------------------------------

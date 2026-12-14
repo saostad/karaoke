@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Query, Request, UploadFile
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -26,7 +26,6 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .cast import CastController, CastError
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
 from .export import Exporter
@@ -126,11 +125,16 @@ class Remote:
         self.meta: dict[asyncio.Queue, dict[str, str]] = {}
         self.last_state: dict[str, Any] = {}
 
+    def is_display(self, q: asyncio.Queue) -> bool:
+        """A Karaoke display: the TV app, or the song list or player on the Karaoke computer.
+        Not a phone that has a song open: it only takes remote control, not songs to play."""
+        return bool(self.subscribers.get(q)) and (self.meta.get(q) or {}).get("display") == "1"
+
     def screens(self) -> list[dict[str, str]]:
-        """Connected Karaoke screens (TVs, computers, tablets) that can play songs directly."""
+        """The Karaoke displays open now, that a song can be sent to."""
         seen: dict[str, dict[str, str]] = {}
         for q, screen in list(self.subscribers.items()):
-            if not screen:
+            if not self.is_display(q):
                 continue
             info = self.meta.get(q) or {}
             sid = info.get("id") or f"{screen}-{id(q)}"
@@ -151,25 +155,13 @@ class Remote:
         to = list(self.subscribers.items())
         if target:
             to = [(q, s) for q, s in to if (self.meta.get(q) or {}).get("id") == target]
-        elif message.get("action") == "play_song" and "tv" in self.subscribers.values():
-            to = [(q, screen) for q, screen in to if screen == "tv"]
+        elif message.get("action") == "play_song":
+            to = [(q, screen) for q, screen in to if self.is_display(q)]
+            if any(screen == "tv" for _, screen in to):
+                to = [(q, screen) for q, screen in to if screen == "tv"]
         for q, _ in to:
             q.put_nowait(message)
         return sum(bool(screen) for _, screen in to)
-
-
-def _best_lan_ip_for(peer_ip: str) -> str | None:
-    """Pick this server's LAN IPv4 address reachable by `peer_ip` (same subnet first, never VPN)."""
-    ips = lan_addresses()
-    non_vpn = [ip for ip in ips if ipaddress.ip_address(ip) not in VPN_RANGE]
-    pool = non_vpn or ips
-    if not pool:
-        return None
-    prefix = ".".join(peer_ip.split(".")[:3]) + "."
-    for ip in pool:
-        if ip.startswith(prefix):
-            return ip
-    return pool[0]
 
 
 def create_app(service: Service | None = None, start_pipeline: bool = True,
@@ -179,7 +171,6 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     pipeline = Pipeline(svc)
     exporter = Exporter(svc)
     remote = Remote()
-    cast_ctl = CastController()
     announcer = Announcer()
     web = Publisher(svc, pages_version())
     auto_web = AutoPublisher(web)
@@ -204,7 +195,6 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             if start_pipeline:
                 auto_web.stop()
                 await run_in_threadpool(exporter.stop)
-            cast_ctl.close()
             await announcer.stop()
 
     app = FastAPI(title="Karaoke", docs_url="/api/docs", lifespan=lifespan)
@@ -592,13 +582,15 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         return remote.last_state
 
     @app.get("/api/remote/events")
-    async def remote_events(req: Request, screen: str = "", id: str = "", name: str = ""):
+    async def remote_events(req: Request, screen: str = "", name: str = "", display: str = "",
+                            screen_id: str = Query("", alias="id")):
         q: asyncio.Queue = asyncio.Queue()
         remote.subscribers[q] = screen
         if screen:
             remote.meta[q] = {
-                "id": id[:40] or f"{screen}-{id(q)}",
+                "id": screen_id[:40] or f"{screen}-{id(q)}",
                 "name": name[:60] or ("Karaoke TV" if screen == "tv" else "Karaoke Screen"),
+                "display": "1" if display == "1" else "",
             }
 
         async def stream():
@@ -616,71 +608,11 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    # cast / broadcast to LAN displays & speakers -------------------------------------
-    @app.get("/api/cast/devices")
-    async def cast_devices(refresh: bool = False):
-        self_ips = set(lan_addresses())
-        found = await run_in_threadpool(cast_ctl.devices, refresh=refresh, self_ips=self_ips)
-        return {
-            "screens": remote.screens(),
-            "devices": [d.to_dict() for d in found],
-            "active": cast_ctl.status(),
-        }
-
-    @app.get("/api/cast/audio/{song_id}")
-    async def cast_audio_file(song_id: str, singer: float = 0.0):
-        path = await run_in_threadpool(svc.cast_audio, song_id, singer)
-        return FileResponse(path, media_type="audio/mpeg")
-
-    @app.post("/api/cast/play")
-    async def cast_play(req: Request):
-        data = await body(req)
-        device_id = str(data.get("device_id") or "").strip()
-        song_id = str(data.get("song_id") or "").strip()
-        if not device_id or not song_id:
-            raise ServiceError("'device_id' and 'song_id' are required")
-        singer = float(data.get("singer") or 0.0)
-        start_time = float(data.get("t") or 0.0)
-        song = svc.get_song(song_id)
-        dev = await run_in_threadpool(cast_ctl.find, device_id, set(lan_addresses()))
-        if dev is None:
-            raise ServiceError("That device is not available on the network right now.", 404)
-        host = _best_lan_ip_for(dev.host)
-        if not host:
-            raise ServiceError("Could not determine this server's LAN IP for casting.", 503)
-        port = req.url.port or 80
-        # Prepare mixed MP3 up front so the Cast device gets an immediate HTTP 200.
-        await run_in_threadpool(svc.cast_audio, song_id, singer)
-        pct = int(round(max(0.0, min(1.0, singer)) * 100))
-        media_url = f"http://{host}:{port}/api/cast/audio/{song_id}?singer={pct / 100:.2f}"
-        image_url = f"http://{host}:{port}/media/{song_id}/thumb.jpg"
-        try:
-            return await run_in_threadpool(
-                cast_ctl.play,
-                dev,
-                media_url,
-                title=song["title"],
-                artist=song.get("artist") or "",
-                image_url=image_url,
-                start_time=start_time,
-                song_id=song_id,
-            )
-        except CastError as exc:
-            raise ServiceError(str(exc), 502) from exc
-
-    @app.post("/api/cast/control")
-    async def cast_control(req: Request):
-        data = await body(req)
-        action = str(data.get("action") or "").strip()
-        val = data.get("value")
-        if not action:
-            raise ServiceError("'action' is required")
-        try:
-            return await run_in_threadpool(
-                cast_ctl.control, action, None if val is None else float(val)
-            )
-        except CastError as exc:
-            raise ServiceError(str(exc), 409) from exc
+    @app.get("/api/remote/screens")
+    def remote_screens():
+        """The Karaoke displays open now (a TV app, the computer's song list): a phone shows
+        its "On TV" buttons only while there is one to play on."""
+        return {"screens": remote.screens()}
 
     app.mount("/", Pages(directory=STATIC, html=True), name="static")
     return app
