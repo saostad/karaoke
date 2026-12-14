@@ -4159,14 +4159,14 @@ async function viewPlayer(id) {
         <span id="clock" class="muted small">0:00</span>
         <span class="spacer"></span>
         <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
-        <button class="fs-btn" id="rec" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}></button>
+        <button class="fs-btn" id="rec" title="Record your singing (R)" aria-label="Record your singing (R)" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}><span class="rec-dot"></span><span class="rec-label">REC</span></button>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
         <button class="auto-switch" id="auto"><span class="auto-track" aria-hidden="true"><i></i></span>Autoplay</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
-        <button class="fs-btn" id="fs" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}></button>
+        <button class="fs-btn" id="fs" aria-label="Full screen" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}>${icon(fsElement() ? "windowed" : "fullscreen")}</button>
       </div>
     </div>
   </div>`;
