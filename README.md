@@ -357,6 +357,12 @@ An iPhone's Safari can't show a web page in full screen; there the full-screen b
 the way to get it: **Share → Add to Home Screen**, then open Karaoke from the Home Screen. It
 opens without Safari's bars, over the whole screen.
 
+Turn the phone on its side and the lyrics turn with it: the title and the controls then lie over
+the lyrics (they hide while the song plays) and the lines shrink to fit the screen's height, so
+the lines before and after the one being sung stay on the screen. If the screen doesn't turn,
+the phone's rotation lock is on (iPhone: Control Center; Android: Quick Settings → Auto-rotate,
+or the rotate button that appears in the corner).
+
 A song starts 10 seconds before the singer comes in, not at the beginning of a long intro, and
 **Start over** goes back there; ⏪ still goes into the intro. The music fades in over the first 3
 of those seconds, so it doesn't start loud; the other 7 are for everyone to get ready.

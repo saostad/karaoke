@@ -391,6 +391,22 @@ body.guest main { max-width: 560px; }
 :fullscreen .lyric-line.current { font-size: clamp(28px, 5.6vw, 120px); }
 :fullscreen .lyric-line.past { font-size: clamp(16px, 2.6vw, 50px); }
 .lyric-line.gone { opacity: 0; transition: opacity .6s; }  /* sung, and a break follows */
+/* A phone on its side has little height. The title and the controls lie over the lyrics instead
+   of taking rows of their own (they hide while a song plays), and the lyrics' size follows the
+   height, so the lines before and after the one being sung stay on the screen too. */
+@media (orientation: landscape) and (max-height: 560px) {
+  html:not(.tv) .stage-top, html:not(.tv) .controls { position: absolute; left: 0; right: 0; z-index: 3; }
+  html:not(.tv) .stage-top { top: 0; background: linear-gradient(to bottom, rgb(0 0 0 / .55), transparent); }
+  html:not(.tv) .controls { bottom: 0; }
+  html:not(.tv) .lyrics { gap: 2vh; padding: 0 max(4vw, env(safe-area-inset-right)) 0 max(4vw, env(safe-area-inset-left)); }
+  html:not(.tv) .lyric-line { font-size: clamp(15px, 6.5vh, 40px); line-height: 1.4; }
+  html:not(.tv) .lyric-line.current { font-size: clamp(20px, 10.5vh, 72px); }
+  html:not(.tv) .lyric-line.past { font-size: clamp(13px, 5vh, 30px); }
+  html:not(.tv) .cd-num { font-size: clamp(40px, 17vh, 128px); }
+  /* a panel (Background, Headphones…) hangs from the top: above the controls there is no room */
+  html:not(.tv) .hp-panel { position: fixed; top: max(8px, env(safe-area-inset-top)); bottom: auto;
+    right: max(16px, env(safe-area-inset-right)); max-height: calc(100% - 16px); overflow-y: auto; }
+}
 .lyric-line[data-leaving] { margin: 0; pointer-events: none; }
 .lyric-line[data-leaving] * { animation: none; }
 .w { --p: 0; display: inline-block; padding: 0 .12em; }
