@@ -4295,12 +4295,17 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     hear: true,
   };
   const nativeRec = PHONE_APP && typeof window.KaraokeTV?.startRecording === "function";
+  const selectMic = nativeRec && typeof window.KaraokeTV.startRecordingWithMic === "function";
+  const soundOutput = () => {
+    try { return nativeRec ? window.KaraokeTV.soundOutput?.() : null; } catch { return null; }
+  };
+  let phoneMic = false;  // explicit override for this song only
   const unsupported = nativeRec ? ""
     : !navigator.mediaDevices?.getUserMedia
       ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
       : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
   let take = null, mic = null, pendingMic = null, stopTimer = null;
-  let usedMic = "", bluetoothMic = false;  // the browser's name for the microphone last recorded with
+  let usedMic = "", bluetoothMic = false;
   let nativeBase = null, nativeLatency = 0, nativeStopDone = null;
   let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
@@ -4478,7 +4483,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     take?.add(frame, samples, latency);  // also accept the last buffered samples after stop
   }
 
-  async function start({ headphones = false } = {}) {
+  async function start() {
     if (recording || starting || stopping || closed) return;
     if (unsupported) { panel.hidden = false; show(); return; }
     if (take && (take.key || 0) !== player.key) {  // one take, one key
@@ -4487,23 +4492,37 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     }
     preview.stop(); stopTick();
     starting = true;
+    const output = soundOutput(), headphones = output === "bluetooth" || output === "wired";
+    const useBluetooth = selectMic && output === "bluetooth" && !phoneMic;
     let stream = null;
     try {
       await player.whole;  // the recording is heard with all of the song (it is soon after it starts)
       if (closed) return;
       if (nativeRec) {
+        if (selectMic && !output) throw new Error("Could not confirm the audio device. Reconnect your headphones and try again.");
+        if (useBluetooth) {
+          if (player.playing) ctl.pause();  // don't miss a line while Android connects the headset
+          toast("Connecting Bluetooth mic…", "ok");
+        }
         if (player.ctx.state === "suspended") await player.ctx.resume();
-        const { rate, latencyMs } = await new Promise((resolve, reject) => {
-          window.karaokeMicStarted = (r, ms) => { window.karaokeMicStarted = null; window.karaokeMicError = null; resolve({ rate: r, latencyMs: ms }); };
+        const { rate, latencyMs, micLabel } = await new Promise((resolve, reject) => {
+          window.karaokeMicStarted = (r, ms, micLabel) => {
+            window.karaokeMicStarted = null; window.karaokeMicError = null;
+            resolve({ rate: r, latencyMs: ms, micLabel });
+          };
           window.karaokeMicError = (reason) => {
             window.karaokeMicStarted = null; window.karaokeMicError = null;
             reject(new Error(reason === "denied"
               ? "allow the microphone for Karaoke when asked (or in your phone's app settings), then try again"
               : reason || "could not start recording"));
           };
-          window.KaraokeTV.startRecording(Math.round(take ? take.rate : player.ctx.sampleRate), choice.echo && !headphones);
+          const requestedRate = Math.round(take ? take.rate : player.ctx.sampleRate);
+          if (selectMic) window.KaraokeTV.startRecordingWithMic(requestedRate, choice.echo && !headphones, useBluetooth);
+          else window.KaraokeTV.startRecording(requestedRate, choice.echo && !headphones);
         });
         if (closed) { window.KaraokeTV.stopRecording(); clearNativeHooks(); return; }
+        usedMic = micLabel || "";
+        bluetoothMic = usedMic === "Bluetooth mic";
         take ||= Object.assign(new VoiceTake(player.duration, rate), { key: player.key });
         nativeBase = null;
         nativeLatency = (latencyMs || 0) / 1000;
@@ -4514,9 +4533,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
           const frame = Math.round((nativeBase + sampleIndex / take.rate) * take.rate);
           capture(frame, samples, (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + nativeLatency + player.keyDelay);
         };
-        window.karaokeMicStopped = () => {
+        window.karaokeMicStopped = (reason) => {
           if (nativeStopDone) { nativeStopDone(); return; }
           if (recording) { stop(); nativeStopDone?.(); }
+          if (reason) toast(reason, "err");
         };
       } else {
         stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: choice.echo, noiseSuppression: false, autoGainControl: false } });
@@ -4539,12 +4559,13 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       recording = true; keep = false;
       player.taking = take;
       hearing(); panel.hidden = true; show();
-      if (headphones) toast("Recording: your headphones are in, so the phone's microphone hears only you. Hold it near your mouth; ■ stops.", "ok");
+      if (nativeRec && usedMic) toast(`Recording with ${usedMic}.${bluetoothMic ? " Music may sound thinner until you stop." : ""}`, "ok");
       if (player.playing) take.started(player.ctx.currentTime, player.startedAt);
       else await ctl.play();
     } catch (e) {
       if (!mic) stream?.getTracks().forEach((t) => t.stop());
       if (nativeRec && !recording) clearNativeHooks();
+      if (useBluetooth && !closed) { panel.hidden = false; show(); }
       report(new Error(e.name === "NotAllowedError" ? "allow the microphone for this page in the browser's address bar, then try again"
         : e.name === "NotFoundError" ? "no microphone is connected" : e.message), "Can't record");
       if (recording) stop();
@@ -4552,10 +4573,15 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   }
   // Bluetooth earphones play in call sound while their microphone is on: the music sounds flat.
   function bluetoothNote() {
-    if (PHONE_APP) return `<p class="muted small">The phone's own microphone records (Bluetooth earphones stay clear): hold the phone near your mouth.</p>`;
+    if (nativeRec) {
+      const source = take && usedMic ? `<p class="muted small">Recorded with ${esc(usedMic)}</p>` : "";
+      if (soundOutput() !== "bluetooth") return source;
+      if (!selectMic) return `<p class="muted small">Update the Android app to record with a Bluetooth mic.</p>`;
+      return `${source}<label class="rec-check"><input type="checkbox" data-rec="phoneMic" ${phoneMic ? "checked" : ""}> Use Phone mic instead of Bluetooth mic</label>
+        <p class="muted small">Using the Bluetooth mic may reduce music quality during recording.</p>`;
+    }
     if (PHONE_BROWSER) {
-      return `<p class="muted small">Bluetooth earphones (AirPods) switch to call sound while the browser records, so the music sounds flat until you stop.${ANDROID_BROWSER
-        ? " The Android app keeps it clear." : ""}</p>`;
+      return `<p class="muted small">Using a Bluetooth microphone may reduce music quality until you stop recording.</p>`;
     }
     return bluetoothMic ? `<div class="notice">Recorded with your Bluetooth earphones' microphone, so they played call sound. For clear music, choose the computer's microphone in its sound settings.</div>` : "";
   }
@@ -4633,6 +4659,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const say = recording ? "Stop recording (R)" : "Record your singing (R)";
     button.title = say; button.setAttribute("aria-label", say);
     badge.hidden = !recording;
+    if (recording && nativeRec) badge.innerHTML = `${icon("record")} Recording${usedMic ? " · " + esc(usedMic) : ""}`;
     meterEl.hidden = !recording;
     if (panel.hidden) return;
     fitAbove(panel);
@@ -4674,7 +4701,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
           <span><button data-shift="-10">Earlier</button><b>${choice.shift} ms</b><button data-shift="10">Later</button></span></div>
         <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>
       </div>
-      ${bluetoothMic ? bluetoothNote() : ""}
+      ${nativeRec || bluetoothMic ? bluetoothNote() : ""}
       ${(take.key || 0) !== player.key ? `<div class="notice">Sung in key ${keyText(take.key || 0)}: the song plays here in ${keyText(player.key)}. The download is in ${keyText(take.key || 0)}.</div>` : ""}
       ${guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
       <div class="ex-row rec-actions">
@@ -4685,6 +4712,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   }
   panel.onchange = (e) => {
     const k = e.target.dataset.rec;
+    if (k === "phoneMic") phoneMic = e.target.checked;
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") {
       const wasRaw = choice.effect === "none";
@@ -4760,12 +4788,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       stopTick(); take = null; keep = true; setMine(); hearing(); show();
     }
   };
-  // The phone app knows when headphones are in (Bluetooth or wired): the microphone can't hear
-  // the music then, so there is nothing to choose and REC records at once.
-  const headphonesIn = () => { try { return nativeRec && ["bluetooth", "wired"].includes(window.KaraokeTV.soundOutput?.()); } catch { return false; } };
   button.onclick = () => {
     if (recording) stop();
-    else if (panel.hidden && !take && headphonesIn()) start({ headphones: true });
+    else if (panel.hidden && !take && ["bluetooth", "wired"].includes(soundOutput())) start();
     else if (panel.hidden) { panel.hidden = false; show(); } else hide();
   };
   show();

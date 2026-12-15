@@ -470,8 +470,8 @@ the original voice to the headphones and the music to the speakers at once.
 ### Record your singing
 
 Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. In the Android app
-with headphones in (Bluetooth or wired), **●** records at once: the microphone can't hear the
-music then, so there is nothing to choose. The song plays and the microphone records your voice,
+with headphones in (Bluetooth or wired), **●** starts recording once Android confirms the mic.
+The song plays and the microphone records your voice,
 with the lyrics as usual. A red **● Recording** stays on screen while it records.
 The small meter on the left shows your microphone level before effects. Aim for green
 with some yellow on louder notes. If the dot turns red, move the microphone a little
@@ -539,14 +539,16 @@ take the music out (the voice gets a little less clear). If the microphone sends
 silence (another app, such as a call, is using it), Karaoke says so instead of keeping a silent
 recording.
 
-**Bluetooth earphones (AirPods and the like).** A Bluetooth earphone's microphone works only in
-the earphones' call mode, which carries call-quality sound both ways, so the music in them sounds
-flat and thin while it records. A phone's browser uses the earphones' microphone when they are
-connected, so on the web player the music changes while you record and comes back when you stop.
-The **Android app** records with the phone's own microphone instead, so the music in your
-earphones stays clear; hold the phone close to your mouth like a microphone, and the room is heard
-less (and **Background noise** takes out what is left). On a computer, choose its own microphone
-in the system's sound settings to keep the music clear.
+**Bluetooth earphones (AirPods and the like).** When music plays through Bluetooth, the
+**Android app** connects to the headset microphone. Look for **Recording · Bluetooth mic**.
+The meter starts only after Android confirms the input. If the mic disconnects, Karaoke
+stops recording and keeps the part you sang. If the mic won't connect, check that calls
+are enabled for the headset in Android's Bluetooth settings.
+
+Some headsets switch to call-quality music while the mic is in use. For clearer playback,
+choose **Use Phone mic instead of Bluetooth mic** in the recording panel after a take or
+a failed connection, then record again. This choice lasts for the current song. On the web,
+the browser and system settings control the input.
 
 Browsers allow the microphone only on a secure page. That means the computer that runs Karaoke
 (**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android

@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Phone app: record your singing with the microphone while a song plays. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- One app for Android TVs and for phones and tablets. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />

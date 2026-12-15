@@ -23,6 +23,7 @@ import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -160,13 +161,14 @@ class MainActivity : Activity() {
     private var pickedFiles: ValueCallback<Array<Uri>>? = null // the page's open file chooser
     private var pendingMicRate = 48000
     private var pendingMicEcho = false
+    private var pendingBluetooth = false
     private var pendingSaveFile: File? = null
     private val recordingSaver = RecordingSaver()
     private val micRecorder = MicRecorder(
-        onStarted = { rate, latencyMs ->
+        onStarted = { rate, latencyMs, mic ->
             main.post {
                 if (!isDestroyed) web.evaluateJavascript(
-                    "window.karaokeMicStarted && window.karaokeMicStarted($rate, $latencyMs)", null)
+                    "window.karaokeMicStarted && window.karaokeMicStarted($rate, $latencyMs, ${JSONObject.quote(mic)})", null)
             }
         },
         onChunk = { sampleIndex, b64 ->
@@ -175,10 +177,10 @@ class MainActivity : Activity() {
                     "window.karaokeMicChunk && window.karaokeMicChunk($sampleIndex, '$b64')", null)
             }
         },
-        onStopped = {
+        onStopped = { reason ->
             main.post {
                 if (!isDestroyed) web.evaluateJavascript(
-                    "window.karaokeMicStopped && window.karaokeMicStopped()", null)
+                    "window.karaokeMicStopped && window.karaokeMicStopped(${JSONObject.quote(reason)})", null)
             }
         },
         onError = { reason ->
@@ -282,7 +284,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(code, permissions, results)
         if (code == ASK_MIC) {
             if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                micRecorder.start(pendingMicRate, pendingMicEcho)
+                beginRecording(pendingMicRate, pendingMicEcho, pendingBluetooth)
             } else {
                 Log.w(LOG, "microphone permission denied")
                 if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
@@ -974,8 +976,13 @@ class MainActivity : Activity() {
         /** Native microphone recording on the phone (plain-HTTP WebView withholds getUserMedia). */
         @JavascriptInterface
         fun startRecording(sampleRate: Int, echoCancel: Boolean) {
+            startRecordingWithMic(sampleRate, echoCancel, soundOutputNow() == "bluetooth")
+        }
+
+        @JavascriptInterface
+        fun startRecordingWithMic(sampleRate: Int, echoCancel: Boolean, bluetooth: Boolean) {
             if (isTv) return
-            main.post { beginRecording(sampleRate, echoCancel) }
+            main.post { beginRecording(sampleRate, echoCancel, bluetooth) }
         }
 
         /**
@@ -1031,8 +1038,15 @@ class MainActivity : Activity() {
     }
 
     private fun soundOutputNow(): String {
-        val types = getSystemService(AudioManager::class.java)
-            ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.map { it.type } ?: return "speaker"
+        val audio = getSystemService(AudioManager::class.java) ?: return "speaker"
+        // A paired car or headset can still be connected when the user has
+        // switched music back to the handset. Follow the media route if known.
+        val media = if (Build.VERSION.SDK_INT >= 33) {
+            audio.getAudioDevicesForAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+        } else emptyList()
+        val types = media.ifEmpty { audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.map { it.type }
         return when {
             types.any { it in BLUETOOTH_OUTPUTS } -> "bluetooth"
             types.any { it in WIRED_OUTPUTS } -> "wired"
@@ -1040,12 +1054,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun beginRecording(sampleRate: Int, echoCancel: Boolean) {
+    private fun beginRecording(sampleRate: Int, echoCancel: Boolean, bluetooth: Boolean) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            micRecorder.start(sampleRate, echoCancel)
+            micRecorder.start(getSystemService(AudioManager::class.java)!!, sampleRate, echoCancel, bluetooth)
         } else {
             pendingMicRate = sampleRate
             pendingMicEcho = echoCancel
+            pendingBluetooth = bluetooth
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), ASK_MIC)
         }
     }
