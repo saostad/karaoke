@@ -410,6 +410,11 @@ deleted. **✕** next to a song asks: take it out of this playlist only (it stay
 or delete it from the library, which also takes it out of every playlist. A song deleted
 elsewhere stays in the list as not available.
 
+**Touch and hold a song** (on the phone; right-click with a mouse) for its menu: sing it, play it
+on the TV (while the TV app is open), add it to a playlist, or delete it from the library (asked
+once more first). On the TV, **hold OK** on a song (or press the remote's Menu button) for the
+same menu: play, tick the playlists it is in or start a new one, or delete it.
+
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
 and only the next lines stay, dimmed (both times are in Settings → Display).
 
@@ -664,6 +669,7 @@ falling behind.
 | Remote button | What it does |
 | --- | --- |
 | D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** and **Filter** are above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
+| OK held on a song (or Menu) | Its menu: Play, Add to playlist, Delete from the library |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |

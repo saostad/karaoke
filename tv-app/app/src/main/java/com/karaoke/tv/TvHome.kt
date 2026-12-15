@@ -30,6 +30,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -56,6 +57,10 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         fun find()
         fun filter()
         fun add()
+        // The quick menu's (OK held on a song):
+        fun playlist(song: Song, playlist: String, add: Boolean)
+        fun newPlaylist(song: Song)
+        fun remove(song: Song)
     }
 
     class Song(
@@ -68,6 +73,9 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
 
     class Group(val title: String, val count: String, val playlist: Boolean, val songs: List<Song>)
 
+    /** A playlist, for the quick menu: its songs' ids. */
+    class Playlist(val id: String, val name: String, val songs: Set<String>)
+
     private companion object {
         const val ADD = "add" // "Add a new song" (song ids are longer)
         const val BEFORE = 2 // lines kept above the selected one, and below:
@@ -76,6 +84,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         const val BACKDROP_WAIT_MS = 260L // the backdrop changes once the selection rests
         const val BACKDROP_FADE_MS = 600L
         const val REPEAT_MS = 90L // a held key moves at most this often
+        val HOLD_MS = ViewConfiguration.getLongPressTimeout().toLong() // OK held this long: the quick menu
     }
 
     private enum class Zone { CARDS, FILTER, SEARCH }
@@ -119,6 +128,10 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private val ring = View(activity)
 
     private var groups: List<Group> = emptyList()
+    private var playlists: List<Playlist> = emptyList()
+    private val menu = QuickMenu(activity, rem, actions)
+    private var held: Song? = null // OK is down on it: a press plays it, a hold opens the quick menu
+    private val holdTimer = Runnable { held?.let { held = null; openMenu(it) } }
     private var anyReady = false
     private var perRow = 4
     private var grid: HomeGrid? = null
@@ -242,6 +255,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         strip.addView(ring, FrameLayout.LayoutParams(0, 0))
         lists.addView(strip, FrameLayout.LayoutParams(-1, -1))
         view.addView(lists, FrameLayout.LayoutParams(-1, -1).apply { topMargin = px(15.6f) })
+        view.addView(menu.view, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun TextView.oneLine() {
@@ -301,6 +315,13 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val was = songAt(at, col)?.id // in the lists as they were
         val o = JSONObject(json)
         val list = o.getJSONArray("groups")
+        val pls = o.optJSONArray("playlists")
+        playlists = (0 until (pls?.length() ?: 0)).map { i ->
+            val p = pls!!.getJSONObject(i)
+            val ids = p.optJSONArray("songs")
+            Playlist(p.getString("id"), p.optString("name"), (0 until (ids?.length() ?: 0)).map { ids!!.getString(it) }.toSet())
+        }
+        menu.update(playlists)
         groups = (0 until list.length()).map { g ->
             val group = list.getJSONObject(g)
             val songs = group.getJSONArray("songs")
@@ -327,7 +348,8 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         pendingFocus = null
         when {
             focus != null -> focus(focus)
-            was != null -> moveTo(find(was) ?: (at.coerceAtMost(grid!!.lines.size - 1) to 0), false)
+            // Gone (deleted): the song now in its place.
+            was != null -> moveTo(find(was) ?: (at.coerceAtMost(grid!!.lines.size - 1) to col), false)
             else -> moveTo(firstSong(), false)
         }
     }
@@ -397,6 +419,9 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     fun stop() {
         main.removeCallbacks(clockTimer)
         main.removeCallbacks(backTimer)
+        main.removeCallbacks(holdTimer)
+        held = null
+        menu.close()
     }
 
     // ---------- the lines ----------
@@ -622,7 +647,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
             }
             heroTitle.text = song.title
             meta.text = listOf(song.artist, song.duration).filter { it.isNotEmpty() }.joinToString("   •   ")
-            okText.text = "Sing this song"
+            okText.text = "Sing this song   ·   hold OK for more"
             hint.visibility = if (song.ready) View.VISIBLE else View.GONE
             prep.visibility = if (song.ready) View.GONE else View.VISIBLE
             prepText.text = song.prepText
@@ -655,7 +680,13 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
 
     /** A key pressed on the remote while this screen shows; false if it is not for it. */
     fun onKey(event: KeyEvent): Boolean {
+        if (menu.isOpen) return menu.onKey(event)
         val g = grid ?: return false
+        if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && zone == Zone.CARDS)
+                selected()?.let { if (!it.isAdd) openMenu(it) }
+            return true
+        }
         val dir = when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> 0
             KeyEvent.KEYCODE_DPAD_DOWN -> 1
@@ -665,24 +696,42 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
             KeyEvent.KEYCODE_SEARCH -> 5
             else -> return false
         }
+        if (dir == 4 && event.action == KeyEvent.ACTION_UP) {
+            // Let go before the hold: a press.
+            val s = held ?: return true
+            held = null
+            main.removeCallbacks(holdTimer)
+            when {
+                !s.ready -> Toast.makeText(activity, "Still being prepared: ${s.prepText}. Hold OK for more", Toast.LENGTH_SHORT).show()
+                else -> actions.play(s)
+            }
+            return true
+        }
         if (event.action != KeyEvent.ACTION_DOWN) return true
         if (dir == 5) { actions.find(); return true }
         if (dir == 4) {
-            if (event.repeatCount > 0) return true
+            if (event.repeatCount > 0) {
+                // The remote repeats a held key: held, whichever comes first.
+                held?.let { main.removeCallbacks(holdTimer); held = null; openMenu(it) }
+                return true
+            }
             when (zone) {
                 Zone.FILTER -> actions.filter()
                 Zone.SEARCH -> actions.find()
                 Zone.CARDS -> {
                     val s = selected() ?: return true
-                    when {
-                        s.isAdd -> actions.add()
-                        !s.ready -> Toast.makeText(activity, "Still being prepared: ${s.prepText}", Toast.LENGTH_SHORT).show()
-                        else -> actions.play(s)
+                    if (s.isAdd) actions.add()
+                    else {
+                        // A song: played when OK is let go, its quick menu if OK is held.
+                        held = s
+                        main.removeCallbacks(holdTimer)
+                        main.postDelayed(holdTimer, HOLD_MS)
                     }
                 }
             }
             return true
         }
+        if (held != null) return true // another key while OK is down
         // Held down, a key repeats faster than the lines can slide: one line at a time.
         val now = SystemClock.uptimeMillis()
         if (event.repeatCount > 0 && now - lastMove < REPEAT_MS) return true
@@ -708,8 +757,11 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         return true
     }
 
+    private fun openMenu(s: Song) = menu.open(s, playlists)
+
     /** Back: far down in the lists, up to the first song; else false (the app closes). */
     fun back(): Boolean {
+        if (menu.isOpen) { menu.back(); return true }
         if (zone != Zone.CARDS) { select(at to col, true); return true }
         if (at == 0) return false
         select(firstSong(), true)

@@ -870,6 +870,10 @@ class MainActivity : Activity() {
         override fun find() = page("find()")
         override fun filter() = page("filter()")
         override fun add() = page("add()")
+        override fun playlist(song: TvHome.Song, playlist: String, add: Boolean) =
+            page("playlist(${JSONObject.quote(song.id)}, ${JSONObject.quote(playlist)}, $add)")
+        override fun newPlaylist(song: TvHome.Song) = page("newPlaylist(${JSONObject.quote(song.id)})")
+        override fun remove(song: TvHome.Song) = page("remove(${JSONObject.quote(song.id)})")
         private fun page(call: String) = web.evaluateJavascript("window.karaokeHome && window.karaokeHome.$call", null)
     }
 
@@ -914,6 +918,10 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun showWeb() { main.post { this@MainActivity.showWeb() } }
+
+        /** What the quick menu's choice did (a song deleted, a new playlist). */
+        @JavascriptInterface
+        fun toast(text: String) { main.post { Toast.makeText(this@MainActivity, text, Toast.LENGTH_LONG).show() } }
     }
 
     /** What the page tells this app (window.KaraokeTV in karaoke/static/app.js). */

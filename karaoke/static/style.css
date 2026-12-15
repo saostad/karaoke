@@ -912,6 +912,10 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
   text-align: start; font-weight: 700; }
 .pl-remove button span { font-size: 12.5px; font-weight: 400; color: var(--muted); }
 .pl-remove button.primary span { color: rgb(255 255 255 / .8); }
+/* touch and hold a song: its menu (songMenu), not the browser's */
+.song-hit, .media-card, .quick-card, .hero-card { -webkit-touch-callout: none; }
+.media-card, .quick-card { -webkit-user-select: none; user-select: none; }
+.song-menu h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .pl-card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--radius); color: inherit;
   background: rgb(255 255 255 / .035); border: 1px solid rgb(255 255 255 / .06); }

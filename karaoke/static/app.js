@@ -720,6 +720,12 @@ function playlistUpdate(id, change) {
   playlistChanged(id);
   return p;
 }
+// A song deleted from the library: out of every playlist too, so none keeps a song that isn't there.
+function forgetInPlaylists(songId) {
+  for (const list of playlistsGet()) {
+    if (list.songs.some((x) => x.id === songId)) playlistUpdate(list.id, (x) => { x.songs = x.songs.filter((r) => r.id !== songId); });
+  }
+}
 function playlistDelete(id) {
   playlistsSave(playlistsGet().filter((x) => x.id !== id));
   if (!PL_SHARED) return;
@@ -817,6 +823,108 @@ function addToPlaylist(song) {
   dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });  // outside the box
   document.body.append(dlg);
   dlg.showModal();
+}
+
+// A song touched and held (or right-clicked): sing it, on the TV, add it to a playlist, delete it.
+// The TV's home screen has its own (OK held: tv-app TvHome / QuickMenu, or karaokeHome below).
+async function songMenu(id) {
+  let song;
+  try { song = (await api("/api/songs")).songs.find((s) => s.id === id); } catch (e) { report(e, "Could not open the song"); return; }
+  if (!song) return;
+  const ready = song.status === "ready";
+  document.querySelector("dialog.pl-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.className = "pl-dialog song-menu";
+  const head = `<h3 dir="auto">${esc(song.title)}</h3>
+    <div class="muted small pl-song" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : "", ready ? "" : song.status].filter(Boolean).map(esc).join(" · ")}</div>`;
+  const choices = () => `<form method="dialog">${head}
+    <div class="pl-remove">
+      ${ready ? `<button value="play" class="primary">▶ Sing<span>${PHONE_APP ? "On this phone" : "Here"}</span></button>` : ""}
+      ${ready && TV_BUTTONS && document.body.classList.contains("tv-on") ? `<button value="tv">📺 Play on the TV</button>` : ""}
+      ${ready ? `<button value="playlist">＋ Add to playlist<span>${playlistsGet().filter((p) => p.songs.some((x) => x.id === id)).map((p) => esc(p.name)).join(", ") || "Or a new one"}</span></button>` : ""}
+      ${WEB ? "" : `<button value="ask" class="danger">✕ Delete from the library</button>`}
+    </div>
+    <div class="pl-foot"><span></span><button value="">Cancel</button></div></form>`;
+  const ask = () => `<form method="dialog">${head}
+    <div class="pl-remove">
+      <button value="delete" class="danger">Delete “${esc(song.title)}”<span>Gone from Karaoke on every device and from every playlist. Your original file in the inbox is kept.</span></button>
+    </div>
+    <div class="pl-foot"><span></span><button value="back">Cancel</button></div></form>`;
+  dlg.innerHTML = choices();
+  dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });  // outside the box
+  dlg.addEventListener("submit", (ev) => {
+    const value = ev.submitter?.value;
+    if (value !== "ask" && value !== "back") return;
+    ev.preventDefault();  // the same box, a step on
+    dlg.innerHTML = value === "ask" ? ask() : choices();
+    dlg.querySelector("button")?.focus();
+  });
+  dlg.addEventListener("close", async () => {
+    dlg.remove();
+    const value = dlg.returnValue;
+    if (value === "play") {
+      if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
+      playSong(id);
+    } else if (value === "tv") playOnScreen(id);
+    else if (value === "playlist") addToPlaylist(song);
+    else if (value === "delete") {
+      try {
+        const res = await api(`/api/songs/${id}`, { method: "DELETE" });
+        if (res.warning) toast(res.warning, "err");
+        else toast(`“${song.title}” was deleted from the library.`);
+      } catch (e) { report(e, "Could not delete the song"); return; }
+      forgetInPlaylists(id);
+      // Off this page at once (its next refresh agrees).
+      document.querySelectorAll(`[data-song-id="${CSS.escape(id)}"], .song[data-id="${CSS.escape(id)}"], .song-hit[href="#/play/${CSS.escape(id)}"]`)
+        .forEach((el) => (el.closest(".song") || el).remove());
+    }
+  });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+// Touch and hold, on a phone; right-click, with a mouse. Not on the TV: its remote has no touch.
+function watchSongHolds() {
+  if (TV) return;
+  const HOLD_MS = 500;
+  const idOf = (target) => {
+    const el = target?.closest?.("[data-song-id], .song[data-id], [data-hero-id], a[href^='#/play/']");
+    if (!el || el.closest("dialog, .stage, .player")) return null;
+    return el.dataset.songId || el.dataset.id || el.dataset.heroId || el.getAttribute("href")?.slice("#/play/".length) || null;
+  };
+  let timer = 0, from = null, held = false;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  const open = (id) => { held = true; navigator.vibrate?.(12); songMenu(id); };
+  document.addEventListener("pointerdown", (ev) => {
+    held = false;
+    cancel();
+    if (ev.pointerType === "mouse") return;  // a mouse right-clicks
+    const id = idOf(ev.target);
+    if (!id) return;
+    from = [ev.clientX, ev.clientY];
+    timer = setTimeout(() => { timer = 0; open(id); }, HOLD_MS);
+  }, { passive: true });
+  document.addEventListener("pointermove", (ev) => {
+    if (timer && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) > 10) cancel();  // scrolling
+  }, { passive: true });
+  document.addEventListener("pointerup", cancel, { passive: true });
+  document.addEventListener("pointercancel", cancel, { passive: true });
+  // The browser's own long press (link menu, text selection): this menu instead.
+  document.addEventListener("contextmenu", (ev) => {
+    const id = idOf(ev.target);
+    if (!id) return;
+    ev.preventDefault();
+    const touch = timer !== 0;
+    cancel();
+    if (held) return;
+    if (touch) open(id); else songMenu(id);
+  });
+  // Letting go after a hold is not a tap: on the song, or on the menu that opened under the finger.
+  document.addEventListener("click", (ev) => {
+    if (!held) return;
+    held = false;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
 }
 
 // A playlist's songs as this server (or the web player) has them; missing ones: { gone: true }.
@@ -971,9 +1079,7 @@ async function viewPlaylist(id) {
         if (res.warning) toast(res.warning, "err");
         else toast(`“${song.title}” was deleted from the library.`);
       } catch (e) { report(e, "Could not delete the song"); return; }
-      for (const list of playlistsGet()) {
-        if (list.songs.some((x) => x.id === song.id)) playlistUpdate(list.id, (x) => { x.songs = x.songs.filter((r) => r.id !== song.id); });
-      }
+      forgetInPlaylists(song.id);
       p = playlistsGet().find((x) => x.id === id) || p;
       songs = songs.filter((s) => s.id !== song.id);
       draw();
@@ -4236,7 +4342,7 @@ async function viewTvLibrary() {
     const lists = filter.on ? [] : playlists.map((p) => ({ ...p, ready: p.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") }))
       .filter((p) => p.ready.length);
     const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
-      lists.map((p) => [p.id, p.name, p.ready.map((x) => x.id)]), perRow]);
+      playlists.map((p) => [p.id, p.name, p.songs.map((x) => x.id)]), perRow]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const onFindBtn = document.activeElement === findBtn || document.activeElement === filterBtn || picking();
@@ -4254,6 +4360,7 @@ async function viewTvLibrary() {
         hue: artHue(x.id + x.title), thumb: `/media/${x.id}/thumb.jpg`, alt: x.singer_picture || "", playlist });
       window.KaraokeHome.home(JSON.stringify({
         perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
+        playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: p.songs.map((r) => r.id) })),  // the quick menu's
         groups: [
           ...lists.map((p) => ({ title: p.name, count: songsOf(p), playlist: true, songs: p.ready.map((x) => item(x, p.id)) })),
           { title: mainTitle, count: mainCount, songs: all.map((x) => item(x)) },
@@ -4373,6 +4480,36 @@ async function viewTvLibrary() {
     find: () => openFinder(),
     filter: () => openPicker(),
     add: () => openAdder(),
+    // The quick menu (OK held on a song): its playlists, and deleting it.
+    playlist(songId, playlist, add) {
+      const song = byId(songId);
+      if (!song) return;
+      playlistUpdate(playlist, (x) => {
+        x.songs = x.songs.filter((r) => r.id !== songId);
+        if (add) x.songs.push(songRef(song));
+      });
+      load();
+    },
+    newPlaylist(songId) {
+      const song = byId(songId);
+      if (!song) return;
+      const p = playlistNew("", [songRef(song)]);
+      window.KaraokeHome.toast?.(`Added to “${p.name}”. Rename it on your phone or computer.`);
+      load();
+    },
+    async remove(songId) {
+      const song = byId(songId);
+      if (!song) return;
+      try {
+        const res = await api(`/api/songs/${songId}`, { method: "DELETE" });
+        forgetInPlaylists(songId);
+        window.KaraokeHome.toast?.(res.warning || `“${song.title}” was deleted from the library.`);
+      } catch (e) {
+        console.error("[karaoke] could not delete the song", e);
+        window.KaraokeHome.toast?.(`Could not delete “${song.title}”. ${e.message}`);
+      }
+      load();
+    },
   };
   tvHome = {
     resume() {
@@ -5599,4 +5736,5 @@ async function viewRemote() {
 }
 
 watchDisplays();
+watchSongHolds();
 route();
