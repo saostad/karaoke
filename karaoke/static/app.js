@@ -1987,10 +1987,21 @@ class HeadphoneMix {
   constructor(player, ctx) {
     this.player = player; this.ctx = ctx; this.sources = []; this.lead = 0; this.rate = 1;
     this.gain = ctx.createGain(); this.gain.connect(ctx.destination);
+    this.into = ctx.createGain(); this.into.connect(this.gain);  // the song, in its key on the way
+    this.keyShift = null; this.keyDelay = 0;
+  }
+  // In the same key as the speakers (their own delay allowed for in target).
+  async setKey(semitones) {
+    const run = (this.keyRun = (this.keyRun || 0) + 1), made = semitones ? await keyNode(this.ctx, semitones) : null;
+    if (run !== this.keyRun) { made?.node.disconnect(); return; }
+    this.into.disconnect(); this.keyShift?.node.disconnect();
+    this.keyShift = made; this.keyDelay = made ? made.latency : 0;
+    if (made) { this.into.connect(made.node); made.node.connect(this.gain); } else this.into.connect(this.gain);
+    this.start();
   }
   // Where the song should be in the headphones now. lead: seconds ahead, for headphones that
   // are later than the device says.
-  target(now) { return heardTime(this.player.ctx, now) - this.player.startedAt + this.lead; }
+  target(now) { return heardTime(this.player.ctx, now) - this.player.startedAt + this.lead - (this.player.keyDelay || 0) + this.keyDelay; }
   error(now) {
     const heard = heardTime(this.ctx, now);
     this.pos += (heard - this.at) * this.rate; this.at = heard;
@@ -2007,7 +2018,7 @@ class HeadphoneMix {
     const pos = this.target(now) + begin - heardTime(this.ctx, now);  // when `begin` is heard
     const wait = Math.max(0, -pos);
     this.sources = Object.values(this.player.buffers).filter((b) => pos < b.duration).map((b) => {
-      const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.gain);
+      const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.into);
       s.start(begin + wait, Math.max(0, pos)); return s;
     });
     this.rate = 1; this.at = begin; this.pos = pos;
@@ -2133,7 +2144,13 @@ class StemPlayer {
     this.lag = 0; this.lagNode = this.ctx.createDelay(10);
     this.gainAll.connect(this.lagNode);
     this.lagNode.connect(this.bridge ? this.bridge.master : this.ctx.destination);
-    this.gainI.connect(this.gainAll); this.gainV.connect(this.gainAll);
+    // The song's own sound (music and original singer) goes through `music`, where the key is
+    // moved; a recorded voice through `voices`, which waits as long as moving the key takes, so
+    // the two stay together.
+    this.music = this.ctx.createGain(); this.voices = this.ctx.createDelay(1);
+    this.gainI.connect(this.music); this.gainV.connect(this.music);
+    this.music.connect(this.gainAll); this.voices.connect(this.gainAll);
+    this.key = 0; this.keyDelay = 0; this.keyShift = null;
     this.fadeIn = 0;  // seconds: the next start comes up from silence (once)
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
     this.tracks = {}; this.head = null; this.whole = null; this.headTimer = 0; this.waiting = 0;
@@ -2144,6 +2161,18 @@ class StemPlayer {
     this.mine = null;  // the singer's recording, played with the song: { buffer, shift (s), input }
   }
   setLag(s) { this.lag = Math.max(0, Math.min(10, s)); this.lagNode.delayTime.value = this.lag; }
+  // The song `semitones` up or down (0: as it is, nothing in the way).
+  async setKey(semitones) {
+    const want = Math.max(-KEY_MOST, Math.min(KEY_MOST, Math.round(semitones) || 0)), run = (this.keyRun = (this.keyRun || 0) + 1);
+    const made = want ? await keyNode(this.ctx, want) : null;
+    if (run !== this.keyRun) { made?.node.disconnect(); return; }  // changed again meanwhile
+    this.music.disconnect();
+    this.keyShift?.node.disconnect();
+    this.keyShift = made; this.key = want; this.keyDelay = made ? made.latency : 0;
+    if (made) { this.music.connect(made.node); made.node.connect(this.gainAll); } else this.music.connect(this.gainAll);
+    this.voices.delayTime.value = this.keyDelay;
+    this.headphones?.setKey?.(want);
+  }
   // Downloads the tracks ({ track: its MP3 file }; tell(track, bytes so far, all bytes)) and
   // resolves once the song can start at `from` seconds: when the first HEAD seconds from there
   // are here, decoded, and the rest comes fast enough to be decoded whole before they are over
@@ -2699,6 +2728,7 @@ function headphonePanel(player, button, panel) {
       try { await ctx.setSinkId(want.headphones); } catch (e) { await ctx.close(); throw e; }
       if (closed) { await ctx.close(); return; }
       const mix = new HeadphoneMix(player, ctx);
+      if (player.key) await mix.setKey(player.key);
       mix.gain.gain.value = Number(saved("volume", "1")); mix.lead = lead(want.headphones) / 1000;
       player.headphones = mix; mixId = want.headphones;
       if (player.playing) { await ctx.resume(); mix.start(); }
@@ -3062,7 +3092,7 @@ const HELP_DESC = "For when your voice needs help: every note follows the origin
 // Follow: where the original singer sings, their note is the one aimed for however far off what
 // was sung is (in the singer's own octave, decided for each phrase), so a wrong note comes out as
 // the melody.
-function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode, harmony = false }) {
+function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode, harmony = false, key = 0 }) {
   const HOP = 0.01, FMIN = 70, FMAX = 1000;
   const cents = (f) => 1200 * Math.log2(f / 440);
   // Each HOP's pitch in cents from A4, NaN where there is none (silence, breath, consonants): YIN.
@@ -3109,6 +3139,7 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode, harmony = false 
   for (let i = 0; i < low.length; i++) { let s = 0; for (let j = 0; j < down; j++) s += voice[i * down + j]; low[i] = s / down; }
   const hop = Math.round(HOP * lowRate), sung = pitches(low, lowRate, hop);
   const refHop = Math.round(HOP * refRate), orig = ref ? pitches(ref, refRate, refHop) : new Float32Array(0);
+  if (key) for (let f = 0; f < orig.length; f++) orig[f] += key;  // sung with the song moved `key` cents
   const origAt = (t) => orig[Math.round(t / HOP)];
 
   // The song's notes near each moment: where the original singer's pitch most often sits, in 10
@@ -3709,21 +3740,189 @@ function addTaker(ctx) {
   return takerReady.get(ctx);
 }
 
+// ---------- the song's key ----------
+const KEY_MOST = 6;  // semitones up or down a song can be moved
+const keyText = (k) => (k > 0 ? `+${k}` : k < 0 ? `−${-k}` : "0");
+// Moves music up or down in pitch, keeping its speed: a singer sings in their own range. The
+// music is stretched in time by a phase vocoder (each frame's partials keep their phases locked
+// to the nearest peak, so chords and voices stay clean) and read back faster or slower, so it
+// takes as long as before. The phases are worked out once from all channels together and every
+// channel is turned by as much, so left and right keep their places (and a phone's one speaker
+// hears them add up as before). Works as it plays (an AudioWorklet, KEY_WORKLET), `latency`
+// seconds late. Uses nothing from outside itself.
+class KeyShifter {
+  constructor(rate, channels = 2) {
+    this.rate = rate;
+    const N = (this.N = rate > 32000 ? 2048 : 1024), B = N / 2 + 1;
+    this.Ha = N / 4;
+    const bits = Math.log2(N);
+    this.rev = new Uint32Array(N); this.cos = new Float64Array(N / 2); this.sin = new Float64Array(N / 2);
+    for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); this.rev[i] = r; }
+    for (let i = 0; i < N / 2; i++) { this.cos[i] = Math.cos((2 * Math.PI * i) / N); this.sin[i] = Math.sin((2 * Math.PI * i) / N); }
+    this.win = Float64Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+    this.re = new Float64Array(N); this.im = new Float64Array(N);
+    this.mag = new Float64Array(B); this.phase = new Float64Array(B); this.peak = new Int32Array(B);
+    this.turnC = new Float64Array(B); this.turnS = new Float64Array(B);
+    this.channels = channels;
+    this.setKey(0);
+  }
+  // Semitones up (+) or down (−).
+  setKey(semitones) {
+    this.semitones = semitones;
+    this.Hs = Math.round(this.Ha * 2 ** (semitones / 12));
+    this.step = this.Hs / this.Ha;  // stretched this much, then read back this much faster
+    const { N } = this, B = N / 2 + 1, keep = 8 * N;
+    this.in = Array.from({ length: this.channels }, () => new Float32Array(N + 1024));
+    this.inLen = N - this.Ha;  // starts with N − Ha of silence: the first frame comes soon
+    this.last = new Float64Array(B); this.syn = new Float64Array(B); this.first = true;
+    this.st = Array.from({ length: this.channels }, () => new Float32Array(keep));
+    this.sw = new Float32Array(keep); this.write = 0; this.read = 0; this.started = false;
+  }
+  // Seconds the music comes out later than it goes in.
+  get latency() { return (this.N - this.Ha + this.Hs + this.N / 2 + 4) / this.rate / this.step + 128 / this.rate; }
+  fft(inverse) {
+    const { N, re, im, rev, cos, sin } = this;
+    for (let i = 0; i < N; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    const sign = inverse ? 1 : -1;
+    for (let size = 2; size <= N; size *= 2) {
+      const half = size / 2, stride = N / size;
+      for (let a = 0; a < N; a += size) {
+        for (let j = 0; j < half; j++) {
+          const c = cos[j * stride], sn = sign * sin[j * stride], p = a + j, q = p + half;
+          const tr = re[q] * c - im[q] * sn, ti = re[q] * sn + im[q] * c;
+          re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+        }
+      }
+    }
+  }
+  // One frame: the first N samples of each channel's input, stretched onto its output.
+  frame() {
+    const { N, Ha, Hs, re, im, win, mag, phase, peak, turnC, turnS } = this, B = N / 2 + 1;
+    // All channels together decide how each bin's phase moves.
+    for (let i = 0; i < N; i++) { let v = 0; for (const x of this.in) v += x[i]; re[i] = v * win[i]; im[i] = 0; }
+    this.fft(false);
+    for (let k = 0; k < B; k++) { mag[k] = Math.hypot(re[k], im[k]); phase[k] = Math.atan2(im[k], re[k]); }
+    // The peaks, and for each bin the peak it belongs to (the nearest).
+    let prevPeak = -1;
+    for (let k = 0; k < B; k++) {
+      const m = mag[k];
+      if (m > (mag[k - 1] ?? 0) && m >= (mag[k + 1] ?? 0) && m > (mag[k - 2] ?? 0) && m >= (mag[k + 2] ?? 0)) {
+        const from = prevPeak < 0 ? 0 : Math.floor((prevPeak + k) / 2) + 1;
+        for (let j = from; j <= k; j++) peak[j] = k;
+        prevPeak = k;
+      } else peak[k] = prevPeak;
+    }
+    for (let k = 0; k < B; k++) if (peak[k] < 0) peak[k] = prevPeak < 0 ? k : prevPeak;
+    for (let k = 0; k < B; k++) {
+      if (peak[k] !== k) continue;
+      if (this.first) { this.syn[k] = phase[k]; continue; }
+      const w = (2 * Math.PI * k) / N;
+      let d = phase[k] - this.last[k] - w * Ha;
+      d -= 2 * Math.PI * Math.round(d / (2 * Math.PI));
+      this.syn[k] += (w + d / Ha) * Hs;  // the partial's own frequency, carried over the longer hop
+    }
+    for (let k = 0; k < B; k++) {
+      const p = peak[k];
+      if (p !== k) this.syn[k] = this.syn[p] + phase[k] - phase[p];
+      const turn = this.syn[k] - phase[k];  // how far this bin is turned
+      turnC[k] = Math.cos(turn); turnS[k] = Math.sin(turn);
+    }
+    this.last.set(phase); this.first = false;
+    for (let ch = 0; ch < this.channels; ch++) {
+      const x = this.in[ch], st = this.st[ch];
+      for (let i = 0; i < N; i++) { re[i] = x[i] * win[i]; im[i] = 0; }
+      this.fft(false);
+      for (let k = 0; k < B; k++) {
+        const r = re[k] * turnC[k] - im[k] * turnS[k], m = re[k] * turnS[k] + im[k] * turnC[k];
+        re[k] = r; im[k] = m;
+        if (k > 0 && k < N / 2) { re[N - k] = r; im[N - k] = -m; }
+      }
+      this.fft(true);
+      for (let i = 0; i < N; i++) st[this.write + i] += (re[i] / N) * win[i];
+      x.copyWithin(0, Ha, this.inLen);
+    }
+    for (let i = 0; i < N; i++) this.sw[this.write + i] += win[i] * win[i];
+    this.write += Hs; this.inLen -= Ha;
+  }
+  // inputs and outputs: a Float32Array for each channel (the same length).
+  process(inputs, outputs) {
+    const n = outputs[0].length, { N, step, sw } = this;
+    for (let ch = 0; ch < this.channels; ch++) {
+      const x = inputs[ch] || inputs[0], to = this.in[ch];
+      for (let i = 0; i < n; i++) to[this.inLen + i] = x ? x[i] : 0;
+    }
+    this.inLen += n;
+    while (this.inLen >= N) this.frame();
+    if (!this.started && this.write - this.read >= this.Hs + N / 2 + 4) this.started = true;  // a little in hand
+    for (let i = 0; i < n; i++) {
+      const k = Math.floor(this.read), f = this.read - k, ok = this.started && k + 2 < this.write;
+      for (let ch = 0; ch < this.channels; ch++) {
+        const y = outputs[ch];
+        if (!y) continue;
+        if (!ok) { y[i] = 0; continue; }
+        const st = this.st[ch], v0 = sw[k] > 1e-3 ? st[k] / sw[k] : 0, v1 = sw[k + 1] > 1e-3 ? st[k + 1] / sw[k + 1] : 0;
+        y[i] = v0 + (v1 - v0) * f;
+      }
+      if (ok) this.read += step;
+    }
+    // What is read is let go: the buffers move down.
+    const drop = Math.floor(this.read) - 2;
+    if (drop > 4 * N) {
+      const end = this.write + N;
+      for (const st of this.st) { st.copyWithin(0, drop, end); st.fill(0, end - drop); }
+      sw.copyWithin(0, drop, end); sw.fill(0, end - drop);
+      this.read -= drop; this.write -= drop;
+    }
+  }
+}
+const KEY_WORKLET = `${KeyShifter}
+registerProcessor("karaoke-key", class extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    this.shift = new KeyShifter(sampleRate, o.outputChannelCount?.[0] || 2);
+    this.shift.setKey(o.processorOptions?.semitones || 0);
+    this.port.onmessage = (e) => this.shift.setKey(e.data);
+  }
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (!out.length) return true;
+    this.shift.process(inputs[0] || [], out);
+    return true;
+  }
+});`;
+let keyUrl = null;
+const keyReady = new WeakMap();  // AudioContext → its addModule
+function addKeyShifter(ctx) {
+  keyUrl ||= URL.createObjectURL(new Blob([KEY_WORKLET], { type: "text/javascript" }));
+  if (!keyReady.has(ctx)) keyReady.set(ctx, ctx.audioWorklet.addModule(keyUrl));
+  return keyReady.get(ctx);
+}
+// A node moving what goes through it `semitones` up or down (2 channels), and how late it is.
+async function keyNode(ctx, semitones) {
+  await addKeyShifter(ctx);
+  const node = new AudioWorkletNode(ctx, "karaoke-key", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+    channelCount: 2, channelCountMode: "explicit", processorOptions: { semitones } });
+  const probe = new KeyShifter(ctx.sampleRate, 2); probe.setKey(semitones);
+  return { node, latency: probe.latency };
+}
+
 // The recording as heard: the music (and the original singer, as loud as 🎤 Singer) with the
 // voice through its effect, or the voice alone. Made faster than it plays.
-async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music }) {
+async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music, key = take.key || 0 }) {
   const rate = take.rate, ctx = new OfflineAudioContext(2, take.data.length, rate);
   const limit = ctx.createDynamicsCompressor();  // no clipping where it all comes together
   limit.threshold.value = -2; limit.knee.value = 0; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.1;
   limit.connect(ctx.destination);
-  const play = (buffer, gain, at = 0, from = 0) => {
-    const s = ctx.createBufferSource(), g = ctx.createGain();
-    s.buffer = buffer; g.gain.value = gain; s.connect(g); g.connect(limit); s.start(at, from);
-    return g;
-  };
   if (music) {
-    play(buffers.instrumental, 1);
-    if (singer > 0) play(buffers.vocals, singer);
+    // In the key it was sung in: the music starts as much further on as moving it delays it.
+    const moved = key ? await keyNode(ctx, key) : null, to = moved ? moved.node : limit, skip = moved ? moved.latency : 0;
+    if (moved) moved.node.connect(limit);
+    const song = (buffer, gain) => {
+      const s = ctx.createBufferSource(), g = ctx.createGain();
+      s.buffer = buffer; g.gain.value = gain; s.connect(g); g.connect(to); s.start(0, skip);
+    };
+    song(buffers.instrumental, 1);
+    if (singer > 0) song(buffers.vocals, singer);
   }
   const chain = voiceChain(ctx, effect, amount, take.levelGain()), out = ctx.createGain();
   out.gain.value = voice; chain.output.connect(out); out.connect(limit);
@@ -3917,8 +4116,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
   const mineIn = player.ctx.createGain(), mineOut = player.ctx.createGain();
-  mineOut.connect(player.gainAll);
-  const preview = new TakePreview(player.ctx, mineIn, player.gainAll);
+  mineOut.connect(player.voices);
+  const preview = new TakePreview(player.ctx, mineIn, player.music);
   let chain = null, previewRaf = 0;
   function effect() {
     mineIn.disconnect(); chain?.dispose?.();
@@ -3946,7 +4145,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
     const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
-      timing: choice.help, harmony: choice.help && choice.tune !== "off", lines: choice.help ? ctl.lines?.() || [] : [],
+      timing: choice.help, harmony: choice.help && choice.tune !== "off", lines: choice.help ? ctl.lines?.() || [] : [], key: (take.key || 0) * 100,
       ...(choice.tune === "off" && !choice.help ? {} : tuningReference(player.buffers?.vocals)) };
     const started = performance.now();
     const promise = voiceInBackground(job).then(({ voice, notes }) => {
@@ -4041,7 +4240,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   // The voice the microphone takes in now was sung this long ago.
   function late(m = mic) {
     const track = m?.stream.getAudioTracks()[0];
-    return (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + (track?.getSettings().latency || 0) - (player.headphones?.lead || 0);
+    return (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + (track?.getSettings().latency || 0) - (player.headphones?.lead || 0)
+      + player.keyDelay;  // the music is heard this much later in another key
   }
   function release(m) {
     if (!m) return;
@@ -4081,6 +4281,10 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   async function start() {
     if (recording || starting || stopping || closed) return;
     if (unsupported) { panel.hidden = false; show(); return; }
+    if (take && (take.key || 0) !== player.key) {  // one take, one key
+      toast(`This recording was sung in key ${keyText(take.key || 0)}. Set Key back to ${keyText(take.key || 0)} to record more of it, or delete it to start again.`, "err");
+      return;
+    }
     preview.stop(); stopTick();
     starting = true;
     let stream = null;
@@ -4100,7 +4304,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
           window.KaraokeTV.startRecording(Math.round(take ? take.rate : player.ctx.sampleRate), choice.echo);
         });
         if (closed) { window.KaraokeTV.stopRecording(); clearNativeHooks(); return; }
-        take ||= new VoiceTake(player.duration, rate);
+        take ||= Object.assign(new VoiceTake(player.duration, rate), { key: player.key });
         nativeBase = null;
         nativeLatency = (latencyMs || 0) / 1000;
         window.karaokeMicChunk = (sampleIndex, b64) => {
@@ -4108,7 +4312,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
           if (!samples.length || !take || player.ctx.state !== "running") return;
           if (nativeBase === null) nativeBase = player.ctx.currentTime - (sampleIndex + samples.length) / take.rate;
           const frame = Math.round((nativeBase + sampleIndex / take.rate) * take.rate);
-          take.add(frame, samples, (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + nativeLatency);
+          take.add(frame, samples, (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + nativeLatency + player.keyDelay);
         };
         window.karaokeMicStopped = () => {
           if (nativeStopDone) { nativeStopDone(); return; }
@@ -4126,7 +4330,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
           guessed = true;
           console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
         }
-        take ||= new VoiceTake(player.duration, player.ctx.sampleRate);
+        take ||= Object.assign(new VoiceTake(player.duration, player.ctx.sampleRate), { key: player.key });
         const m = { stream, source, node, hush };
         mic = m;
         node.port.onmessage = (e) => take?.add(e.data.frame, e.data.samples, late(m));
@@ -4267,6 +4471,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>
       </div>
       ${bluetoothMic ? bluetoothNote() : ""}
+      ${(take.key || 0) !== player.key ? `<div class="notice">Sung in key ${keyText(take.key || 0)}: the song plays here in ${keyText(player.key)}. The download is in ${keyText(take.key || 0)}.</div>` : ""}
       ${guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
       <div class="ex-row rec-actions">
         <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${icon("save")} ${busy ? "Making the file…" : "Download"}</button>
@@ -4355,6 +4560,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     toggle: () => (recording ? stop() : start()),
     stopIfRecording: () => { if (recording) stop(); },
     recording: () => !!recording,
+    keyChanged: () => show(),
     togglePreview,
     pausePreview,
     setSinger: (v) => preview.setMix({ singer: singerLevel(v) }),
@@ -5618,6 +5824,10 @@ async function viewPlayer(id) {
           <button class="tvb sm" data-tv="vdown" data-label="Quieter">${icon("minus")}</button>
           <b id="vocVal"></b>
           <button class="tvb sm" data-tv="vup" data-label="Louder">${icon("plus")}</button></span>
+        <span class="tvp-pill">${icon("note")}<span class="lbl">Key</span>
+          <button class="tvb sm" data-tv="keydown" data-label="Key lower">${icon("minus")}</button>
+          <b id="keyVal">0</b>
+          <button class="tvb sm" data-tv="keyup" data-label="Key higher">${icon("plus")}</button></span>
         <span class="tvp-pill">${icon("sync")}<span class="lbl">Sync</span>
           <button class="tvb sm" data-tv="early" data-label="Lyrics earlier">${icon("minus")}</button>
           <b id="offVal"></b>
@@ -5657,6 +5867,8 @@ async function viewPlayer(id) {
         <span class="spacer"></span>
         <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
         <button class="fs-btn" id="rec" title="Record your singing (R)" aria-label="Record your singing (R)" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}><span class="rec-dot"></span><span class="rec-label">REC</span></button>
+        <span class="ctl-group" title="Move the song lower or higher, to fit your voice (semitones)">Key
+          <button id="keyMinus" aria-label="Key lower">−</button><span id="keyVal">0</span><button id="keyPlus" aria-label="Key higher">+</button></span>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
         <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}</button>
@@ -5759,6 +5971,11 @@ async function viewPlayer(id) {
   }
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
   showVocals(); showOffset();
+  let keyWant = null;  // the key asked for, while the player is still moving to it (nudgeKey)
+  {  // this song's key, as last set in this browser
+    const k = Math.max(-KEY_MOST, Math.min(KEY_MOST, Math.round(Number(localStorageGet(`key.${id}`, "0"))) || 0));
+    if (k) player.setKey(k).then(showKey, (e) => report(e, "Could not change the key"));
+  }
 
   function showBackground(list) {  // of backgroundPicker
     backdrop.show(backgroundNow(list)).catch((e) => report(e, "Could not change the background"));
@@ -5861,7 +6078,7 @@ async function viewPlayer(id) {
 
   function tick() {
     const t = player.time;
-    const lt = t - offsetMs / 1000; // lyric clock
+    const lt = t - offsetMs / 1000 - player.keyDelay; // lyric clock (the music is heard keyDelay late in another key)
     const idx = lineIndexAt(lt);
     const count = countFrom ? countdownAt(lines, cues, lt, countFrom)?.n || 0 : 0;
     const key = `${idx}:${count}`, gone = lt >= clearAt[idx];  // before the first line: false
@@ -6061,6 +6278,19 @@ async function viewPlayer(id) {
     player.setVocals(v); showVocals();
     localStorageSet("vocals", String(v));
   }
+  // The song's key: semitones lower or higher, kept for this song in this browser.
+  function showKey() { const el = $("keyVal"); if (el) el.textContent = keyText(keyWant ?? player.key); }
+  async function nudgeKey(by) {
+    if (recorder?.recording()) { toast("The key can't change while you record.", "err"); return; }
+    const was = keyWant ?? player.key, want = Math.max(-KEY_MOST, Math.min(KEY_MOST, was + by));
+    if (want === was) return;
+    keyWant = want; showKey();
+    localStorageSet(`key.${id}`, String(want));
+    try { await player.setKey(want); } catch (e) { report(e, "Could not change the key"); }
+    if (keyWant === want) keyWant = null;
+    showKey(); recorder?.keyChanged();
+  }
+
   function nudgeOffset(by) {
     offsetMs = Math.max(-10000, Math.min(10000, offsetMs + by));
     showOffset();
@@ -6124,6 +6354,8 @@ async function viewPlayer(id) {
     vup: () => setVocals(singerStep(vocalsNow(), 1, cfg.singer_steps) / 100),
     early: () => nudgeOffset(-100),
     late: () => nudgeOffset(100),
+    keydown: () => nudgeKey(-1),
+    keyup: () => nudgeKey(1),
     back: nextBackground,
     auto: toggleAuto,
     playlist: () => openTvPlaylists(),
@@ -6214,6 +6446,8 @@ async function viewPlayer(id) {
   } else {
     playBtn.onclick = toggle;
     seekEl.oninput = () => seekTo((seekEl.value / 1000) * player.duration);
+    $("keyMinus").onclick = () => nudgeKey(-1);
+    $("keyPlus").onclick = () => nudgeKey(1);
     $("offMinus").onclick = () => nudgeOffset(-100);
     $("offPlus").onclick = () => nudgeOffset(100);
     headphones = headphonePanel(player, $("hp"), $("hpPanel"));

@@ -365,6 +365,16 @@ the Remote page, take smaller steps when the voice is low: 0, 1, 5, 10, 15, 20, 
 (Settings → Display). If the lyrics run early or late, use the
 **Sync − / +** buttons; the setting is saved per song.
 
+**Key − / +** moves the song lower or higher, a semitone at a time (up to 6 either way), so you
+sing in your own range instead of straining for the original singer's notes. The music and the
+original singer move together; the speed and the lyrics' timing stay. It works everywhere the
+song plays (computer, phone, the Android app, the TV and the web player) and is remembered for
+each song in that browser or app. A recording keeps the key it was sung in: auto-tune and
+Follow the melody aim for the notes in that key, and the download has the music in it too. The
+key can't change while you record, and a recording can only be continued in its own key. The
+moved music comes out about 50–90 ms later, and the lyrics, your recorded voice and the singer's
+headphones wait as long, so they all stay together.
+
 The player works like a video player. Click to play or pause; double-click, press **F** or use
 the button at the bottom right for full screen (Esc leaves it). Space plays/pauses, ← → jump
 5 s. While a song plays, the buttons and the pointer hide until you move the mouse or tap the

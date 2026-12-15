@@ -812,7 +812,7 @@ body.tv .tva-done:focus { background: var(--tv-text); color: var(--tv-bg); }
   justify-content: center; opacity: 0; transform: translateY(1.5rem); pointer-events: none;
   transition: opacity .3s var(--tv-ease), transform .3s var(--tv-ease); }
 .tvp.show-ui .tvp-controls, .tvp.paused .tvp-controls { opacity: 1; transform: none; pointer-events: auto; }
-.tvp-buttons { display: flex; align-items: center; gap: 1.1rem; }
+.tvp-buttons { display: flex; align-items: center; gap: .9rem; }
 .tvb { position: relative; display: grid; place-items: center; flex: none; width: 3.6rem; height: 3.6rem; border-radius: 50%;
   font-size: 1.7rem; background: var(--tv-glass); color: var(--tv-text);
   transition: transform .15s var(--tv-ease), background .15s, color .15s; }
@@ -823,11 +823,11 @@ body.tv .tva-done:focus { background: var(--tv-text); color: var(--tv-bg); }
 .tvb:focus::after { content: attr(data-label); position: absolute; top: calc(100% + .7rem); left: 50%;
   transform: translateX(-50%); white-space: nowrap; font-size: .95rem; font-weight: 700;
   color: var(--tv-text); text-shadow: 0 .1rem .6rem rgb(0 0 0 / .8); }
-.tvp-pill { display: inline-flex; align-items: center; gap: .7rem; height: 3.6rem; padding: 0 .5rem 0 1.1rem;
-  margin-inline-start: .8rem; border-radius: 2rem; font-size: 1.15rem; background: var(--tv-glass); }
+.tvp-pill { display: inline-flex; align-items: center; gap: .45rem; height: 3.6rem; padding: 0 .4rem 0 .9rem;
+  margin-inline-start: .3rem; border-radius: 2rem; font-size: 1.15rem; background: var(--tv-glass); }
 .tvp-pill > .ic { font-size: 1.4rem; color: var(--tv-gold); }
 .tvp-pill .lbl { color: var(--tv-muted); }
-.tvp-pill b { min-width: 4.6rem; text-align: center; font-variant-numeric: tabular-nums; }
+.tvp-pill b { min-width: 3.4rem; text-align: center; font-variant-numeric: tabular-nums; }
 .tvp-load { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center;
   justify-content: center; gap: 1.4rem; background: rgb(7 6 12 / .88); transition: opacity .5s var(--tv-ease); }
 .tvp-load.done { opacity: 0; pointer-events: none; }
