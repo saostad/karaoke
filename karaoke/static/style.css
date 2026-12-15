@@ -526,6 +526,8 @@ body.guest main { max-width: 560px; }
 .ex-file { margin-top: -6px; overflow-wrap: anywhere; }
 .hp-panel h3, .hp-panel p { margin: 0; }
 .hp-panel label, .hp-lead { display: grid; grid-template-columns: 90px 1fr; align-items: center; gap: 10px; font-size: 14px; }
+.hp-panel label.rec-room { grid-template-columns: 90px 1fr 3.2em; }
+.rec-amount { text-align: end; font-variant-numeric: tabular-nums; }
 .hp-panel select, .hp-panel input { min-width: 0; width: 100%; }
 .overlay { position: absolute; inset: 0; display: grid; place-items: center;
   background: rgb(0 0 0 / .55); z-index: 5; }
@@ -638,6 +640,8 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvl-row h2 { display: flex; justify-content: space-between; margin: 0 4rem 1.1rem; font-size: 1.35rem; font-weight: 700; color: var(--tv-muted); }
 .tvl-row h2 span { font-size: 1.15rem; font-weight: 600; }
 .tvl-row + .tvl-row { margin-top: 2.4rem; }
+.tvl-row h2 .tvl-pl { display: inline-flex; align-items: center; gap: .6rem; min-width: 0; font-size: inherit; font-weight: inherit; color: var(--tv-text); }
+.tvl-row h2 .tvl-pl .ic { flex: none; width: 1.5rem; height: 1.5rem; color: var(--tv-gold); }
 .tvl-grid { display: grid; grid-template-columns: repeat(var(--per-row), minmax(0, 1fr)); gap: 1.6rem 1.8rem; padding: 0 4rem; }
 .tvc { min-width: 0; display: flex; flex-direction: column; align-items: stretch;
   justify-content: flex-start; gap: 0; text-align: start; border-radius: 1rem; }
@@ -826,6 +830,25 @@ body.tv .toast { font-size: 1.2rem; padding: .8rem 1.6rem; border-radius: 2rem; 
 .tvp .up-next { font-size: 1.6rem; }
 .tvp .up-next button:focus { background: var(--tv-text); color: var(--tv-bg); }
 #auto.tvb[aria-pressed="false"] { opacity: .45; }
+/* The TV's "Add to playlist" (app.js openTvPlaylists): over the song, ▲ ▼ and OK */
+.tvpl { position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;
+  background: rgb(7 6 12 / .8); backdrop-filter: blur(6px); }
+.tvpl[hidden] { display: none; }
+.tvpl-box { display: flex; flex-direction: column; align-items: flex-start; gap: 1.2rem; width: min(46rem, 80vw); max-height: 86vh; }
+.tvpl-box h1 { display: flex; align-items: center; gap: .8rem; margin: 0; font-size: 2.4rem; font-weight: 800; }
+.tvpl-box h1 .ic { color: var(--tv-gold); }
+.tvpl-song { max-width: 100%; font-size: 1.3rem; color: var(--tv-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvpl-list { display: flex; flex-direction: column; gap: .6rem; width: 100%; padding: .4rem; overflow-y: auto; }
+body.tv .tvpl-item { display: flex; align-items: center; gap: 1rem; width: 100%; padding: .9rem 1.2rem; border-radius: 1rem;
+  font-size: 1.4rem; text-align: start; background: var(--tv-glass); color: var(--tv-text);
+  transition: background .15s, color .15s; }
+body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-shadow: 0 .5rem 1.6rem rgb(0 0 0 / .5); }
+.tvpl-check { display: grid; place-items: center; flex: none; width: 2rem; height: 2rem; border-radius: .5rem;
+  font-weight: 800; border: .15rem solid currentColor; opacity: .8; }
+.tvpl-item[aria-pressed="true"] .tvpl-check { background: var(--tv-gold); border-color: var(--tv-gold); color: var(--tv-bg); opacity: 1; }
+.tvpl-check .ic { width: 1.3rem; height: 1.3rem; }
+.tvpl-name { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvpl-n { flex: none; font-size: 1.1rem; opacity: .7; }
 /* Autoplay: a switch with its name, on or off at a glance (the next song plays when one ends) */
 .auto-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px 4px 6px;
   border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 13px; font-weight: 700;

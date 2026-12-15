@@ -80,6 +80,17 @@ CREATE TABLE IF NOT EXISTS exports (
     error TEXT,
     created_at REAL NOT NULL
 );
+-- The user's playlists, the same on every device that uses this server (the web player's are
+-- kept in each browser). A deleted one stays as deleted, so a device that was away doesn't
+-- bring it back.
+CREATE TABLE IF NOT EXISTS playlists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    songs TEXT NOT NULL DEFAULT '[]',        -- JSON: [{id, title, artist}], in playing order
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
 -- The user's own pictures and looping videos to show behind the lyrics.
 CREATE TABLE IF NOT EXISTS backgrounds (
     id TEXT PRIMARY KEY,
@@ -329,6 +340,32 @@ class DB:
         """Songs that use it (or, without one, all songs) go back to the one for all songs."""
         self.write("UPDATE songs SET background=NULL WHERE background IS NOT NULL AND"
                    " (? IS NULL OR background=?)", (background, background))
+
+
+    # playlists -----------------------------------------------------------------------
+    def playlists(self) -> list[dict[str, Any]]:
+        rows = self.conn().execute("SELECT id, name, songs, created_at, updated_at FROM playlists"
+                                   " WHERE deleted=0 ORDER BY created_at")
+        return [dict(r) | {"songs": json.loads(r["songs"])} for r in rows]
+
+    def deleted_playlists(self) -> list[str]:
+        return [r["id"] for r in self.conn().execute("SELECT id FROM playlists WHERE deleted=1")]
+
+    def save_playlist(self, playlist_id: str, name: str, songs: list[dict[str, str]]) -> bool:
+        """Makes or changes it; False if it was deleted (on any device)."""
+        now = time.time()
+        cur = self.write(
+            "INSERT INTO playlists (id, name, songs, created_at, updated_at) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(id) DO UPDATE SET name=excluded.name, songs=excluded.songs,"
+            " updated_at=excluded.updated_at WHERE deleted=0",
+            (playlist_id, name, json.dumps(songs, ensure_ascii=False), now, now))
+        return cur.rowcount > 0
+
+    def delete_playlist(self, playlist_id: str) -> None:
+        now = time.time()
+        self.write("INSERT INTO playlists (id, name, created_at, updated_at, deleted)"
+                   " VALUES (?, '', ?, ?, 1) ON CONFLICT(id) DO UPDATE SET deleted=1, songs='[]',"
+                   " updated_at=excluded.updated_at", (playlist_id, now, now))
 
 
 class VersionConflict(Exception):

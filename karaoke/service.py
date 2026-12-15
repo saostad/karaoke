@@ -31,6 +31,10 @@ BACKGROUNDS = {"original": "Original", "waves": "Waves", "bars": "Bars", "ring":
 SUPPLIED = ("human", "agent")  # who can supply the lyrics to check the words against
 
 
+_PLAYLIST_ID = re.compile(r"[A-Za-z0-9]{4,40}")
+MAX_PLAYLIST_SONGS = 5000
+
+
 class ServiceError(Exception):
     """A user-facing error. `status` maps to an HTTP status code."""
 
@@ -368,6 +372,45 @@ class Service:
                          self.settings["tv_video_crf"])
         log.info("video converted for TVs", extra={"song_id": song_id})
         return "converted"
+
+    # playlists -----------------------------------------------------------------------
+    def playlists(self) -> dict[str, Any]:
+        """{playlists: [{id, name, songs: [{id, title, artist}]}], deleted: [ids]}. A song's
+        title and singer are this server's when it still has the song."""
+        songs = {s["id"]: s for s in self.db.songs()}
+        lists = self.db.playlists()
+        for p in lists:
+            p["songs"] = [{"id": r["id"], "title": songs[r["id"]]["title"],
+                           "artist": songs[r["id"]]["artist"] or ""} if r["id"] in songs else r
+                          for r in p["songs"]]
+        return {"playlists": lists, "deleted": self.db.deleted_playlists()}
+
+    def save_playlist(self, playlist_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Body: {name, songs: [{id, title?, artist?}]}. One deleted on another device stays
+        deleted: {deleted: true}."""
+        if not _PLAYLIST_ID.fullmatch(playlist_id):
+            raise ServiceError("A playlist id is 4 to 40 letters and numbers")
+        name, songs = data.get("name"), data.get("songs")
+        if not isinstance(name, str) or not name.strip():
+            raise ServiceError("'name' is required")
+        if not isinstance(songs, list) or len(songs) > MAX_PLAYLIST_SONGS:
+            raise ServiceError(f"'songs' is a list of up to {MAX_PLAYLIST_SONGS} songs")
+        refs, seen = [], set()
+        for r in songs:
+            sid = r.get("id") if isinstance(r, dict) else None
+            if not isinstance(sid, str) or not sid or sid in seen:
+                continue
+            seen.add(sid)
+            refs.append({"id": sid[:40], "title": str(r.get("title") or "")[:200],
+                         "artist": str(r.get("artist") or "")[:200]})
+        if not self.db.save_playlist(playlist_id, name.strip()[:60], refs):
+            return {"id": playlist_id, "deleted": True}
+        return {"id": playlist_id, "name": name.strip()[:60], "songs": refs}
+
+    def delete_playlist(self, playlist_id: str) -> None:
+        if not _PLAYLIST_ID.fullmatch(playlist_id):
+            raise ServiceError("A playlist id is 4 to 40 letters and numbers")
+        self.db.delete_playlist(playlist_id)
 
     # backgrounds ---------------------------------------------------------------------
     def backgrounds(self, song_id: str | None = None) -> dict[str, Any]:

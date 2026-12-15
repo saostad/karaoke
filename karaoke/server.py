@@ -465,6 +465,21 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         svc.delete_export(export_id)
         return {"deleted": export_id}
 
+    # playlists: the same on every device that uses this server -------------------
+    @app.get("/api/playlists")
+    def list_playlists():
+        return svc.playlists()
+
+    @app.put("/api/playlists/{playlist_id}")
+    async def put_playlist(playlist_id: str, req: Request):
+        """Make or change one. Body: {name, songs: [{id, title, artist}]} in playing order."""
+        return svc.save_playlist(playlist_id, await body(req))
+
+    @app.delete("/api/playlists/{playlist_id}")
+    def delete_playlist(playlist_id: str):
+        svc.delete_playlist(playlist_id)
+        return {"deleted": playlist_id}
+
     # behind the lyrics ---------------------------------------------------------------
     @app.get("/api/backgrounds")
     def list_backgrounds(song_id: str | None = None):
@@ -521,7 +536,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                       "video",
                       "POST /api/songs/{id}/exports {singer: 0..1} to make an MP4 with the "
                       "lyrics in it; GET the same address for its progress, then "
-                      "GET /api/exports/{export_id}/file"],
+                      "GET /api/exports/{export_id}/file",
+                      "GET /api/playlists for the user's playlists; PUT /api/playlists/{id} "
+                      "{name, songs: [{id}]} to make or change one, DELETE to remove it"],
         }
 
     # media ---------------------------------------------------------------------------

@@ -672,9 +672,13 @@ function wireSongListActions(container, warningsOpen, onRefresh) {
 }
 
 // ---------- playlists ----------
-// Kept on this device only (localStorage of this browser or app), never on the server: each one
-// is { id, name, songs: [{ id, title, artist }] }. A song's title and singer are kept with it, so
-// one that this server or the web player doesn't have (any more) still shows, as not available.
+// Each one is { id, name, songs: [{ id, title, artist }] }. A song's title and singer are kept with
+// it, so one that isn't here (any more) still shows, as not available.
+// Pages from the Karaoke server (the computer, the phone app, the TV): the server keeps them, so
+// every device has the same ones. This device keeps a copy, so they show at once and while the
+// server can't be reached; what changed meanwhile is sent once it can be. The web player (WEB):
+// kept in this browser only.
+const PL_SHARED = !WEB;
 function playlistsGet() {
   try {
     const list = JSON.parse(localStorageGet("playlists", "[]"));
@@ -685,10 +689,22 @@ function playlistsSave(list) {
   try { localStorage.setItem("karaoke.playlists", JSON.stringify(list)); }
   catch (e) { report(e, "Could not save the playlists on this device"); }
 }
+// Changed here and not sent to the server yet: { id: number of changes }, and the deleted ids.
+const plJson = (k, dflt) => { try { return JSON.parse(localStorageGet(k, "")) || dflt; } catch { return dflt; } };
+const plUnsent = () => plJson("playlistsUnsent", {});
+const plDeleted = () => plJson("playlistsDeleted", []);
+function playlistChanged(id) {
+  if (!PL_SHARED) return;
+  const unsent = plUnsent();
+  unsent[id] = (unsent[id] || 0) + 1;
+  localStorageSet("playlistsUnsent", JSON.stringify(unsent));
+  playlistsSend();
+}
 function playlistNew(name, songs = []) {
   const list = playlistsGet();
-  const p = { id: Math.random().toString(36).slice(2, 10), name: name.trim().slice(0, 60) || `Playlist ${list.length + 1}`, songs };
+  const p = { id: Math.random().toString(36).slice(2, 10).padEnd(8, "0"), name: name.trim().slice(0, 60) || `Playlist ${list.length + 1}`, songs };
   playlistsSave([...list, p]);
+  playlistChanged(p.id);
   return p;
 }
 function playlistUpdate(id, change) {
@@ -696,8 +712,57 @@ function playlistUpdate(id, change) {
   if (!p) return null;
   change(p);
   playlistsSave(list);
+  playlistChanged(id);
   return p;
 }
+function playlistDelete(id) {
+  playlistsSave(playlistsGet().filter((x) => x.id !== id));
+  if (!PL_SHARED) return;
+  localStorageSet("playlistsDeleted", JSON.stringify([...new Set([...plDeleted(), id])]));
+  playlistsSend();
+}
+// Sends what changed here, one change after another. Fails quietly: sent with the next change
+// or the next playlistsSync.
+let plSending = Promise.resolve();
+function playlistsSend() {
+  plSending = plSending.then(async () => {
+    for (const id of plDeleted()) {
+      await api(`/api/playlists/${id}`, { method: "DELETE" });
+      localStorageSet("playlistsDeleted", JSON.stringify(plDeleted().filter((x) => x !== id)));
+    }
+    for (const [id, n] of Object.entries(plUnsent())) {
+      const p = playlistsGet().find((x) => x.id === id);
+      if (p) {
+        const r = await api(`/api/playlists/${id}`, { method: "PUT", json: { name: p.name, songs: p.songs } });
+        if (r.deleted) playlistsSave(playlistsGet().filter((x) => x.id !== id));  // deleted on another device
+      }
+      const unsent = plUnsent();
+      if (unsent[id] === n) { delete unsent[id]; localStorageSet("playlistsUnsent", JSON.stringify(unsent)); }  // else changed again meanwhile
+    }
+  }).catch((e) => console.warn("[karaoke] playlists not sent to the server yet", e));
+  return plSending;
+}
+// The server's playlists, with what changed here and isn't sent yet. Without the server: this
+// device's copy.
+async function playlistsSync() {
+  if (!PL_SHARED) return playlistsGet();
+  if (localStorageGet("playlistsShared", "") !== "1") {  // made here before the server kept them
+    const unsent = plUnsent();
+    for (const p of playlistsGet()) unsent[p.id] = (unsent[p.id] || 0) + 1;
+    localStorageSet("playlistsUnsent", JSON.stringify(unsent));
+    localStorageSet("playlistsShared", "1");
+  }
+  await playlistsSend();
+  try {
+    const { playlists, deleted } = await api("/api/playlists");
+    const unsent = plUnsent(), gone = new Set(deleted);
+    const mine = playlistsGet().filter((p) => unsent[p.id] && !gone.has(p.id));
+    const merged = playlists.map((p) => mine.find((x) => x.id === p.id) || p);
+    playlistsSave([...merged, ...mine.filter((p) => !merged.some((x) => x.id === p.id))]);
+  } catch (e) { console.warn("[karaoke] playlists: this device's copy, the server can't be reached", e); }
+  return playlistsGet();
+}
+const PL_WHERE = PL_SHARED ? "on all your devices that use this Karaoke server" : "in this browser only";
 const songRef = (s) => ({ id: s.id, title: s.title || "", artist: s.artist || "" });
 
 // "Add to playlist" (＋ next to a song, and in the player): tick the playlists it is in.
@@ -716,10 +781,14 @@ function addToPlaylist(song) {
         || `<div class="muted small">No playlists yet: name your first one.</div>`}</div>
       <div class="pl-new"><input id="plName" maxlength="60" placeholder="New playlist" autocomplete="off" dir="auto">
         <button type="button" class="primary" id="plCreate">Create</button></div>
-      <div class="pl-foot"><span class="muted small">Kept on this device only.</span><button value="done">Done</button></div>
+      <div class="pl-foot"><span class="muted small">${PL_SHARED ? "The same on all your devices." : "Kept in this browser only."}</span><button value="done">Done</button></div>
     </form>`;
   };
   draw();
+  playlistsSync().then(() => {  // the server's, unless a name is being typed
+    const name = dlg.querySelector("#plName");
+    if (dlg.isConnected && !name.value && document.activeElement !== name) draw();
+  });
   dlg.addEventListener("change", (ev) => {
     const box = ev.target.closest("[data-pl]");
     if (!box) return;
@@ -767,14 +836,14 @@ const playlistLength = (songs) => fmt(songs.reduce((t, s) => t + (s.gone ? 0 : s
 
 async function viewPlaylists() {
   const draw = async () => {
-    const lists = playlistsGet();
+    const lists = await playlistsSync();
     let songs = [];
     try { songs = (await api("/api/songs")).songs; } catch (e) { report(e, "Could not load the songs"); }
     const byId = new Map(songs.map((s) => [s.id, s]));
     $app.innerHTML = `
       <div class="lib-bar"><h1 class="lib-title">Playlists <span class="lib-count">${lists.length || ""}</span></h1>
         <span class="spacer"></span><button class="lib-btn primary" id="plNew">${icon("add")} New playlist</button></div>
-      <p class="muted small">Your own lists of songs, kept on this device only (in ${PHONE_APP ? "this app" : "this browser"}).
+      <p class="muted small">Your own lists of songs, ${PL_WHERE}.
         Add songs with ${icon("add")} next to a song, or in the player.</p>
       <div class="pl-new" id="plNewBox" hidden><input id="plName" maxlength="60" placeholder="Playlist name" autocomplete="off" dir="auto">
         <button class="primary" id="plCreate">Create</button></div>
@@ -801,8 +870,8 @@ async function viewPlaylists() {
 }
 
 async function viewPlaylist(id) {
-  let p = playlistsGet().find((x) => x.id === id);
-  if (!p) { $app.innerHTML = `<div class="notice">This playlist isn't on this device. <a href="#/playlists">All playlists</a></div>`; return; }
+  let p = (await playlistsSync()).find((x) => x.id === id);
+  if (!p) { $app.innerHTML = `<div class="notice">This playlist isn't here (it may have been deleted). <a href="#/playlists">All playlists</a></div>`; return; }
   let songs = await playlistSongs(p), renaming = false;
   const draw = () => {
     const ready = songs.filter((s) => !s.gone);
@@ -814,7 +883,7 @@ async function viewPlaylist(id) {
         <div class="pl-head-info">
           ${renaming ? `<div class="pl-new"><input id="plRename" maxlength="60" value="${esc(p.name)}" dir="auto"><button class="primary" id="plRenameOk">Save</button></div>`
             : `<h1 class="lib-title" dir="auto">${esc(p.name)}</h1>`}
-          <div class="muted small">${songs.length} song${songs.length === 1 ? "" : "s"}${ready.length ? ` · ${playlistLength(songs)}` : ""} · on this device</div>
+          <div class="muted small">${songs.length} song${songs.length === 1 ? "" : "s"}${ready.length ? ` · ${playlistLength(songs)}` : ""}</div>
           <div class="pl-acts">
             <button class="lib-btn primary" data-pl="play" ${ready.length ? "" : "disabled"}>${icon("play")} Play</button>
             <button class="lib-btn" data-pl="shuffle" ${ready.length > 1 ? "" : "disabled"}>🔀 Shuffle</button>
@@ -850,7 +919,7 @@ async function viewPlaylist(id) {
     else if (act === "rename") { renaming = true; draw(); }
     else if (act === "delete") {
       if (!confirm(`Delete the playlist “${p.name}”? (The songs stay in the library.)`)) return;
-      playlistsSave(playlistsGet().filter((x) => x.id !== id));
+      playlistDelete(id);
       location.hash = "#/playlists";
     }
     const row = ev.target.closest(".pl-row");
@@ -2865,7 +2934,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   let chain = null, previewRaf = 0;
   function effect() {
     mineIn.disconnect(); chain?.dispose?.();
-    chain = voiceChain(player.ctx, choice.effect, 1, take ? take.levelGain() : 1);
+    chain = voiceChain(player.ctx, choice.effect, choice.amount / 100, take ? take.levelGain() : 1);
     mineIn.connect(chain.input); chain.output.connect(mineOut);
   }
   const hearing = () => { mineOut.gain.value = !recording && (preview.playing || choice.hear) ? choice.voice / 100 : 0; };
@@ -3078,7 +3147,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   async function download() {
     busy = true; show();
     try {
-      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: 1,
+      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
         voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
       const wav = wavFile(mixed);
       const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
@@ -3133,6 +3202,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       <label>Audio <select data-rec="what" aria-label="What to play and download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
       <label>Voice pack <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
       <p class="muted small rec-desc">${esc((VOICE_EFFECTS[choice.effect] || VOICE_EFFECTS.none).desc)}</p>
+      ${choice.effect === "none" ? "" : `<label class="rec-room" title="How much room, echo and doubling the voice pack adds">Room &amp; echo <input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"><b class="rec-amount">${choice.amount}%</b></label>`}
       <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
       <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
         <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
@@ -3150,6 +3220,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
     if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
+    if (k === "amount") effect();  // the new room is heard when the slider is let go
   };
   panel.oninput = (e) => {
     const k = e.target.dataset.rec;
@@ -3166,6 +3237,12 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         playBtn.innerHTML = `${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}`;
         playBtn.setAttribute("aria-label", preview.playing ? "Pause your recording" : "Play your recording");
       }
+      return;
+    }
+    if (k === "amount") {
+      choice.amount = Number(e.target.value); save(k, choice.amount);
+      const shown = panel.querySelector(".rec-amount");
+      if (shown) shown.textContent = `${choice.amount}%`;
       return;
     }
     if (k !== "voice") return;
@@ -3632,7 +3709,7 @@ async function viewTvLibrary() {
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
-  let alive = true, timer = null, lastKey = "", songs = [], backLayer = 0, heroId = null;
+  let alive = true, timer = null, lastKey = "", songs = [], playlists = [], backLayer = 0, heroId = null;
   const last = sessionGet("lastSung");
   songEnded = false;
   const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
@@ -3670,10 +3747,10 @@ async function viewTvLibrary() {
     next.classList.add("on"); prev.classList.remove("on");
   }
 
-  function card(song, line = null) {
+  function card(song, line = null, playlist = "") {
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
-    return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
+    return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}"${playlist ? ` data-pl="${playlist}"` : ""}>
       <div class="tvc-art" style="${artStyle(song)}">
         <span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}
         ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
@@ -3873,6 +3950,7 @@ async function viewTvLibrary() {
     try {
       let seconds, perRow;
       ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api(songsUrl("", filter)));
+      playlists = await playlistsSync();
       showFilterButton();
       if (perRow) { rows.style.setProperty("--per-row", perRow); picker.style.setProperty("--per-row", perRow); }
       if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
@@ -3890,7 +3968,11 @@ async function viewTvLibrary() {
     keepPlayOrder(inOrder);
     const ready = lastFirst(inOrder, last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
-    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer]);
+    // Each playlist is a row of its songs (the ones ready here), in its order; above all songs.
+    const lists = filter.on ? [] : playlists.map((p) => ({ ...p, ready: p.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") }))
+      .filter((p) => p.ready.length);
+    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
+      lists.map((p) => [p.id, p.name, p.ready.map((x) => x.id)])]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     const onFindBtn = document.activeElement === findBtn || document.activeElement === filterBtn || picking();
@@ -3898,6 +3980,7 @@ async function viewTvLibrary() {
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     rows.innerHTML = [
+      ...lists.map((p) => `<section class="tvl-row"><h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}</span></h2><div class="tvl-grid">${p.ready.map((x) => card(x, null, p.id)).join("")}</div></section>`),
       `<section class="tvl-row"><h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2><div class="tvl-grid">${WEB ? "" : addCard}${ready.map((x) => card(x)).join("")}</div></section>`,
       busy.length ? `<section class="tvl-row"><h2>Being prepared</h2><div class="tvl-grid">${busy.map((x) => card(x)).join("")}</div></section>` : "",
     ].join("");
@@ -3936,6 +4019,8 @@ async function viewTvLibrary() {
     const c = e.target.closest(".tvc");
     if (!c) return;
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
+    const list = c.dataset.pl && playlists.find((p) => p.id === c.dataset.pl);
+    if (list) keepPlayOrder(list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready"));  // autoplay goes on down the playlist
     sing(byId(c.dataset.id));
   };
   function sing(song) {
@@ -4129,8 +4214,10 @@ async function viewPlayer(id) {
           <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
         <button class="tvb" data-tv="back" id="backBtn">${icon("background")}</button>
         <button class="tvb" data-tv="auto" id="auto">${icon("next")}</button>
+        <button class="tvb" data-tv="playlist" data-label="Playlists">${icon("playlist")}</button>
       </div>
     </div>
+    <div class="tvpl" id="tvPl" role="dialog" aria-label="Add to playlist" hidden></div>
     <div class="tvp-progress"><span id="clock">0:00</span><div class="tvp-track"><b id="ready"></b><i id="progFill"></i></div><span id="dur">${fmt(song.duration)}</span></div>
   </div>` : `<div class="stage" id="stage">
     <div class="back" id="back"></div>
@@ -4564,7 +4651,7 @@ async function viewPlayer(id) {
   }
   function hideBar() {
     clearTimeout(barTimer);
-    if (!player.playing) return;  // paused: keep the controls on screen
+    if (!player.playing || tvPlOpen()) return;  // paused: keep the controls on screen
     stage.classList.remove("show-ui");
     document.activeElement?.blur();
   }
@@ -4611,7 +4698,64 @@ async function viewPlayer(id) {
     late: () => nudgeOffset(100),
     back: nextBackground,
     auto: toggleAuto,
+    playlist: () => openTvPlaylists(),
   };
+  // The TV's "Add to playlist": the playlists (the same as on the phone), OK puts this song in
+  // one or takes it out. ▲ ▼ move, Back closes.
+  const tvPl = TV ? $("tvPl") : null;
+  const tvPlOpen = () => !!tvPl && !tvPl.hidden;
+  function drawTvPlaylists(lists, focusId) {
+    tvPl.innerHTML = `<div class="tvpl-box">
+      <h1>${icon("playlist")}Add to playlist</h1>
+      <div class="tvpl-song" dir="auto">${esc(song.title)}</div>
+      <div class="tvpl-list">${lists.map((p) => {
+        const on = p.songs.some((x) => x.id === song.id);
+        return `<button class="tvpl-item" data-pl="${p.id}" aria-pressed="${on}"><span class="tvpl-check">${on ? "✓" : ""}</span>
+          <span class="tvpl-name" dir="auto">${esc(p.name)}</span><span class="tvpl-n">${p.songs.length}</span></button>`;
+      }).join("")}
+        <button class="tvpl-item" data-pl-new><span class="tvpl-check">${icon("add")}</span><span class="tvpl-name">New playlist with this song</span></button>
+      </div>
+      <button class="tva-done" data-pl-done>Done</button></div>`;
+    (tvPl.querySelector(`[data-pl="${focusId}"]`) || tvPl.querySelector(".tvpl-item"))?.focus();
+  }
+  async function openTvPlaylists() {
+    clearTimeout(barTimer);
+    tvPl.hidden = false;
+    drawTvPlaylists(playlistsGet());
+    const lists = await playlistsSync();  // the server's: changed on the phone a moment ago
+    if (tvPlOpen()) drawTvPlaylists(lists, document.activeElement?.dataset?.pl);
+  }
+  function closeTvPlaylists() {
+    tvPl.hidden = true; tvPl.innerHTML = "";
+    showBar("[data-tv=playlist]");
+  }
+  if (TV) tvPl.onclick = (e) => {
+    if (e.target.closest("[data-pl-done]")) { closeTvPlaylists(); return; }
+    if (e.target.closest("[data-pl-new]")) {
+      const p = playlistNew("", [songRef(song)]);
+      toast(`Added to “${p.name}”. Rename it on your phone or computer.`, "ok");
+      drawTvPlaylists(playlistsGet(), p.id);
+      return;
+    }
+    const b = e.target.closest("[data-pl]");
+    if (!b) return;
+    const add = b.getAttribute("aria-pressed") !== "true";
+    const p = playlistUpdate(b.dataset.pl, (x) => {
+      x.songs = x.songs.filter((r) => r.id !== song.id);
+      if (add) x.songs.push(songRef(song));
+    });
+    if (p) toast(add ? `Added to “${p.name}”.` : `Taken out of “${p.name}”.`, "ok");
+    drawTvPlaylists(playlistsGet(), b.dataset.pl);
+  };
+  function tvPlaylistsKey(e) {
+    const items = [...tvPl.querySelectorAll("button")], at = items.indexOf(document.activeElement);
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowUp" ? -1 : 1)))]?.focus();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.preventDefault();
+    else if (e.key === "Escape") { e.preventDefault(); closeTvPlaylists(); }
+    else if (e.key === "Enter" && at < 0) { e.preventDefault(); items[0]?.focus(); }
+  }
   async function nextBackground() {
     try {
       const list = await api(`/api/backgrounds?song_id=${id}`);
@@ -4631,9 +4775,10 @@ async function viewPlayer(id) {
       const b = e.target.closest("[data-tv]");
       if (!b) return;
       await tvActs[b.dataset.tv]();
-      if (b.dataset.tv !== "songs") showBar();
+      if (b.dataset.tv !== "songs" && !tvPlOpen()) showBar();
     };
     window.karaokeBack = () => {
+      if (tvPlOpen()) { closeTvPlaylists(); return true; }
       if (upNext) { stopUpNext(); afterEnd(); return true; }
       if (barOpen() && player.playing) { hideBar(); return true; }
       location.hash = "#/"; return true;
@@ -4687,7 +4832,7 @@ async function viewPlayer(id) {
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   const onKey = (e) => {
-    if (upNext) {  // "Next song": its buttons take the keys; OK or Enter presses the one in focus
+    if (upNext && !tvPlOpen()) {  // "Next song": its buttons take the keys; OK or Enter presses the one in focus
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         const bs = [...upNext.el.querySelectorAll("button")];
@@ -4701,6 +4846,7 @@ async function viewPlayer(id) {
     if (e.key === "MediaFastForward") { seekTo(player.time + 10); return; }
     if (e.key === "MediaRewind") { seekTo(player.time - 10); return; }
     if (TV) {
+      if (tvPlOpen()) { tvPlaylistsKey(e); return; }
       if (barOpen()) {  // controls open: D-pad moves between them, OK presses the focused one
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); spatialMove(DPAD[e.key], ".tvb", bar); showBar(); }
         else if (e.key === "ArrowDown") { e.preventDefault(); hideBar(); }

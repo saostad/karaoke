@@ -384,10 +384,14 @@ filters included), and after the last one the first. Its name shows for a few se
 Settings → Display sets how it starts and how long to wait. It works on the web player and in
 the phone app too.
 
-**Playlists** (in the menu) are your own lists of songs, kept on the phone or computer you make
-them on (in its browser, or in the phone app), never on the server: on the web player they are
-your visitors' own. Add a song with **＋** next to it (Library, Search) or in the player, where
-you tick the playlists it goes in or name a new one. A playlist plays from the top or shuffled,
+**Playlists** (in the menu) are your own lists of songs. The Karaoke server keeps them, so the
+computer, the phone app and the TV app all have the same ones: a song added on the phone is in
+the playlist on the TV. Each device keeps a copy, so they still show (and can be changed) while
+the server can't be reached; the changes are sent once it can. On the web player they are each
+visitor's own, kept in their browser. Add a song with **＋** next to it (Library, Search) or in
+the player, where you tick the playlists it goes in or name a new one. On the TV, the playlist
+button in the player's controls does the same with the remote (▲ ▼ and OK), and each playlist is
+a row of its songs on the TV's home screen. A playlist plays from the top or shuffled,
 and autoplay goes on down it; its songs can be moved up and down or taken out, and the playlist
 renamed or deleted. A song the library no longer has stays in the list as not available.
 
@@ -427,7 +431,10 @@ while it records. Press **■** or R to stop. Then:
   **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, or
   **No effects (Raw)**. Each pack combines auto-leveling, EQ & de-essing, dual-stage compression,
   analog warmth, stereo width, shaped reverb and echo tuned for singing on regular or phone
-  microphones. **My voice** sets how loud you sit next to the music.
+  microphones. **Room & echo** sets how much reverb, echo and doubling the pack adds (100% is
+  the pack as made, up to 200%); the compression and EQ stay. **My voice** sets how loud you sit
+  next to the music. The effects are on what you hear back and download, not in your headphones
+  while you sing.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
 - **Download** saves a WAV file: the song with your voice (and the original singer, as loud as

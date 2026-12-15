@@ -461,7 +461,8 @@ FIELDS: tuple[Field, ...] = (
           "Each browser remembers what was last picked in the ● panel.",
           choices=VOICE_EFFECTS, group="Recording"),
     Field("record_effect_amount", "Effect amount (%)", 100, "int",
-          "How much room and echo the effect adds. 0 = only the clearer, even voice.",
+          "How much room and echo the effect adds at first; the ● panel's Room & echo "
+          "changes it. 0 = only the clearer, even voice.",
           min=0, max=200, group="Recording"),
     Field("record_voice_volume", "Recorded voice volume (%)", 100, "int",
           "How loud the recording is next to the music, when it plays and in the file.",
