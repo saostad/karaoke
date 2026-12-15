@@ -27,8 +27,9 @@ export default {
   },
 };
 
-// What is published (karaoke/web.py): the list, each song's lyrics, and its files.
-const PUBLISHED = /^(catalog\.json|songs\/\w+\.json|media\/\w+\/(instrumental\.mp3|vocals\.mp3|levels|thumb\.jpg))$/;
+// What is published (karaoke/web.py): the list, each song's lyrics, its files, and the singers'
+// pictures (named as karaoke/singers.py names them).
+const PUBLISHED = /^(catalog\.json|songs\/\w+\.json|media\/\w+\/(instrumental\.mp3|vocals\.mp3|levels|thumb\.jpg)|singers\/[0-9a-f]{12}-[0-9a-f]{6}\.jpg)$/;
 // The file's key in the bucket: the path without its first "/".
 function keyOf(pathname) {
   const key = pathname.slice(1);

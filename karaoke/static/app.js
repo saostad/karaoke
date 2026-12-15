@@ -5348,10 +5348,7 @@ async function viewPlayer(id) {
   cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
   const skipped = singStart();
   player.fadeIn = cfg.fade_in_seconds;  // for the first ▶, whenever that is
-  if (skipped) {
-    seekTo(skipped);
-    toast(`Skipped ${fmt(skipped)} of music before the singing. ⏪ goes back.`);
-  }
+  if (skipped) seekTo(skipped);  // quietly: Settings → Display → Skip the music before the singing
   if (TV) {  // on the TV, picking a song means "sing it now"
     await toggle();
     showBar();

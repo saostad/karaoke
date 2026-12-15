@@ -4,6 +4,9 @@
 
 const FLOOR = -60, QUIETEST = -36, SWELL = 5, STARS = 600;  // see visuals.py
 export const STYLES = ["aurora", "glow", "pulse", "stars"];
+// The styles' old names (karaoke/config.py, RESTYLED): a song list published before they were
+// renamed still names them so.
+const RESTYLED = { waves: "aurora", bars: "glow", ring: "pulse" };
 // Soft styles are drawn smaller and enlarged by the screen: they look the same and cost a
 // fraction, so they stay smooth on a TV. Stars have sharp points: drawn at full size.
 const SOFT_WIDTH = { aurora: 480, glow: 320, pulse: 560 };
@@ -142,6 +145,8 @@ void main() {
 // Draws one style into a canvas. Throws if the browser has no WebGL.
 export class Visual {
   constructor(canvas, style, width) {
+    style = RESTYLED[style] ?? style;
+    if (!STYLE[style]) throw new Error(`There is no moving background called “${style}”.`);
     this.canvas = canvas; this.style = style; this.width = width;
     this.levels = null; this.brightness = 0.4; this.lost = false;
     const gl = this.gl = canvas.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false });

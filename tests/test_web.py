@@ -478,6 +478,32 @@ def test_publishing_puts_lists_and_deletes():
     assert served["body"] == '{"a":1}' and served["headers"]["content-type"] == "application/json"
 
 
+def test_the_singers_pictures_are_published_and_served():
+    auth = {"Authorization": "Bearer sekret"}
+    pic = "singers/0123456789ab-a1b2c3.jpg"  # as karaoke/singers.py names them
+    put = {"method": "PUT", "body": "jpeg", "md5": "auto", "headers": auth | {"Content-Type": "image/jpeg"}}
+    got = worker(key="sekret", requests=[
+        put | {"path": f"/_publish/{pic}"},
+        put | {"path": "/_publish/singers/someone.jpg"}, put | {"path": "/_publish/singers/x.png"},
+        {"path": f"/{pic}"},
+    ])
+    saved, *refused, served = got["out"]
+    assert saved["status"] == 200 and [r["status"] for r in refused] == [400, 400]
+    assert got["keys"] == [pic]
+    assert served["status"] == 200 and served["body"] == "jpeg"
+    assert served["headers"]["content-type"] == "image/jpeg"
+
+
+def test_what_publishing_sends_the_website_takes(library):
+    """Every file web.py publishes has a name the website (worker.js) accepts."""
+    import re
+
+    files, catalog, _ = web.songs_files(library)
+    published = re.search(r"const PUBLISHED = /(.+)/;", WORKER.read_text()).group(1)
+    pattern = re.compile(published.replace("\\/", "/"))
+    assert [f.key for f in [*files, catalog] if not pattern.fullmatch(f.key)] == []
+
+
 # ---------- song requests ---------------------------------------------------------------
 
 def test_the_list_carries_the_request_rules_and_each_songs_video(library):
