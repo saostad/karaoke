@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixOutput, backingGain } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixOutput, backingGain };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixTake, mixOutput, backingGain } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixTake, mixOutput, backingGain };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -235,8 +235,11 @@ const out = {};
       },
     };
     const take = new VoiceTake(job.preview.seconds, 100);
-    for (const [a, b] of job.preview.spans) {
-      take.started(a, 0); take.add(Math.round(a * 100), Float32Array.from({ length: Math.round((b - a) * 100) }, () => 0.5), 0); take.stopped(b);
+    take.key = job.preview.key || 0;
+    for (const [a, b, speakerSinger = null] of job.preview.spans) {
+      take.started(a, 0);
+      take.add(Math.round(a * 100), new Float32Array(Math.round((b - a) * 100)).fill(0.5), 0, 1, speakerSinger);
+      take.stopped(b);
     }
     const voiceInput = { name: "voiceIn" };
     const buffers = {
@@ -272,6 +275,20 @@ const out = {};
       });
     }
     out.preview = events;
+    if (job.preview.export) {
+      preview.stop();
+      started.length = 0;
+      globalThis.OfflineAudioContext = class {
+        constructor(channels, length, rate) {
+          Object.assign(this, ctx, { sampleRate: rate, length });
+        }
+        createWaveShaper() { return { connect() {} }; }
+        startRendering() {
+          return { length: this.length, sources: started.map(({ buf, offset }) => ({ buf, offset })) };
+        }
+      };
+      out.render = await mixTake({ take, buffers, effect: "none", amount: 0, voice: 1, ...job.preview.opts });
+    }
   }
 
   if (job.tune) {  // auto-tune: a voice-like tone singing notes [[seconds, cents from A4]]

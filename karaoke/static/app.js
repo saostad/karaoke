@@ -3795,6 +3795,7 @@ class VoiceTake {
   constructor(seconds, rate) {
     this.rate = rate; this.data = new Float32Array(Math.ceil(seconds * rate));
     this.runs = [];  // { from, to, startedAt }: from `from` to `to` (context time), song time = context time − startedAt
+    this.speakerSpans = [];  // exact frame ranges recorded over speakers
     this.spans = [];  // [from, to] of the song, in seconds: what was sung
     this.version = 0;  // changes with what was sung (auto-tune keeps its work for one version)
   }
@@ -3814,12 +3815,24 @@ class VoiceTake {
       if (!part.length) continue;
       this.data.set(part, at);
       const win = levelWindow(this.rate);
-      // Remember what actually played, including changes to Singer and retakes
-      // with headphones. Zero means no cleanup, 1 means accompaniment only.
-      if (speakerSinger !== null || this.speakerMix) {
+      // A headphone retake removes only the frames it actually replaces.
+      // The rounded windows used by speaker cleanup can miss short fragments.
+      const end = at + part.length;
+      if (speakerSinger !== null) {
+        this.speakerSpans = VoiceTake.merged(this.speakerSpans, at, end);
+      } else if (this.micOnly) {
+        const kept = [];
+        for (const [from, to] of this.speakerSpans) {
+          if (from < at) kept.push([from, Math.min(to, at)]);
+          if (to > end) kept.push([Math.max(from, end), to]);
+        }
+        this.speakerSpans = kept;
+      }
+      // Zero means headphones, 1 means speakers with Singer off.
+      if (!this.key && (speakerSinger !== null || this.speakerMix)) {
         this.speakerMix ??= new Float32Array(Math.ceil(this.data.length / win));
         this.speakerMix.fill(speakerSinger === null ? 0 : 1 + speakerSinger,
-          Math.round(at / win), Math.round((at + part.length) / win));
+          Math.round(at / win), Math.round(end / win));
       }
       // Keep one multiplier per analysis window, including replacement takes.
       // Unwritten windows and takes with no adjustment use unity.
@@ -3828,9 +3841,12 @@ class VoiceTake {
         this.inputGains.fill(inputGain, Math.round(at / win), Math.round((at + part.length) / win));
       }
       this.version++;
-      this.mark(at / this.rate, (at + part.length) / this.rate);
+      this.spans = VoiceTake.merged(this.spans, at / this.rate, end / this.rate, 0.01);
     }
   }
+  // The mic can already contain the backing. The output used while singing
+  // determines the mix, regardless of cleanup, current route or saved choices.
+  get micOnly() { return this.speakerSpans.length > 0; }
   // Downmix only the recorded sections, leaving the playback buffers intact.
   // A compact 16-bit reference keeps a long song affordable on phones.
   speakerReferences({ instrumental, vocals }) {
@@ -3862,13 +3878,13 @@ class VoiceTake {
     }
     return parts;
   }
-  mark(a, b) {
-    const all = [...this.spans, [a, b]].sort((x, y) => x[0] - y[0]), out = [];
+  static merged(spans, a, b, gap = 0) {
+    const all = [...spans, [a, b]].sort((x, y) => x[0] - y[0]), out = [];
     for (const s of all) {
       const end = out.at(-1);
-      if (end && s[0] <= end[1] + 0.01) end[1] = Math.max(end[1], s[1]); else out.push([...s]);
+      if (end && s[0] <= end[1] + gap) end[1] = Math.max(end[1], s[1]); else out.push([...s]);
     }
-    this.spans = out;
+    return out;
   }
   get sung() { return this.spans.reduce((sum, [a, b]) => sum + b - a, 0); }
   get peak() {  // the loudest sample sung: about 0 when the microphone sent only silence
@@ -4140,9 +4156,13 @@ function mixOutput(ctx, destination) {
 // The recording as heard: the music (and the original singer, as loud as 🎤 Singer) with the
 // voice through its effect, or the voice alone. Made faster than it plays.
 async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music, key = take.key || 0 }) {
-  const rate = take.rate, ctx = new OfflineAudioContext(2, take.data.length, rate);
+  const rate = take.rate, micOnly = take.micOnly;
+  // Match the preview range for a mic-only take. A partial recording otherwise
+  // starts and ends with minutes of silence where the backing would have been.
+  const length = micOnly ? Math.max(1, Math.round((take.last - take.first) * rate)) : take.data.length;
+  const ctx = new OfflineAudioContext(2, length, rate);
   const limit = mixOutput(ctx, ctx.destination);
-  if (music) {
+  if (music && !micOnly) {
     // In the key it was sung in: the music starts as much further on as moving it delays it.
     const moved = key ? await keyNode(ctx, key) : null, to = moved ? moved.node : limit, skip = moved ? moved.latency : 0;
     if (moved) moved.node.connect(limit);
@@ -4158,7 +4178,9 @@ async function mixTake({ buffers, take, data = take.data, shift, effect, amount,
   const chain = voiceChain(ctx, effect, amount, level), out = ctx.createGain();
   out.gain.value = voice; chain.output.connect(out); out.connect(limit);
   const s = ctx.createBufferSource();
-  s.buffer = buffer; s.connect(chain.input); s.start(Math.max(0, shift), Math.max(0, -shift));
+  s.buffer = buffer; s.connect(chain.input);
+  if (micOnly) s.start(0, take.first);
+  else s.start(Math.max(0, shift), Math.max(0, -shift));
   return ctx.startRendering();
 }
 
@@ -4289,14 +4311,15 @@ class TakePreview {
   }
   setTake(take, buffers, { buffer = null, shift = 0, music = true, singer = 0 } = {}) {
     this.stop();
-    this.buffers = buffers || null;
+    this.buffers = take?.micOnly ? null : buffers || null;
     this.voiceBuffer = take ? (buffer || take.toBuffer(this.ctx)) : null;
     this.startAt = take ? take.first : 0;
     this.endAt = take ? take.last : 0;
-    this.shift = shift;
+    this.shift = take?.micOnly ? 0 : shift;
     this.setMix({ music, singer });
   }
   setMix({ music = this.music, singer = this.singer } = {}) {
+    music = music && !!this.buffers;
     this.music = music; this.singer = singer;
     this.gainI.gain.value = music ? 1 : 0;
     this.gainV.gain.value = music ? singer : 0;
@@ -4498,7 +4521,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   const soundOutput = () => {
     try { return nativeRec ? window.KaraokeTV.soundOutput?.() : null; } catch { return null; }
   };
-  let matchSpeakers = false;
+  // Browsers cannot reliably identify the media output from the mic label.
+  // Ask for this song only. Android reports the active output at capture time.
+  let browserHeadphones = false, speakerCapture = false;
   let phoneMic = false;  // explicit override for this song only
   const unsupported = nativeRec ? ""
     : !navigator.mediaDevices?.getUserMedia
@@ -4519,8 +4544,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     mineIn.connect(chain.input); chain.output.connect(mineOut);
   }
   function hearing() {
-    const on = !recording && (preview.playing || choice.hear);
-    player.setRecordingMix(on && !!player.mine);
+    const on = !recording && (preview.playing || (choice.hear && !!player.mine));
+    player.setRecordingMix(on);
     mineOut.gain.value = on ? choice.voice / 100 : 0;
   }
   effect(); hearing();
@@ -4528,7 +4553,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const cleanSpeakers = () => choice.echo && !!take?.speakerMix;
+  const withSong = () => !take?.micOnly && choice.what === "song";
+  const cleanSpeakers = () => choice.echo && !!take?.micOnly && !take.key;
   const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help && !cleanSpeakers();
   const tuneKey = () => `${take.version}:${cleanSpeakers()}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
   // The voice as it plays and downloads: worked on once that is ready.
@@ -4571,9 +4597,11 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const prepared = take?.playback(player.ctx, voiceNow(), choice.effect);
     const buffer = prepared?.buffer;
     level = prepared?.level ?? 1;
-    player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
+    // Keep the song player separate for speaker takes. Only the recording
+    // panel plays the mic, so resuming the song never layers the two.
+    player.mine = buffer && !take.micOnly ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
     preview.setTake(take, player.buffers, {
-      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
+      buffer, shift: choice.shift / 1000, music: withSong(), singer: player.gainV.gain.value,
     });
     effect();
     again();
@@ -4619,7 +4647,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (player.playing) ctl.pause();
     player.gainAll.gain.cancelScheduledValues(0);
     player.gainAll.gain.setValueAtTime(1, player.ctx.currentTime);
-    preview.setMix({ music: choice.what === "song", singer: player.gainV.gain.value });
+    preview.setMix({ music: withSong(), singer: player.gainV.gain.value });
     mineOut.gain.value = choice.voice / 100;
     try {
       await player.bridge?.ensurePlaying();
@@ -4681,7 +4709,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const clipped = micGain.apply(samples, take.rate);
     if (recording && player.playing) meter.read(samples, performance.now(), clipped);
     // Also accept buffered samples after stop.
-    take.add(frame, samples, 0, micGain.target, matchSpeakers ? player.gainV.gain.value : null);
+    take.add(frame, samples, 0, micGain.target, speakerCapture ? player.gainV.gain.value : null);
   }
 
   async function start() {
@@ -4693,7 +4721,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     }
     preview.stop(); stopTick();
     starting = true;
-    const output = soundOutput(), headphones = output === "bluetooth" || output === "wired";
+    const output = soundOutput();
+    const headphones = nativeRec ? output === "bluetooth" || output === "wired" : browserHeadphones;
     const useBluetooth = selectMic && output === "bluetooth" && !phoneMic;
     // Preserve the unprocessed mic for reversible cleanup. Device speech
     // processing can gate sustained notes before we ever see the samples.
@@ -4759,9 +4788,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         node.port.onmessage = ({ data }) => capture(frameAt(data.frame, data.samples.length), data.samples);
         track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       }
-      // The stored stems match normal playback. For a shifted key leave
-      // cancellation to the device rather than subtracting the wrong notes.
-      matchSpeakers = !headphones && !bluetoothMic && !player.key;
+      speakerCapture = !headphones;
       micGain.current = micGain.target;
       recording = true; keep = false;
       player.taking = take;
@@ -4837,9 +4864,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     busy = true; show();
     try {
       const data = await voiceTuned();
+      const music = withSong();
       const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
-        voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
-      const name = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}`;
+        voice: choice.voice / 100, singer: player.gainV.gain.value, music });
+      const name = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${music ? "my recording" : "my voice"}`;
       if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
         // The phone app makes it small itself (an .m4a) on the way to Downloads.
         const res = await saveNativeRecording(`${name}.wav`, new Uint8Array(wavFile(mixed)));
@@ -4861,7 +4889,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   function speakerHint() {
     if (!choice.echo) return "The mic may pick up music from your speakers.";
     if (player.key) return "With Key changed, only device echo cancellation is available.";
-    return "The song still plays. After recording, Karaoke checks the mic track for the same music and reduces it.";
+    return "After recording, Karaoke checks for matching music and turns it down.";
   }
   function show() {
     button.classList.toggle("live", recording);
@@ -4882,8 +4910,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (stopping) { panel.innerHTML = `${head}<p class="muted">Finishing your recording…</p>`; return; }
     if (!take) {
       panel.innerHTML = `${head}
-        <p class="muted small">Sing along: the microphone records you while the song plays. Headphones give the clearest recording.</p>
-        ${["bluetooth", "wired"].includes(soundOutput()) ? "" : `
+        ${nativeRec ? "" : `<label class="rec-check"><input type="checkbox" data-rec="headphones" ${browserHeadphones ? "checked" : ""}> Music plays through headphones</label>`}
+        ${(nativeRec ? ["bluetooth", "wired"].includes(soundOutput()) : browserHeadphones)
+          ? `<p class="muted small">After recording, you can mix the song with your voice.</p>`
+          : `<p class="muted small">The song plays while you sing. Playback and downloads use the mic recording alone.</p>
           <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>
           <p class="muted small rec-echo-hint" aria-live="polite">${speakerHint()}</p>`}
         ${bluetoothNote()}
@@ -4894,6 +4924,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const pick = (key, label, modes, now, labelOf = (k, x) => x.label) => `<label title="${esc(modes[now]?.desc || "")}"><span>${label}</span>
       <select data-rec="${key}" aria-label="${label}">${Object.entries(modes).map(([k, x]) => option(k, labelOf(k, x), now, x.desc)).join("")}</select></label>`;
     const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
+    const micOnly = take.micOnly;
     const speakerResult = tuned?.matches == null || tuned.key !== tuneKey() ? ""
       : tuned.quiet ? "The music was nearly silent in this section."
       : tuned.matches ? "Reduced matching speaker music." : "No matching speaker music detected.";
@@ -4906,26 +4937,25 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         <input type="range" class="rec-seek" data-rec="seek" min="0" max="1000" value="${Math.round(pct * 1000)}" style="--at:${(pct * 100).toFixed(1)}%" aria-label="Recording playback position">
         <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
       </div>
-      ${working ? `<p class="muted small">${working}</p>`
-        : speakerResult ? `<p class="muted small">${speakerResult}
-          <span class="rec-echo-check" ${choice.what === "voice" ? "hidden" : ""}>Choose <b>My voice only</b> to check.</span></p>` : ""}
+      ${micOnly ? `<p class="muted small"><b>Mic recording only</b> · No backing track added.</p>` : ""}
+      ${working || speakerResult ? `<p class="muted small">${working || speakerResult}</p>` : ""}
       <div class="rec-grid">
-        ${take.speakerMix?.some(Boolean) ? `<label class="rec-check rec-help"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>` : ""}
+        ${micOnly && !take.key ? `<label class="rec-check rec-help"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>` : ""}
         <label class="rec-check rec-help" title="${esc(HELP_DESC)}"><input type="checkbox" data-rec="help" ${choice.help ? "checked" : ""}> ✨ Help me sing</label>
-        <label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
+        ${micOnly ? "" : `<label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>`}
         ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
         ${pick("tune", "Auto-tune", TUNE_MODES, choice.tune)}
         ${pick("noise", "Background noise", NOISE_MODES, choice.noise, (k, x) => (k === "off" ? "Keep" : `Take out: ${x.label}`))}
         ${choice.noise === "off" ? "" : `<label title="How quiet a sung note may be and still be kept. Lower: only your singing, and nothing between your lines. Higher: also your softest notes, and more of what is around you."><span>Mic sensitivity <b class="rec-sens">${choice.sensitivity}%</b></span><input type="range" data-rec="sensitivity" min="0" max="100" step="5" value="${choice.sensitivity}" aria-label="Mic sensitivity"></label>`}
         ${choice.effect === "none" ? "" : `<label title="How much room, echo and doubling the voice pack adds"><span>Room &amp; echo <b class="rec-amount">${choice.amount}%</b></span><input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"></label>`}
         <label><span>My voice</span><input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}" aria-label="My voice"></label>
-        <div class="rec-timing" title="If your voice is ahead of the music or behind it"><span>Timing</span>
+        ${micOnly ? "" : `<div class="rec-timing" title="If your voice is ahead of the music or behind it"><span>Timing</span>
           <span><button data-shift="-10">Earlier</button><b>${choice.shift} ms</b><button data-shift="10">Later</button></span></div>
-        <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>
+        <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>`}
       </div>
       ${nativeRec || bluetoothMic ? bluetoothNote() : ""}
-      ${(take.key || 0) !== player.key ? `<div class="notice">Sung in key ${keyText(take.key || 0)}: the song plays here in ${keyText(player.key)}. The download is in ${keyText(take.key || 0)}.</div>` : ""}
-      ${guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
+      ${!micOnly && (take.key || 0) !== player.key ? `<div class="notice">Sung in key ${keyText(take.key || 0)}: the song plays here in ${keyText(player.key)}. The download is in ${keyText(take.key || 0)}.</div>` : ""}
+      ${!micOnly && guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
       <div class="ex-row rec-actions">
         <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${icon("save")} ${busy ? "Making the file…" : "Download"}</button>
         <button data-rec="start" title="Sings over the song from where it is now: what you sing replaces that part">${icon("record")} Record again</button>
@@ -4935,6 +4965,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   panel.onchange = (e) => {
     const k = e.target.dataset.rec;
     if (k === "phoneMic") phoneMic = e.target.checked;
+    if (k === "headphones") { browserHeadphones = e.target.checked; show(); }
     if (k === "echo") {
       choice.echo = e.target.checked;
       save(k, choice.echo ? "1" : "0");
@@ -4966,9 +4997,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     }
     if (k === "sensitivity") { choice.sensitivity = Number(e.target.value); save(k, choice.sensitivity); setMine(); show(); }  // when let go
     if (k === "what") {
-      choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" });
-      const hint = panel.querySelector(".rec-echo-check");
-      if (hint) hint.hidden = choice.what === "voice";
+      choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: withSong() });
     }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
   };

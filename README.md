@@ -480,11 +480,16 @@ The meter shows the adjusted level before effects. Aim for green with some yello
 louder notes. If the dot turns red, lower the gain or move the microphone farther away.
 Digital gain can't fix distortion already captured by the microphone. The **Mic sensitivity**
 slider after recording controls how much quiet singing survives noise removal.
-Press **■** or R to stop. Then:
+Press **■** or R to stop. Press **Play** in **Your recording** to listen.
 
-- **Play** what you sang right in the recording panel (with a progress bar to jump around), either
-  **Song with my voice** or **My voice only**, before downloading. You can also play the song itself
-  to hear your recording along with the lyrics.
+- **Speakers** — Playback and downloads use the mic recording alone, from the start of
+  the first recorded section to the end of the last one. The mic may pick up the song
+  as you sing. Karaoke keeps the song player separate so you never hear a second copy
+  added to your recording. This applies if any part of the recording used speakers.
+- **Headphones** — Choose **Song + my voice** or **My voice only**. You can also
+  hear your recording alongside the song and lyrics. Android checks the audio output
+  when you start recording. In a browser, check **Music plays through headphones**
+  before recording if you're listening through headphones only.
 - **Voice pack**: pick a ready-made studio pack while you listen — **Studio Pop**, **Warm Ballad**,
   **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, **Soft & Full**
   (the forgiving one: warm, smooth and doubled in a soft hall, so a rough or shaky voice sounds
@@ -526,12 +531,11 @@ Press **■** or R to stop. Then:
   with hardly any sung notes (speech, a whisper) is never silenced. It is done before auto-tune,
   takes a fraction of a second, and is on what you hear back and download. A scratch *while* you
   sing stays, as it is mixed into your voice.
-- **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
+- **Timing** adjusts your voice against the music on headphone recordings. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
-- **Download** saves an .m4a file (AAC, 128 kbps: about 3 MB for a 3-minute song, a tenth of a
-  WAV) that any phone or computer plays: the song with your voice (and the original singer, as
-  loud as 🎤 Singer), or only your voice. The browser makes it with its own encoder; the Android
-  app with the phone's. A browser without one saves a WAV instead.
+- **Download** saves the same mix you hear in **Your recording** as an .m4a file
+  (AAC, 128 kbps, about 3 MB for a 3-minute song). The browser or Android app encodes
+  the file on your device. A browser without an AAC encoder saves a WAV instead.
 - **Record again** records from where the song is now. What you sing replaces that part, so you
   can redo one line without redoing the whole song.
 
@@ -546,8 +550,7 @@ before noise removal and tuning. Toggle the same box after recording to compare 
 versions of the same take. With Key changed, the checkbox requests device echo cancellation
 during recording instead, so it cannot be undone afterwards.
 It can miss distorted sound or room reflections. Turn **Singer** down to 0 for less spill.
-To check the result, select **Audio → My voice only** after recording. **Song + my voice**
-adds the full backing track to the mix for playback and download.
+Turning off cleanup still leaves speaker recordings in **Mic recording only** mode.
 
 If the microphone sends nothing but silence (another app, such as a call, is using it),
 Karaoke says so instead of keeping a silent recording.

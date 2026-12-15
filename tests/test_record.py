@@ -348,6 +348,35 @@ def test_the_download_is_a_wav_file_any_player_reads():
     assert struct.unpack("<6h", data[44:]) == (16384, 0, -32768, -8192, 32767, -32768)
 
 
+@pytest.mark.parametrize("key", [0, 2])
+def test_speaker_recording_ignores_saved_song_mix_and_timing_for_preview_and_export(key):
+    got = run(preview={
+        "seconds": 180,
+        "key": key,
+        "spans": [[17, 25, 0], [25, 29, 0.6]],
+        "opts": {"music": True, "singer": 0.8, "shift": 0.25},
+        "steps": [{"play": True}, {"mix": {"music": True, "singer": 1}}, {"seek": 5}],
+        "export": True,
+    })
+    for event in got["preview"]:
+        assert event["gainI"] == event["gainV"] == 0
+        assert [s["buf"] for s in event["active"]] == ["voice"]
+    assert got["preview"][0]["active"][0]["offset"] == 17
+    assert got["preview"][2]["active"][0]["offset"] == 22
+    assert got["render"] == {"length": 1200, "sources": [{"buf": "voice", "offset": 17}]}
+
+
+def test_only_a_complete_headphone_retake_restores_the_mix_options():
+    def preview(end):
+        return run(preview={
+            "seconds": 30, "spans": [[0, 10.01, 0], [0, end]],
+            "opts": {"music": True}, "steps": [{"play": True}],
+        })["preview"][0]
+    assert preview(5)["gainI"] == 0
+    assert preview(10)["gainI"] == 0  # even a fraction of a cleanup window remains
+    assert preview(10.01)["gainI"] == 1
+
+
 def test_preview_plays_only_what_was_sung_and_switches_mix_live():
     got = run(preview={
         "seconds": 40,
