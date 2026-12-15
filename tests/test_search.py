@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from karaoke.lyrics import from_plain_text
-from karaoke.search import search, sound
+from karaoke.search import search, singers, sound
 from karaoke.server import create_app
 
 SONGS = [(title, artist) for title, artist in (
@@ -114,3 +114,13 @@ def test_the_list_comes_with_what_was_found(library):
     assert got["found"] == [{"id": "hafez", "line": None}]
     assert len(got["songs"]) == 3  # the page still needs the others (progress, "ready" notes)
     assert client.get("/api/songs", params={"q": "zzz"}).json()["found"] == []
+
+
+def test_singers_are_found_by_a_few_letters_in_either_alphabet():
+    choices = [{"name": name, "count": n} for name, n in
+               (("Arash & Ebi", 5), ("Ebi", 40), ("Googoosh", 83), ("Moein", 74))]
+    found = lambda q: [x["name"] for x in singers(q, choices)]  # noqa: E731
+    assert found("ebi") == ["Ebi", "Arash & Ebi"]  # the best fit first, then most songs
+    assert found("گوگوش") == ["Googoosh"]
+    assert found("ar eb") == ["Arash & Ebi"]
+    assert found("") == found("zzz") == []

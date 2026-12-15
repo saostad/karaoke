@@ -137,10 +137,9 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             files.append(File(f"media/{sid}/levels", "application/octet-stream",
                               path=svc.levels(sid)))
         except ServiceError as exc:
+            # In the server's log only: Settings lists what can be done something about.
             log.warning("song published without its sound levels: its animation stands still",
                         extra={"song_id": sid, "fallback": True, "error": str(exc)})
-            notices.append(f"“{song['title']}”: the animation won't move with the music "
-                           f"({exc}).")
         try:
             song_files.append(File(f"media/{sid}/thumb.jpg", "image/jpeg",
                                    path=svc.thumbnail(sid)))
@@ -148,7 +147,6 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             if exc.status != 404:  # 404: the song has no picture; it gets coloured squares
                 log.warning("song published without its picture",
                             extra={"song_id": sid, "fallback": True, "error": str(exc)})
-                notices.append(f"“{song['title']}” has no picture on the web ({exc}).")
         # The song's own animation, if one was chosen for it; videos and pictures aren't sent.
         back = song["background"] if song["background"] in WEB_BACKGROUNDS else None
         song_files.append(_json(f"songs/{sid}.json", {

@@ -71,7 +71,11 @@ async function api(path, opts = {}) {
     throw new Error("Cannot reach the karaoke server. Is it still running?");
   }
   notePages(res.headers.get("X-Karaoke-Pages"));
-  const data = await res.json().catch(() => ({}));
+  const text = await res.text().catch(() => "");
+  // opts.since: { text } of the last answer. The same again: null, nothing to read or draw.
+  if (res.ok && opts.since) { if (text === opts.since.text) return null; opts.since.text = text; }
+  let data = {};
+  try { data = JSON.parse(text); } catch {}
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.fields = data.fields;
@@ -3687,8 +3691,25 @@ function preparing(song) {
 // The TV's on-screen keyboard. Either one finds Persian songs (karaoke/search.py).
 const TV_KEYS = { en: "abcdefghijklmnopqrstuvwxyz1234567890", fa: "ابپتثجچحخدذرزژسشصضطظعغفقکگلمنوهی" };
 
+// Its letters, space, delete, and the other alphabet (Search and Filter).
+function tvKeyboard(lang) {
+  const other = lang === "fa" ? "en" : "fa";
+  return `<div class="tvs-keys" dir="${lang === "fa" ? "rtl" : "ltr"}">${[...TV_KEYS[lang]].map((k) => `<button class="tvk" data-k="${k}">${k}</button>`).join("")}</div>
+    <div class="tvs-keys"><button class="tvk wide" data-do="space">space</button><button class="tvk wide" data-do="delete">⌫ delete</button><button class="tvk wide" data-do="${other}" lang="${other}">${other === "fa" ? "فارسی" : "English"}</button></div>`;
+}
+// A singer's name for finding it: small letters, no accents, one form of each Persian letter.
+const singerWords = (text) => text.normalize("NFKD").replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, "").toLowerCase()
+  .replace(/[يى]/g, "ی").replace(/ك/g, "ک").replace(/[أإآ]/g, "ا").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+// Every word typed is the start of a word of the name ("ali mol" finds Ali Molaei).
+const singerFits = (name, words) => { const have = singerWords(name); return words.every((w) => have.some((h) => h.startsWith(w))); };
+const PICK_SINGERS = 60;  // the most a filter list shows at once: more letters narrow it
+
 const ADD_CARD = { id: "add" };  // "Add a new song" in the TV's list (song ids are longer)
+// The TV's home screen is made once and kept while a song plays: back from a song it is there
+// at once, on that song, and then only what changed meanwhile is drawn again.
+let tvHome = null;
 async function viewTvLibrary() {
+  if (tvHome) { tvHome.resume(); return; }
   $app.innerHTML = `<div class="tvl">
     <div class="tvl-back"><div class="tvl-backimg" id="back0"></div><div class="tvl-backimg" id="back1"></div></div>
     <div class="tvl-scroll" id="scroller">
@@ -3705,14 +3726,15 @@ async function viewTvLibrary() {
     </div>
     <div class="tva" id="adder" role="dialog" aria-label="Add a new song" hidden></div>
     <div class="tvs" id="finder" role="dialog" aria-label="Find a song" hidden></div>
-    <div class="tvs tvf" id="picker" role="dialog" aria-label="Choose which songs to show" hidden></div>
+    <div class="tvs" id="picker" role="dialog" aria-label="Choose which songs to show" hidden></div>
   </div>`;
   const rows = document.getElementById("rows"), hero = document.getElementById("hero");
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
   let alive = true, timer = null, lastKey = "", songs = [], playlists = [], backLayer = 0, heroId = null;
+  const listSeen = { text: "" };  // the song list as last read: unchanged, it isn't read again
   const last = sessionGet("lastSung");
   songEnded = false;
-  const clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
+  let clockTimer = null;
 
   const adder = document.getElementById("adder");
   const byId = (id) => (id === ADD_CARD.id ? ADD_CARD : songs.find((x) => x.id === id));
@@ -3817,47 +3839,119 @@ async function viewTvLibrary() {
     document.getElementById("tvFilterText").textContent = filter.on ? filterName(filter, filters) : "All songs";
     if (picking()) drawPicker();
   }
-  // Filter: which songs to show, by language and singer, chosen with the remote. The songs
-  // it leaves are right below the choices: ▼ to one, OK sings it.
+  // Filter: which songs to show, chosen with the remote. Languages are few: a row at the top.
+  // Singers are many: type a few letters of a name, and the singers it fits are on the right,
+  // those with the most songs first. OK on one shows their songs.
   const picking = () => !picker.hidden;
-  let pickerHtml = "";
+  let pickQuery = "", pickKeyEl = null, pickFound = null;  // pickFound: the server's singers for pickQuery
+  const pickChip = (value, text, count, chosen) => `<button class="tvk tvf-chip" data-lang="${esc(value)}" aria-pressed="${chosen}">${esc(text)}${count === undefined ? "" : `<span>${count}</span>`}</button>`;
   function drawPicker() {
-    const at = document.activeElement?.dataset;
-    const chip = (kind, value, text, count, chosen) => `<button class="tvk tvf-chip" data-kind="${kind}" data-v="${esc(value)}" aria-pressed="${chosen}" dir="auto">${esc(text)}${count === undefined ? "" : `<span>${count}</span>`}</button>`;
-    const langs = filters?.languages || [], singers = filters?.singers || [];
-    const ready = lastFirst(songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at), last);
-    const html = `<div class="tvf-box"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><button class="tva-done" id="tvfDone">Done</button></div>
-      <h2>Language</h2><div class="tvf-chips">${chip("language", "", "All languages", undefined, !filter.language)}${langs.map((x) => chip("language", x.code, x.name, x.count, x.code === filter.language)).join("")}</div>
-      <h2>Singer</h2><div class="tvf-chips">${chip("singer", "", "All singers", undefined, !filter.singer)}${singers.map((x) => chip("singer", x.key, x.name, x.count, x.key === filter.singer)).join("")}</div>
-      <h2>${ready.length ? `${esc(filterName(filter, filters))}<span>${ready.length} ${ready.length === 1 ? "song" : "songs"} · ▼ to choose one</span>` : "No songs are ready for this choice"}</h2></div>
-      ${ready.length ? `<div class="tvl-grid tvf-songs">${ready.map((x) => card(x)).join("")}</div>` : ""}`;
-    if (html === pickerHtml) return;  // the list refreshes every few seconds: keep the place
-    pickerHtml = html;
-    picker.innerHTML = html;
-    const back = at?.kind ? [...picker.querySelectorAll(".tvf-chip")].find((c) => c.dataset.kind === at.kind && c.dataset.v === at.v)
-      : at?.id ? picker.querySelector(`.tvc[data-id="${at.id}"]`) : null;
-    (back || picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector(".tvf-chip")).focus({ preventScroll: true });
+    if (!picking()) return;
+    const at = document.activeElement;
+    const langs = filters?.languages || [];
+    const box = document.getElementById("tvfLangs");
+    const html = pickChip("", "All languages", undefined, !filter.language)
+      + langs.map((x) => pickChip(x.code, x.name, x.count, x.code === filter.language)).join("");
+    if (html !== box.dataset.html) {
+      box.dataset.html = html; box.innerHTML = html;
+      if (at?.dataset?.lang !== undefined) box.querySelector(`.tvf-chip[data-lang="${at.dataset.lang}"]`)?.focus({ preventScroll: true });
+    }
+    drawSingers();
   }
-  function openPicker() { picker.hidden = false; pickerHtml = ""; drawPicker(); picker.scrollTop = 0; }
-  function closePicker() { picker.hidden = true; picker.innerHTML = ""; pickerHtml = ""; filterBtn.focus({ preventScroll: true }); }
+  function drawSingers() {
+    const all = filters?.singers || [], words = singerWords(pickQuery);
+    // At once: names with the letters typed. Then the server's: also in the other alphabet.
+    const fits = words.length && pickFound ? pickFound
+      : (words.length ? all.filter((x) => singerFits(x.name, words)) : all).slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    const shown = fits.slice(0, PICK_SINGERS);
+    document.getElementById("tvfQuery").innerHTML = pickQuery ? `<span dir="auto">${esc(pickQuery).replace(/ /g, "&nbsp;")}</span>` : `<em>Type a singer's name</em>`;
+    const row = (key, name, count) => `<button class="tvf-singer" data-singer="${esc(key)}" aria-pressed="${key === filter.singer}"><span class="tvf-sname" dir="auto">${esc(name)}</span><span class="tvf-n">${count}</span></button>`;
+    const total = all.reduce((n, x) => n + x.count, 0);
+    const list = document.getElementById("tvfSingers");
+    const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.singer : null;
+    const html = `<h2>${words.length ? `${fits.length} ${fits.length === 1 ? "singer" : "singers"} for “${esc(pickQuery.trim())}”` : `${all.length} singers · most songs first`}</h2>
+      ${words.length ? "" : row("", "All singers", total)}${shown.map((x) => row(x.key, x.name, x.count)).join("")}
+      ${fits.length > shown.length ? `<div class="tvs-note">${fits.length - shown.length} more: type more of the name</div>` : ""}
+      ${!fits.length ? `<div class="tvs-note">No singer's name has “${esc(pickQuery.trim())}”.</div>` : ""}`;
+    if (html === list.dataset.html) return;  // the songs refresh every few seconds: keep the place
+    list.dataset.html = html;
+    list.innerHTML = html;
+    list.scrollTop = 0;
+    if (focusKey !== null) (list.querySelector(`[data-singer="${CSS.escape(focusKey)}"]`) || list.querySelector(".tvf-singer") || pickKeyEl || picker.querySelector(".tvk:not(.tvf-chip)"))?.focus({ preventScroll: true });
+  }
+  function openPicker() {
+    picker.innerHTML = `<div class="tvs-side"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><button class="tva-done" id="tvfDone">Done</button></div>
+        <div class="tvf-chips" id="tvfLangs"></div>
+        <div class="tvs-query" id="tvfQuery"></div><div id="tvfKeys"></div></div>
+      <div class="tvs-found tvf-singers" id="tvfSingers"></div>`;
+    picker.hidden = false;
+    pickQuery = ""; pickKeyEl = null;
+    document.getElementById("tvfKeys").innerHTML = tvKeyboard(localStorageGet("tvKeys", "en") === "fa" ? "fa" : "en");
+    drawPicker();
+    (picker.querySelector(".tvf-singer[aria-pressed=true]") || picker.querySelector(".tvf-chip[aria-pressed=true]")).focus({ preventScroll: true });
+  }
+  function closePicker() { picker.hidden = true; picker.innerHTML = ""; filterBtn.focus({ preventScroll: true }); }
+  function setPickQuery(text) {
+    pickQuery = text; pickFound = null;
+    drawSingers();
+    if (!singerWords(text).length) return;
+    const p = new URLSearchParams({ q: text, language: filter.language });
+    api(`/api/singers?${p}`).then((r) => {
+      if (text !== pickQuery || !picking() || !Array.isArray(r.singers)) return;  // typed on meanwhile
+      pickFound = r.singers; drawSingers();
+    }).catch((e) => console.warn("[karaoke] singers by their letters only: the server didn't answer", e));
+  }
   filterBtn.onclick = openPicker;
   picker.onclick = async (e) => {
     if (e.target.closest("#tvfDone")) { closePicker(); return; }
-    const song = e.target.closest(".tvc");
-    if (song) { sing(byId(song.dataset.id)); return; }
-    const c = e.target.closest(".tvf-chip");
-    if (!c) return;
-    if (c.dataset.kind === "language") filter.set(c.dataset.v, filter.singer); else filter.set(filter.language, c.dataset.v);
-    await load();  // new counts and songs, here and behind the panel
+    const chip = e.target.closest(".tvf-chip"), singer = e.target.closest(".tvf-singer"), k = e.target.closest(".tvk");
+    if (chip) {  // stays open: the singers of that language
+      filter.set(chip.dataset.lang, filter.singer);
+      await load();
+      if (pickQuery) setPickQuery(pickQuery);
+    } else if (singer) {  // their songs
+      filter.set(filter.language, singer.dataset.singer);
+      closePicker();
+      await load();
+      (rows.querySelector(".tvc:not(.add)") || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+    } else if (k?.dataset.k) setPickQuery(pickQuery + k.dataset.k);
+    else if (k?.dataset.do === "space") { if (pickQuery && !pickQuery.endsWith(" ")) setPickQuery(`${pickQuery} `); }
+    else if (k?.dataset.do === "delete") setPickQuery([...pickQuery].slice(0, -1).join(""));
+    else if (k) {
+      const lang = k.dataset.do;
+      localStorageSet("tvKeys", lang);
+      document.getElementById("tvfKeys").innerHTML = tvKeyboard(lang);
+      picker.querySelector(`[data-do=${lang === "fa" ? "en" : "fa"}]`).focus();
+    }
   };
   picker.addEventListener("focusin", (e) => {
-    if (e.target.matches(".tvc")) e.target.scrollIntoView({ block: "center", behavior: "smooth" });
-    else picker.scrollTo({ top: 0, behavior: "smooth" });  // the choices are at the top
+    if (e.target.matches(".tvk:not(.tvf-chip)")) pickKeyEl = e.target;
+    if (e.target.matches(".tvf-singer")) e.target.scrollIntoView({ block: "nearest" });
   });
+  // ◀ ▶ ▲ ▼ go to the next box in the same group; past an edge, to the group beside it.
   function pickerKey(e) {
-    const dir = DPAD[e.key];
-    if (dir) { e.preventDefault(); spatialMove(dir, ".tvf-chip, #tvfDone, .tvc", picker); }
-    else if (e.key === "Escape") closePicker();
+    const dir = DPAD[e.key], el = document.activeElement;
+    if (!dir) {
+      if (e.key === "Escape") closePicker();
+      else if (e.key === "Backspace") { e.preventDefault(); setPickQuery([...pickQuery].slice(0, -1).join("")); }
+      else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); setPickQuery(pickQuery + e.key); }  // a real keyboard
+      return;
+    }
+    e.preventDefault();
+    const chips = [...picker.querySelectorAll(".tvf-chip")], keys = [...picker.querySelectorAll(".tvk:not(.tvf-chip)")];
+    const singers = [...picker.querySelectorAll(".tvf-singer")], done = document.getElementById("tvfDone");
+    const toKeys = () => (pickKeyEl?.isConnected ? pickKeyEl : keys[0]);
+    const toSingers = () => singers.find((x) => x.getAttribute("aria-pressed") === "true") || singers[0];
+    const toChips = () => chips.find((x) => x.getAttribute("aria-pressed") === "true") || chips[0];
+    let to = null;
+    if (chips.includes(el)) to = gridNext(dir, chips, el) || { down: toKeys(), up: done, right: toSingers() }[dir];
+    else if (keys.includes(el)) to = gridNext(dir, keys, el) || { up: toChips(), right: toSingers() }[dir];
+    else if (singers.includes(el)) {
+      const i = singers.indexOf(el);
+      to = { up: singers[i - 1] || done, down: singers[i + 1], left: toKeys() }[dir];
+    } else if (el === done) to = { down: toSingers() || toChips(), left: toChips() }[dir];
+    else to = toChips();
+    to?.focus({ preventScroll: true });
   }
   const finding = () => !finder.hidden;
   let query = "", found = [], lastKeyEl = null;
@@ -3880,10 +3974,8 @@ async function viewTvLibrary() {
     else { ask.stop(); found = []; showFound(`<div class="tvs-note">The songs you find show up here.<br>You can also type words that are sung in the song.</div>`); }
   }
   function showKeys(lang) {
-    const other = lang === "fa" ? "en" : "fa";
     localStorageSet("tvKeys", lang);
-    document.getElementById("tvsKeys").innerHTML = `<div class="tvs-keys" dir="${lang === "fa" ? "rtl" : "ltr"}">${[...TV_KEYS[lang]].map((k) => `<button class="tvk" data-k="${k}">${k}</button>`).join("")}</div>
-      <div class="tvs-keys"><button class="tvk wide" data-do="space">space</button><button class="tvk wide" data-do="delete">⌫ delete</button><button class="tvk wide" data-do="${other}" lang="${other}">${other === "fa" ? "فارسی" : "English"}</button></div>`;
+    document.getElementById("tvsKeys").innerHTML = tvKeyboard(lang);
   }
   function openFinder() {
     finder.innerHTML = `<div class="tvs-side"><h1>${icon("search")}Find a song</h1><div class="tvs-query" id="tvsQuery"></div><div id="tvsKeys"></div></div>
@@ -3928,7 +4020,7 @@ async function viewTvLibrary() {
   }
 
   // Back: closes what is open; far down in the list, goes up to the first song.
-  window.karaokeBack = () => {
+  const back = () => {
     if (picking()) closePicker();
     else if (adding()) closeAdder();
     else if (finding()) closeFinder();
@@ -3949,7 +4041,8 @@ async function viewTvLibrary() {
   async function load() {
     try {
       let seconds, perRow;
-      ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = await api(songsUrl("", filter)));
+      const answer = await api(songsUrl("", filter), { since: listSeen });
+      if (answer) ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: perRow } = answer);
       playlists = await playlistsSync();
       showFilterButton();
       if (perRow) { rows.style.setProperty("--per-row", perRow); picker.style.setProperty("--per-row", perRow); }
@@ -4001,13 +4094,12 @@ async function viewTvLibrary() {
       return;
     }
     if (picking()) {
-      if (!picker.contains(document.activeElement)) (picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector("button"))?.focus();
+      if (!picker.contains(document.activeElement)) (picker.querySelector(".tvf-singer[aria-pressed=true]") || picker.querySelector(".tvf-chip[aria-pressed=true]") || picker.querySelector("button"))?.focus();
       return;
     }
     if (document.activeElement?.closest?.(".tvl-rows .tvc, .tvl-find")) return;
     (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
   };
-  window.addEventListener("focus", refocus);
   scroller.addEventListener("focusin", (e) => {
     if (e.target === findBtn || e.target === filterBtn) return;
     const c = e.target.closest(".tvc");
@@ -4049,13 +4141,35 @@ async function viewTvLibrary() {
     const to = gridNext(dir, [...rows.querySelectorAll(".tvc")], el) || (dir === "up" ? findBtn : null);
     to?.focus({ preventScroll: true });
   };
-  document.addEventListener("keydown", onKey);
-  const stopListening = listenForSongs();
-  cleanup = () => {
+  const loop = async () => { await load(); if (alive) timer = setTimeout(loop, listRefreshMs); };
+  const screen = $app.firstElementChild;
+  let stopListening = () => {};
+  function pause() {
     alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening(); ask.stop();
     document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
+  }
+  function listen() {
+    alive = true;
+    document.addEventListener("keydown", onKey); window.addEventListener("focus", refocus);
+    stopListening = listenForSongs();
+    clock.textContent = clockText();
+    clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
+    window.karaokeBack = back;
+    cleanup = pause;
+  }
+  tvHome = {
+    resume() {
+      songEnded = false;
+      $app.replaceChildren(screen);
+      listen();
+      const sung = sessionGet("lastSung"), card = sung && rows.querySelector(`.tvc[data-id="${sung}"]`);
+      if (card && !adding() && !finding() && !picking()) {
+        card.focus({ preventScroll: true }); showRow(card, "auto"); showHero(byId(sung));
+      } else refocus();
+      timer = setTimeout(loop, 400);  // what changed while the song played, once the screen is up
+    },
   };
-  const loop = async () => { await load(); if (alive) timer = setTimeout(loop, listRefreshMs); };
+  listen();
   await loop();
 }
 

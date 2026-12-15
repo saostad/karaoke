@@ -283,7 +283,7 @@ class Service:
         spellings: dict[str, Counter[str]] = {}
         for s in ready:
             if keys[s["id"]]:
-                spellings.setdefault(keys[s["id"]], Counter())[s["artist"].strip()] += 1
+                spellings.setdefault(keys[s["id"]], Counter())[singer_name(s["artist"])] += 1
         # The spelling most of their songs have; with capitals rather than without.
         name = {k: max(n, key=lambda w: (n[w], w != w.lower())) for k, n in spellings.items()}
         songs_of = Counter(keys[s["id"]] for s in in_lang if keys[s["id"]])
@@ -875,8 +875,32 @@ class Service:
 
 def singer_key(name: str | None) -> str:
     """The same for every spelling of a singer's name that only differs in capitals, accents,
-    spaces or the forms of Persian letters: "Googoosh" and "googoosh"."""
-    return " ".join(search.words_of(name or ""))
+    spaces, the forms of Persian letters or the download site it came from: "Googoosh",
+    "googoosh" and "Googoosh [www.IranMusic.Me]"."""
+    return " ".join(search.words_of(singer_name(name)))
+
+
+# Download sites that put their name in the singer's: "[www.X.com]", "(X.ir)", "~ UpMusic",
+# "| www.x.org |", "WwW. Chamaki.inFo", "@channel".
+# A hyphen only after www.: "Assef-x.com" is a name, then an address.
+_WEB_ADDRESS = (r"(?:w{3}\.\s*[\w-]+|\w+)(?:\.[\w-]+)*"
+                r"\.(?:com|ir|me|in|info|org|net|biz|us|co|fm|tv)\b")
+_SITE_TAGS = (re.compile(r"\[[^\]]*\]"),
+              re.compile(rf"\([^)]*{_WEB_ADDRESS}[^)]*\)", re.I),
+              re.compile(rf"\|[^|]*{_WEB_ADDRESS}[^|]*\|?", re.I),
+              re.compile(r"\s*~.*$"),
+              re.compile(_WEB_ADDRESS, re.I),
+              re.compile(r"@\w+"))
+
+
+def singer_name(name: str | None) -> str:
+    """The singer's name without a download site's in it; the name as it is if that is all."""
+    text = (name or "").replace("\ufeff", "").strip()
+    bare = text
+    for tag in _SITE_TAGS:
+        bare = tag.sub(" ", bare)
+    bare = re.sub(r"\s+", " ", bare).strip(" -&|,.")
+    return bare if search.words_of(bare) else text
 
 
 def _title_from(path: Path, tag_title: str | None, tag_artist: str | None

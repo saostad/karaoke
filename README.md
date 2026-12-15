@@ -316,9 +316,13 @@ Type in **Find a song** above the list (computer, phone, and the phone's Remote 
 - **words that are sung**, from the fourth letter on (Settings → Display). The line is shown.
 
 To list only the songs in one language or of one singer, choose them under the search box
-(computer and phone), or press **Filter** next to **Search** on the TV: its songs are listed
-right under the choices, so ▼ to one and OK sings it. Each screen remembers its choice. Songs being prepared are always listed. Spellings of a singer that differ only in
-capitals or accents count as one ("Googoosh" and "googoosh"); to fix a singer or a title, for
+(computer and phone), or press **Filter** next to **Search** on the TV. There the languages are at
+the top, and the singers are a list on the right, those with the most songs first: type a few
+letters of a name with the keyboard on the left (either alphabet: گوگوش finds Googoosh) and OK on
+the singer shows their songs. Each screen remembers its choice. Songs being prepared are always
+listed. Spellings of a singer that differ only in capitals or accents count as one ("Googoosh"
+and "googoosh"), and so do names with a download site in them ("Arash [www.IranMusic.Me]",
+"Arash ~ UpMusic"); to fix a singer or a title, for
 example a channel's name instead of the singer's, edit it at the top of the song's **✎** page
 (computer and phone). When the song's lyrics were found on LRCLIB, the page offers the title and
 singer listed there: **Use these** saves them.

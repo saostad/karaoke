@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import io
 import ipaddress
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, Query, Request, UploadFile
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -26,6 +28,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
+from . import search
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
 from .export import Exporter
@@ -77,6 +80,21 @@ def qr_svg(text: str) -> str:
     buf = io.BytesIO()
     img.save(buf)
     return buf.getvalue().decode()
+
+
+def often_asked(req: Request, data: Any) -> Response:
+    """JSON that screens ask for every few seconds (the song list: half a megabyte for a
+    thousand songs). Gzipped, and with an ETag: a screen that has it gets 304, no body."""
+    body = json.dumps(jsonable_encoder(data), ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode()
+    tag = f'"{hashlib.md5(body).hexdigest()}"'
+    headers = {"ETag": tag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+    if tag in req.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in req.headers.get("accept-encoding", "") and len(body) > 1024:
+        body = gzip.compress(body, compresslevel=5)
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
 
 
 def pages_version(folder: Path = STATIC) -> str:
@@ -244,13 +262,14 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     # songs ---------------------------------------------------------------------------
     @app.get("/api/songs")
-    def list_songs(q: str = "", language: str = "", singer: str = ""):
+    def list_songs(req: Request, q: str = "", language: str = "", singer: str = ""):
         """q: also search, by title, singer or lyrics; found = [{id, line}], the best first.
         language (code) and singer (key): only their songs; filters: what can be chosen."""
         songs, filters = svc.filter_songs(svc.list_songs(), language, singer)
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
-        return {"songs": songs, "found": svc.search(q, songs) if q.strip() else None,
+        found = svc.search(q, songs) if q.strip() else None
+        return often_asked(req, {"songs": songs, "found": found,
                 "filters": filters,
                 "runtime": pipeline.runtime.status,
                 # Publishing to the web player failed: the Songs page says so (it may have
@@ -258,7 +277,13 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                 "web_error": web.status.get("error") if web.status["state"] == "error"
                 else None,
                 "refresh_seconds": svc.settings["song_list_refresh_seconds"],
-                "tv_songs_per_row": svc.settings["tv_songs_per_row"]}
+                "tv_songs_per_row": svc.settings["tv_songs_per_row"]})
+
+    @app.get("/api/singers")
+    def find_singers(q: str = "", language: str = ""):
+        """The singers (of the songs in a language) whose name fits q, in either alphabet."""
+        _, filters = svc.filter_songs(svc.list_songs(), language, "")
+        return {"singers": search.singers(q, filters["singers"])}
 
     # web player (web.py) ---------------------------------------------------------------
     @app.get("/api/web")

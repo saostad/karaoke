@@ -112,6 +112,18 @@ def search(query: str, songs: list[dict[str, Any]],
     return [found for _, found in sorted(ranked, key=lambda x: x[0])]
 
 
+def singers(query: str, choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The singers ({name, count, ...}) whose name fits every word typed, in either alphabet:
+    the best fit first, then those with the most songs."""
+    typed = words_of(query)
+    ranked = []
+    for one in choices:
+        ranks = [_rank(t, words_of(one["name"])) for t in typed]
+        if typed and None not in ranks:
+            ranked.append((max(ranks), -one["count"], one))
+    return [one for *_, one in sorted(ranked, key=lambda x: x[:2])]
+
+
 def lyrics_lines(data: dict[str, Any]) -> list[LyricsLine]:
     """Stored lyrics, for `search`."""
     lines = [" ".join(w["text"] for w in ln["words"]) for ln in data["lines"]]

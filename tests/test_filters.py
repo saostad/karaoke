@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from karaoke import server
 from karaoke.lyrics import from_plain_text
-from karaoke.service import singer_key
+from karaoke.service import singer_key, singer_name
 
 
 def add(service, sid, artist, language=None, status="ready", lyrics=None):
@@ -20,6 +20,27 @@ def test_spellings_of_a_singer_are_one():
     assert singer_key("Céline Dion") == singer_key("Celine  Dion")
     assert singer_key("Siavash") != singer_key("Siavash Ghomayshi")
     assert singer_key(None) == singer_key("") == ""
+
+
+def test_the_download_site_in_a_singers_name_is_not_part_of_it():
+    for tagged in ("Arash [www.IranMusic.Me]", "Arash ~ UpMusic", "Arash(www.Ahangeto.com)",
+                   "Arash | www.irhits.org |", "Arash WwW.Pop-Music.Ir", "Arash - Msbmusic.IR",
+                   "Arash @GolsarMusic", "\ufeffArash [ GuitarMusics.com ]"):
+        assert singer_name(tagged) == "Arash", tagged
+        assert singer_key(tagged) == singer_key("Arash")
+    assert singer_name("Farzamarz Assef-sOngBsOng4.cOm & sOngBsOng.cOm") == "Farzamarz Assef"
+    # Names with dots and brackets of their own, and a site with no singer, stay as they are.
+    for name in ("will.i.am", "Mr. Probz", "Arash & Ebi", "Chesme Palan (Shahram)",
+                 "Www.Ganja2Music.BIZ", "@bandari_music"):
+        assert singer_name(name) == name
+
+
+def test_the_singers_name_in_the_filter_is_without_the_site(service):
+    add(service, "a", "Arash [www.IranMusic.Me]", "fa")
+    add(service, "b", "Arash ~ UpMusic", "fa")
+    add(service, "c", "Arash", "fa")
+    _, choices = service.filter_songs(service.list_songs())
+    assert choices["singers"] == [{"key": singer_key("Arash"), "name": "Arash", "count": 3}]
 
 
 def test_songs_by_language_and_singer(service):

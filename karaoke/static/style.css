@@ -687,18 +687,26 @@ body.tv .tvk:focus { background: var(--tv-text); color: var(--tv-bg); transform:
 .tvs-note.err { color: #ff9a9a; }
 
 /* "Filter": which songs to show */
-.tvf { --per-row: 4; display: block; overflow-y: auto; scrollbar-width: none; }
-.tvf::-webkit-scrollbar { display: none; }
-.tvf-box { padding: 3rem 4rem 0; }
-.tvf-head { display: flex; align-items: center; justify-content: space-between; }
-.tvf-box h1 { display: flex; align-items: center; gap: 1rem; margin: 0; font-size: 2.2rem; font-weight: 800; }
-.tvf-box h2 { display: flex; justify-content: space-between; margin: 2rem 0 .9rem; font-size: 1.3rem; font-weight: 700; color: var(--tv-muted); }
-.tvf-box h2 span { font-weight: 500; }
-.tvf-songs { padding-bottom: 4rem; }
-.tvf-chips { display: flex; flex-wrap: wrap; gap: .8rem; margin-bottom: 1rem; }
-body.tv .tvf-chip { height: 3.6rem; padding: 0 1.5rem; border-radius: 2rem; font-size: 1.45rem; }
-.tvf-chip span { margin-inline-start: .7rem; font-weight: 500; opacity: .6; }
+/* TV filter (app.js openPicker): languages and a keyboard on the left, the singers it fits on the right */
+#picker .tvs-side { width: 40rem; padding-top: 2.4rem; }  /* fits a 16:9 screen (54rem high) */
+#picker .tvs-query { height: 3.6rem; margin: 1.2rem 0; }
+body.tv #picker .tvk:not(.tvf-chip) { height: 3.6rem; }
+.tvs-side .tvf-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.tvs-side .tvf-head h1 { display: flex; align-items: center; gap: 1rem; margin: 0; font-size: 2.2rem; font-weight: 800; }
+body.tv .tvs-side .tva-done { padding: .6rem 1.8rem; font-size: 1.2rem; }
+.tvf-chips { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.4rem; }
+body.tv .tvf-chip { height: 2.8rem; padding: 0 1.1rem; border-radius: 2rem; font-size: 1.15rem; }
+.tvf-chip span { margin-inline-start: .5rem; font-weight: 500; opacity: .6; }
 body.tv .tvf-chip[aria-pressed=true] { box-shadow: inset 0 0 0 .2rem var(--tv-text); }
+.tvf-singers { display: flex; flex-direction: column; gap: .5rem; padding: 3rem 4rem 3rem 2rem; }
+.tvf-singers h2 { margin: .4rem 0 1rem; font-size: 1.3rem; font-weight: 700; color: var(--tv-muted); }
+body.tv .tvf-singer { display: flex; flex: none; align-items: center; gap: 1rem; width: 100%; padding: .8rem 1.4rem;
+  border-radius: 1rem; font-size: 1.5rem; text-align: start; background: rgb(255 255 255 / .06); transition: background .15s, color .15s; }
+body.tv .tvf-singer:focus { background: var(--tv-text); color: var(--tv-bg); }
+body.tv .tvf-singer[aria-pressed=true] { box-shadow: inset 0 0 0 .2rem var(--tv-gold); }
+.tvf-sname { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvf-n { flex: none; font-size: 1.2rem; opacity: .6; font-variant-numeric: tabular-nums; }
+.tvf-singers .tvs-note { padding: 1rem 0 0; font-size: 1.3rem; text-align: start; }
 
 /* "Add a new song": the QR code for phones */
 .tva { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center;
