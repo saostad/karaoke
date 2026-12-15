@@ -29,7 +29,7 @@ import numpy as np
 
 from . import media
 
-STYLES = ("waves", "bars", "ring", "stars")
+STYLES = ("aurora", "glow", "pulse", "stars")
 
 # The file with the levels: MAGIC, then (fps, bands, frames), then one byte per band for each
 # frame of the music, then the same of the voice: 0 = FLOOR dB or less, 255 = 0 dB.
@@ -190,77 +190,55 @@ class Canvas:
         """Light of each colour, from [(light, colour), ...]."""
         return [sum(light * color[c] for light, color in parts) for c in range(3)]
 
-    # Glowing ribbons, one for each group of bands.
-    def _prepare_waves(self) -> None:
-        d = np.linspace(0, 2.5, self.STEPS, dtype=np.float32)
-        self.glow = 0.9 * np.exp(-d * 85) + 0.20 * np.exp(-d * 9)
+    # Each style only follows how loud the music is over about a third of a second (groups)
+    # and flow, the way through the song (faster while it is loud): both change smoothly.
 
-    def _waves(self, scene: Scene):
+    # Northern lights: curtains of light that wave, each brighter with its part of the music.
+    def _prepare_aurora(self) -> None:
+        pass
+
+    def _aurora(self, scene: Scene):
         parts = []
-        for i, color in enumerate((PURPLE, PINK, BLUE, VIOLET)):
-            level, f, total = scene.groups[i], 0.95 + 0.28 * i, 0
-            amp = 0.08 + 0.72 * level
-            for k in range(3):  # three threads, like a ribbon that turns
-                lag = k * (0.16 + 0.05 * i)
-                a = self.x * f + scene.flow * (0.9 - 0.13 * i) + i * 1.7 + lag
-                b = self.x * 0.55 - scene.flow * 0.37 + i * 2.1 - lag * 0.5
-                line = amp * np.sin(a) * np.cos(b) + 0.16 * (i - 1.5)
-                slope = amp * (np.cos(a) * np.cos(b) * f - np.sin(a) * np.sin(b) * 0.55)
-                d = np.abs(self.y - line) * ((self.STEPS - 1) / 2.5 / np.sqrt(1 + slope ** 2))
-                total = total + self.glow[np.minimum(d, self.STEPS - 1).astype(np.int16)]
-            parts.append((total * np.float32(0.2 + 1.0 * level), color))
+        for i, (color, level) in enumerate(zip((BLUE, PURPLE, PINK), scene.groups[:3],
+                                               strict=True)):
+            s = scene.flow * (0.22 + 0.05 * i)
+            base = -0.25 + 0.22 * i + 0.18 * np.sin(self.x * (0.9 + 0.25 * i) + s + i * 2.3) \
+                + 0.08 * np.sin(self.x * 2.1 - s * 1.3 + i)
+            d = self.y - base
+            glow = np.where(d > 0, np.exp(-np.maximum(d, 0) * (2.2 - 0.9 * level)),
+                            np.exp(np.minimum(d, 0) * 14))
+            rays = 0.75 + 0.25 * np.sin(self.x * 9 + np.sin(self.x * 3 + s * 2) * 1.5 + i * 4)
+            parts.append((glow * rays * np.float32(0.18 + 0.9 * level), color))
         return self._mix(parts)
 
-    # The loudness of each band, low in the middle, with a reflection.
-    def _prepare_bars(self) -> None:
-        place = np.abs(self.x) / self.aspect * BANDS
-        self.band = np.minimum(place.astype(int), BANDS - 1)
-        off = np.abs(place - self.band - 0.5)  # 0 in the middle of a bar, 0.5 between two
-        edge = BANDS * 2 / self.width  # one pixel
-        self.inside = np.clip((0.34 - off) / edge + 0.5, 0, 1).astype(np.float32)
-        self.up = np.clip((self.y + 0.5) / 1.1, 0, 1)  # colour by height
-        self.out = np.abs(self.x) / self.aspect  # ... and more blue to the sides
+    # Big soft lights that drift about, larger and brighter with their part of the music.
+    def _prepare_glow(self) -> None:
+        pass
 
-    def _bars(self, scene: Scene):
-        smooth = np.interp(np.abs(self.x) / self.aspect * BANDS - 0.5, np.arange(BANDS),
-                           scene.levels).astype(np.float32)
-        height = (0.015 + 1.1 * scene.levels[self.band] ** 1.5).astype(np.float32)
-        above = self.y + 0.5
-        pixel = 2 / self.height
-        bar = np.clip((height - above) / pixel + 0.5, 0, 1) * (above > 0)
-        top = np.exp(-np.abs(height - above) * 16) * bar  # the tips shine
-        mirrored = np.clip((height * 0.45 + above) / pixel + 0.5, 0, 1) * (above <= 0) \
-            * np.maximum(0, 0.34 + above * 0.9)
-        tall = 1.1 * smooth ** 1.5
-        haze = 0.5 * smooth * np.exp(-np.maximum(0, above - tall) * 5
-                                     - np.maximum(0, -above) * 7)
-        light = (bar * 0.55 + top * 1.1 + mirrored) * self.inside
-        return self._mix([(light * (1 - self.up) + haze * 0.5, PURPLE),
-                          (light * self.up * (1 - self.out), PINK),
-                          (light * self.up * self.out + haze * self.out * 0.4, BLUE)])
+    def _glow(self, scene: Scene):
+        g, s, parts = scene.groups, scene.flow * 0.16, []
+        for i, (level, color) in enumerate(zip((*g, (g[0] + g[2]) / 2),
+                                               (PURPLE, PINK, BLUE, VIOLET, PINK), strict=True)):
+            ax = np.sin(s * (0.7 + 0.13 * i) + i * 1.9) * 0.75 * self.aspect
+            ay = np.sin(s * (0.53 + 0.11 * i) + i * 2.7) * 0.6
+            r = 0.35 + 0.25 * level
+            d = (self.x - ax) ** 2 + (self.y - ay) ** 2
+            parts.append((np.exp(-d / r ** 2) * np.float32(0.25 + 0.85 * level), color))
+        return self._mix(parts)
 
-    # The same in a circle that jumps with the drums.
-    def _prepare_ring(self) -> None:
-        self.r = np.hypot(self.x, self.y).astype(np.float32)
-        place = np.abs(np.arctan2(self.x, -self.y)) / np.pi * BANDS  # low notes at the bottom
-        self.band = np.minimum(place.astype(int), BANDS - 1)
-        off = np.abs(place - self.band - 0.5)
-        self.off = (off * np.pi / BANDS * self.r).astype(np.float32)  # as a distance
-        self.side = np.clip(0.5 + self.x * 0.45 / self.aspect * 2, 0, 1).astype(np.float32)
+    # Soft rings flowing out of a light in the middle, quicker and brighter when it is loud.
+    def _prepare_pulse(self) -> None:
+        self.r = np.hypot(self.x * 0.85, self.y).astype(np.float32)
+        self.side = np.clip(0.5 + self.x / self.aspect * 0.5, 0, 1).astype(np.float32)
+        self.away = (np.exp(-self.r * 0.9) * (1 - np.exp(-self.r ** 2 * 40))).astype(np.float32)
 
-    def _ring(self, scene: Scene):
-        pixel = 2 / self.height
-        radius = 0.40 + 0.14 * scene.beat
-        length = (0.02 + 0.50 * scene.levels ** 1.6).astype(np.float32)[self.band]
-        out = self.r - radius
-        inside = np.clip((0.016 - self.off) / pixel + 0.5, 0, 1)
-        spokes = inside * np.clip((out - 0.03) / pixel, 0, 1) \
-            * np.clip((length + 0.03 - out) / pixel + 0.5, 0, 1)
-        away = np.abs(out)
-        line = 0.9 * np.exp(-away * 110) + (0.10 + 0.35 * scene.beat) * np.exp(-away * 7)
-        light = spokes * (0.5 + 1.1 * np.clip(out / 0.5, 0, 1)) + line
-        return self._mix([(light * (1 - self.side), BLUE), (light * self.side, PINK),
-                          (light * 0.35, PURPLE)])
+    def _pulse(self, scene: Scene):
+        loud = float(np.mean(scene.groups))
+        wave = 0.5 + 0.5 * np.cos((self.r * 3.2 - scene.flow * 0.55) * 2 * np.pi)
+        rings = wave ** 6 * self.away * np.float32(0.25 + 1.1 * loud)
+        core = np.exp(-self.r ** 2 * 5) * np.float32(0.15 + 0.9 * scene.groups[0])
+        return self._mix([(rings * (1 - self.side), BLUE), (rings * self.side, PINK),
+                          (core + rings * 0.3, PURPLE)])
 
     # Flying through stars, faster while the music is loud, past clouds that light up.
     def _prepare_stars(self) -> None:

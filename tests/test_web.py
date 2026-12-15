@@ -61,7 +61,7 @@ def library(service, tone_mp3):
         d.mkdir(parents=True, exist_ok=True)
         for stem in ("instrumental.mp3", "vocals.mp3"):
             shutil.copy(tone_mp3, d / stem)
-    service.db.update_song("rose", background="bars")  # an animation: kept on the web
+    service.db.update_song("rose", background="glow")  # an animation: kept on the web
     service.db.update_song("pol", background="original")  # its video: not
     service.db.add_song("new", "Still processing", "Ebi", "/inbox/new.mp3", None, False, 2.0,
                         "processing")
@@ -87,10 +87,10 @@ def test_only_ready_songs_are_published_without_videos_or_private_paths(library)
     assert "/inbox/" not in text and str(library.root) not in text  # where files are here
     assert all(not s["has_video"] for s in catalog["songs"])
     song = json.loads(files["songs/rose.json"].read())
-    assert song["background"] == "bars" and song["lyrics"]["data"]["lines"]
-    assert json.loads(files["songs/pol.json"].read())["background"] == "waves"  # the default
+    assert song["background"] == "glow" and song["lyrics"]["data"]["lines"]
+    assert json.loads(files["songs/pol.json"].read())["background"] == "aurora"  # the default
     assert [c["id"] for c in catalog["backgrounds"]] == [
-        "original", "waves", "bars", "ring", "stars", "plain"]
+        "original", "aurora", "glow", "pulse", "stars", "plain"]
     assert set(catalog["settings"]) == set(web.PLAYER_SETTINGS)
     assert "inbox_dir" not in catalog["settings"]
     # The Android app streams and caches by each file's MD5 (= its ETag on the website).
@@ -251,7 +251,7 @@ def test_new_and_changed_songs_are_published_by_themselves_once_settled(library,
                                                   ("put", "catalog.json")]
     site.calls.clear()
     library.delete_song("exile")
-    library.settings.update({"web_background": "bars"})  # the website reads it too
+    library.settings.update({"web_background": "glow"})  # the website reads it too
     auto.tick()
     auto.tick()
     assert ("put", "catalog.json") in site.calls and site.calls[-1][0] == "delete"
@@ -359,7 +359,7 @@ def test_the_web_answers_for_a_song_and_keeps_this_viewers_choices(library):
         ["/api/songs/rose"],
         ["/api/backgrounds?song_id=pol"],
         ["/api/songs/pol/background",
-         {"method": "PUT", "json": {"background": "ring", "for_all": True}}],
+         {"method": "PUT", "json": {"background": "pulse", "for_all": True}}],
         ["/api/songs/rose"],
         ["/api/songs/nope"],
         ["/api/songs/rose", {"method": "DELETE"}],
@@ -368,10 +368,10 @@ def test_the_web_answers_for_a_song_and_keeps_this_viewers_choices(library):
     out = got["out"]
     first = out[0]["ok"]
     assert first["title"] == "A Red, Red Rose" and first["offset_ms"] == 0
-    assert first["background_now"]["id"] == "bars" and first["background_now"]["kind"] == "visual"
+    assert first["background_now"]["id"] == "glow" and first["background_now"]["kind"] == "visual"
     assert out[3]["ok"]["offset_ms"] == 300 and out[3]["ok"]["background_now"]["id"] == "stars"
-    assert out[4]["ok"]["now"] == "waves" and not out[4]["ok"]["own"]
-    assert out[6]["ok"]["background_now"]["id"] == "ring"  # for all songs, also those with one
+    assert out[4]["ok"]["now"] == "aurora" and not out[4]["ok"]["own"]
+    assert out[6]["ok"]["background_now"]["id"] == "pulse"  # for all songs, also those with one
     assert out[7] == {"error": "This song is not on this website.", "status": 404}
     assert out[8]["status"] == 405
     assert out[9]["ok"]["values"]["skip_intro"] is True
@@ -384,7 +384,7 @@ def test_the_web_picks_random_animations_on_play(library):
         ["/api/songs/pol?play=1"],
         ["/api/backgrounds?song_id=pol"],
         ["/api/songs/pol?play=1"],
-        ["/api/songs/rose?play=1"],  # has its own animation ("bars"): kept
+        ["/api/songs/rose?play=1"],  # has its own animation ("glow"): kept
         ["/api/songs/pol/background", {"method": "PUT", "json": {"background": "plain"}}],
         ["/api/songs/pol?play=1"],
     ])
@@ -394,7 +394,7 @@ def test_the_web_picks_random_animations_on_play(library):
     assert out[1]["ok"]["now"] == first
     second = out[2]["ok"]["background_now"]["id"]
     assert second in visuals.STYLES and second != first
-    assert out[3]["ok"]["background_now"]["id"] == "bars"
+    assert out[3]["ok"]["background_now"]["id"] == "glow"
     assert out[5]["ok"]["background_now"]["id"] == "plain"
 
 

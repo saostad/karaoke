@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 LYRICS_SOURCES = ("whisper", "reference", "aligner", "human", "agent", "file")
 # Backgrounds that are always there. The song's own picture is its video or its cover.
-BACKGROUNDS = {"original": "Original", "waves": "Waves", "bars": "Bars", "ring": "Ring",
+BACKGROUNDS = {"original": "Original", "aurora": "Aurora", "glow": "Glow", "pulse": "Pulse",
                "stars": "Stars", "plain": "Plain"}
 SUPPLIED = ("human", "agent")  # who can supply the lyrics to check the words against
 

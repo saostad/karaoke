@@ -36,7 +36,9 @@ class Field:
 
 
 # The animations of visuals.STYLES (tests/test_web.py checks they are the same).
-WEB_BACKGROUNDS = ("waves", "bars", "ring", "stars")
+WEB_BACKGROUNDS = ("aurora", "glow", "pulse", "stars")
+# Animations of earlier versions, and the one that shows instead (visuals.RESTYLED).
+RESTYLED = {"waves": "aurora", "bars": "glow", "ring": "pulse"}
 # The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
 VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "none")
 # How each is read: websites.SITES.
@@ -538,7 +540,8 @@ FIELDS: tuple[Field, ...] = (
     Field("visual_tv_width", "Detail of animations on the TV (pixels wide)", 960, "int",
           "TVs have slow graphics. Lower this if the lyrics stutter.", min=160, max=3840,
           group="Background"),
-    Field("visual_tv_fps", "Pictures per second of animations on the TV", 30, "int", "",
+    Field("visual_tv_fps", "Pictures per second of animations on the TV", 60, "int",
+          "Lower it if the lyrics stutter on an old TV.",
           min=10, max=60, group="Background"),
     Field("visual_export_width", "Detail of animations in exported videos (pixels wide)", 960,
           "int", "They are enlarged to the size of the video. More takes longer to make.",
@@ -574,7 +577,7 @@ FIELDS: tuple[Field, ...] = (
           "Where the web player is, e.g. https://karaoke.example.com. Publish copies the songs "
           "that are ready there: anyone with the address can sing them in a browser, anywhere, "
           "without this computer. Empty: not set up.", group="Web player"),
-    Field("web_background", "Background on the web player", "waves", "choice",
+    Field("web_background", "Background on the web player", "aurora", "choice",
           "What moves behind the lyrics there, unless you chose one of these animations for "
           "the song. Videos are not published, so songs load fast and use little space.",
           choices=WEB_BACKGROUNDS, group="Web player"),
@@ -713,6 +716,9 @@ class Settings:
         for old, new in RENAMED.items():
             if old in raw:
                 raw.setdefault(new, raw.pop(old))
+        for key in ("background", "web_background"):
+            if isinstance(raw.get(key), str):
+                raw[key] = RESTYLED.get(raw[key], raw[key])
         for key, value in raw.items():
             field = FIELDS_BY_KEY.get(key)
             if field is None:

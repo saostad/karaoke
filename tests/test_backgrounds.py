@@ -99,8 +99,7 @@ def test_every_animation_moves_lights_up_and_can_be_dimmed(measured, style):
     quiet = canvas.draw(visuals.Levels(measured, 0.0).at(1.95)).astype(int)
     assert loud.shape == (108, 192, 3)
     assert loud.mean() > quiet.mean() + 1
-    if style in ("waves", "stars"):  # the others only move with the sound
-        assert (loud != later).any()
+    assert (loud != later).any()  # each also drifts by itself
     assert (loud >= np.array(visuals.BACKGROUND)).all()
     dim = visuals.Canvas(192, 108, style, 0.1).draw(levels.at(0.5))
     assert dim.mean() < loud.mean()
@@ -131,11 +130,11 @@ def frames(video):
 
 def test_an_exported_video_has_the_animation_at_the_right_time(tmp_path, measured):
     (tmp_path / "levels.bin").write_bytes(measured)
-    export.make_video(job(tmp_path, style="bars", levels=tmp_path / "levels.bin"), OPTS,
+    export.make_video(job(tmp_path, style="glow", levels=tmp_path / "levels.bin"), OPTS,
                       tmp_path / "out.mp4", lambda done: None)
     got = frames(tmp_path / "out.mp4")
     assert len(got) == 40
-    canvas, levels = (visuals.Canvas(160, 90, "bars", 0.5), visuals.Levels(measured, 1.0))
+    canvas, levels = (visuals.Canvas(160, 90, "glow", 0.5), visuals.Levels(measured, 1.0))
     for k in (10, 32):  # 0.5 s: low notes in the middle; 1.6 s: higher ones further out
         want = canvas.draw(levels.at(k / 20)).astype(int)
         small = got[k].reshape(90, 2, 160, 2, 3).mean(axis=(1, 3))
@@ -146,7 +145,7 @@ def test_an_exported_video_has_the_animation_at_the_right_time(tmp_path, measure
 def test_an_animation_that_fails_is_not_a_finished_video(tmp_path):
     (tmp_path / "levels.bin").write_bytes(b"something else entirely")
     with pytest.raises(media.MediaError, match="not a file with sound levels"):
-        export.make_video(job(tmp_path, style="bars", levels=tmp_path / "levels.bin"), OPTS,
+        export.make_video(job(tmp_path, style="glow", levels=tmp_path / "levels.bin"), OPTS,
                           tmp_path / "out.mp4", lambda done: None)
 
 
@@ -201,8 +200,8 @@ def shown(service, song_id):
 def test_one_song_or_all_songs(service, songs):
     a, b = songs
     assert shown(service, a) in visuals.STYLES  # audio-only MP3s get an animation by default
-    got = service.set_background(a, "waves")
-    assert (got["now"], got["own"], got["for_all"]) == ("waves", True, "original")
+    got = service.set_background(a, "aurora")
+    assert (got["now"], got["own"], got["for_all"]) == ("aurora", True, "original")
     assert shown(service, b) in visuals.STYLES
     service.set_background(b, "stars", for_all=True)
     assert [shown(service, s) for s in songs] == ["stars", "stars"]  # really all
@@ -350,7 +349,7 @@ def test_a_video_is_made_with_what_the_player_showed_when_it_was_asked_for(servi
     a = songs[0]
     service.db.save_lyrics(a, Lyrics([Line([Word("a", 0.5, 1.0)])]).to_dict(), "human", None,
                            None, None)
-    service.set_background(a, "ring", brightness=0.6)
+    service.set_background(a, "pulse", brightness=0.6)
     first = service.start_export(a, 0.2)
     assert service.start_export(a, 0.2)["id"] == first["id"]
     mine = service.add_background("x.png", picture())["id"]
@@ -358,7 +357,7 @@ def test_a_video_is_made_with_what_the_player_showed_when_it_was_asked_for(servi
     second = service.start_export(a, 0.2)
     assert second["id"] != first["id"] and second["background_label"] == "x"
     made, opts, _ = service.export_job(service.db.export(first["id"]))
-    assert (made.style, made.picture, opts.brightness) == ("ring", None, 0.6)
+    assert (made.style, made.picture, opts.brightness) == ("pulse", None, 0.6)
     assert made.levels.read_bytes()[:4] == visuals.MAGIC
     made, opts, _ = service.export_job(service.db.export(second["id"]))
     assert (made.style, made.picture, made.blur, opts.brightness) == (
@@ -397,7 +396,21 @@ def test_a_library_and_settings_of_an_earlier_version(data_dir):
     c.close()
     db = DB(path)
     db.add_song("s", "t", None, "/x.mp3", None, False, 1.0, "ready")
-    db.add_export("e", "s", 0.1, 0, 1, "waves", 0.4)
-    assert db.song("s")["background"] is None and db.export("e")["background"] == "waves"
+    db.add_export("e", "s", 0.1, 0, 1, "aurora", 0.4)
+    assert db.song("s")["background"] is None and db.export("e")["background"] == "aurora"
+    data_dir.mkdir(exist_ok=True)
     (data_dir / "settings.json").write_text(json.dumps({"export_brightness": 0.25}))
     assert Settings()["background_brightness"] == 0.25
+
+
+def test_the_animations_of_earlier_versions_show_their_replacements(data_dir):
+    from karaoke.config import Settings
+    from karaoke.db import DB
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / "settings.json").write_text('{"background": "ring", "web_background": "waves"}')
+    s = Settings()
+    assert (s["background"], s["web_background"], s.load_warnings) == ("pulse", "aurora", [])
+    db = DB(data_dir / "k.db")
+    db.add_song("s", "s", None, "/s.mp3", None, False, 1.0, "ready")
+    db.update_song("s", background="bars")
+    assert DB(data_dir / "k.db").song("s")["background"] == "glow"

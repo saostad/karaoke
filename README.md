@@ -474,8 +474,11 @@ The **Background** button (the picture icon at the bottom right of the player) c
 the lyrics:
 
 - **Original**: the song's own video, or its cover.
-- **Waves, Bars, Ring, Stars**: animations that move with the music you hear, also with the singer if
-  **🎤 Singer** is up.
+- **Aurora, Glow, Pulse, Stars**: animations that move with the music you hear, also with the singer if
+  **🎤 Singer** is up: northern lights, big soft lights that drift, rings flowing out of a light, and
+  flying through stars. They swell with the music rather than jump with every beat, and the first three
+  are soft, so they are drawn small and enlarged: smooth at 60 pictures a second, also on a TV. (Songs
+  that had Waves, Bars or Ring of earlier versions show Aurora, Glow and Pulse.)
 - **Plain**, or **Add your own**: a picture (JPEG, PNG, WebP) or something that moves (a GIF or a video).
   Videos repeat without sound; of one longer than a minute the first minute is used.
 

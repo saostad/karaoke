@@ -3,7 +3,10 @@
 // exported videos: change both.
 
 const FLOOR = -60, QUIETEST = -36, SWELL = 5, STARS = 600;  // see visuals.py
-export const STYLES = ["waves", "bars", "ring", "stars"];
+export const STYLES = ["aurora", "glow", "pulse", "stars"];
+// Soft styles are drawn smaller and enlarged by the screen: they look the same and cost a
+// fraction, so they stay smooth on a TV. Stars have sharp points: drawn at full size.
+const SOFT_WIDTH = { aurora: 480, glow: 320, pulse: 560 };
 
 // How loud each band of the song is at any time.
 export class Levels {
@@ -73,45 +76,39 @@ vec4 develop(vec3 light) {
   return vec4(1. - (1. - BACK) * exp(-light * 2.5 * brightness) + grain / 255., 1.);
 }
 `;
+// Each style only follows how loud the music is over about a third of a second (groups) and
+// flow, the way through the song (faster while it is loud): both change smoothly.
 const STYLE = {
-  waves: `
-vec3 ribbon(vec2 p, float i, float level, vec3 color) {
-  float f = .95 + .28 * i, amp = .08 + .72 * level, total = 0.;
-  for (int n = 0; n < 3; n++) {
-    float lag = float(n) * (.16 + .05 * i);
-    float a = p.x * f + flow * (.9 - .13 * i) + i * 1.7 + lag, b = p.x * .55 - flow * .37 + i * 2.1 - lag * .5;
-    float sa = sin(a), ca = cos(a), sb = sin(b), cb = cos(b);
-    float line = amp * sa * cb + .16 * (i - 1.5), slope = amp * (ca * cb * f - sa * sb * .55);
-    float d = abs(p.y - line) / sqrt(1. + slope * slope);
-    total += .9 * exp(-d * 85.) + .20 * exp(-d * 9.);
-  }
-  return total * (.2 + level) * color;
+  aurora: `
+float curtain(vec2 p, float i, float level) {
+  float s = flow * (.22 + .05 * i);
+  float base = -.25 + .22 * i + .18 * sin(p.x * (.9 + .25 * i) + s + i * 2.3) + .08 * sin(p.x * 2.1 - s * 1.3 + i);
+  float d = p.y - base;
+  float glow = d > 0. ? exp(-d * (2.2 - .9 * level)) : exp(d * 14.);
+  float rays = .75 + .25 * sin(p.x * 9. + sin(p.x * 3. + s * 2.) * 1.5 + i * 4.);
+  return glow * rays * (.18 + .9 * level);
 }
 vec3 draw(vec2 p, float pixel) {
-  return ribbon(p, 0., groups.x, PURPLE) + ribbon(p, 1., groups.y, PINK) + ribbon(p, 2., groups.z, BLUE) + ribbon(p, 3., groups.w, VIOLET);
+  return curtain(p, 0., groups.x) * BLUE + curtain(p, 1., groups.y) * PURPLE + curtain(p, 2., groups.z) * PINK;
 }`,
-  bars: `
+  glow: `
+vec3 light(vec2 p, float i, float level, vec3 color) {
+  float s = flow * .16, r = .35 + .25 * level;
+  vec2 d = p - vec2(sin(s * (.7 + .13 * i) + i * 1.9) * .75 * reach.x, sin(s * (.53 + .11 * i) + i * 2.7) * .6 * reach.y);
+  return exp(-dot(d, d) / (r * r)) * (.25 + .85 * level) * color;
+}
 vec3 draw(vec2 p, float pixel) {
-  float out_ = abs(p.x) / reach.x, place = out_ * 32., band = min(floor(place), 31.);
-  float inside = clamp((.34 - abs(place - band - .5)) / (64. / size.x) + .5, 0., 1.);
-  float height = .015 + 1.1 * pow(level(band), 1.5), above = p.y + .5, up = clamp(above / 1.1, 0., 1.);
-  float on = step(0., above), bar = clamp((height - above) / pixel + .5, 0., 1.) * on;
-  float top = exp(-abs(height - above) * 16.) * bar;
-  float mirrored = clamp((height * .45 + above) / pixel + .5, 0., 1.) * (1. - on) * max(0., .34 + above * .9);
-  float near = smoothLevel(place - .5);
-  float haze = .5 * near * exp(-max(0., above - 1.1 * pow(near, 1.5)) * 5. - max(0., -above) * 7.);
-  float light = (bar * .55 + top * 1.1 + mirrored) * inside;
-  return (light * (1. - up) + haze * .5) * PURPLE + light * up * (1. - out_) * PINK + (light * up * out_ + haze * out_ * .4) * BLUE;
+  return light(p, 0., groups.x, PURPLE) + light(p, 1., groups.y, PINK) + light(p, 2., groups.z, BLUE)
+    + light(p, 3., groups.w, VIOLET) + light(p, 4., (groups.x + groups.z) * .5, PINK);
 }`,
-  ring: `
+  pulse: `
 vec3 draw(vec2 p, float pixel) {
-  float r = length(p), place = abs(atan(p.x, -p.y)) / 3.14159265 * 32., band = min(floor(place), 31.);
-  float off = abs(place - band - .5) * 3.14159265 / 32. * r, side = clamp(.5 + p.x * .9 / reach.x, 0., 1.);
-  float beyond = r - (.40 + .14 * beat), reached = .02 + .50 * pow(level(band), 1.6);
-  float spokes = clamp((.016 - off) / pixel + .5, 0., 1.) * clamp((beyond - .03) / pixel, 0., 1.) * clamp((reached + .03 - beyond) / pixel + .5, 0., 1.);
-  float line = .9 * exp(-abs(beyond) * 110.) + (.10 + .35 * beat) * exp(-abs(beyond) * 7.);
-  float light = spokes * (.5 + 1.1 * clamp(beyond / .5, 0., 1.)) + line;
-  return light * ((1. - side) * BLUE + side * PINK + .35 * PURPLE);
+  float r = length(p * vec2(.85, 1.)), loud = (groups.x + groups.y + groups.z + groups.w) * .25;
+  float wave = .5 + .5 * cos((r * 3.2 - flow * .55) * 6.2831853);
+  float rings = pow(wave, 6.) * exp(-r * .9) * (1. - exp(-r * r * 40.)) * (.25 + 1.1 * loud);
+  float core = exp(-r * r * 5.) * (.15 + .9 * groups.x);
+  float side = clamp(.5 + p.x / reach.x * .5, 0., 1.);
+  return rings * ((1. - side) * BLUE + side * PINK) + (core + rings * .3) * PURPLE;
 }`,
   stars: `
 float cloud(vec2 p, vec2 at, float wide) { vec2 d = (p - at) / vec2(1.35, 1.); return exp(-dot(d, d) / (wide * wide) * 3.); }
@@ -187,7 +184,7 @@ void main() { gl_FragColor = develop(draw((gl_FragCoord.xy / size * 2. - 1.) * r
     this.t = t;
     const gl = this.gl, c = this.canvas;
     if (this.lost || !c.clientWidth) return;
-    const width = Math.round(Math.min(this.width, c.clientWidth * devicePixelRatio)), height = Math.max(1, Math.round(width * c.clientHeight / c.clientWidth));
+    const width = Math.round(Math.min(this.width, c.clientWidth * devicePixelRatio, SOFT_WIDTH[this.style] ?? Infinity)), height = Math.max(1, Math.round(width * c.clientHeight / c.clientWidth));
     if (c.width !== width || c.height !== height) { c.width = width; c.height = height; }
     gl.viewport(0, 0, width, height);
     const s = this.levels ? this.levels.at(t) : SILENCE, aspect = width / height;

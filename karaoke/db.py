@@ -142,6 +142,9 @@ class DB:
         if "background" not in {r["name"] for r in c.execute("PRAGMA table_info(exports)")}:
             c.execute("ALTER TABLE exports ADD COLUMN background TEXT")
             c.execute("ALTER TABLE exports ADD COLUMN brightness REAL")
+        # Animations of earlier versions: the one that shows instead (visuals.RESTYLED).
+        for old, new in (("waves", "aurora"), ("bars", "glow"), ("ring", "pulse")):
+            c.execute("UPDATE songs SET background=? WHERE background=?", (new, old))
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS songs_source_url ON songs(source_url)"
                   " WHERE source_url IS NOT NULL")
         # Songs from before the download step existed came from files.
