@@ -472,8 +472,11 @@ the original voice to the headphones and the music to the speakers at once.
 Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. In the Android app
 with headphones in (Bluetooth or wired), **●** records at once: the microphone can't hear the
 music then, so there is nothing to choose. The song plays and the microphone records your voice,
-with the lyrics as usual. A red **● Recording** stays on screen
-while it records. Press **■** or R to stop. Then:
+with the lyrics as usual. A red **● Recording** stays on screen while it records.
+The small meter on the left shows your microphone level before effects. Aim for green
+with some yellow on louder notes. If the dot turns red, move the microphone a little
+farther away. Lowering **My voice** afterwards can't undo clipping at the microphone.
+Press **■** or R to stop. Then:
 
 - **Play** what you sang right in the recording panel (with a progress bar to jump around), either
   **Song with my voice** or **My voice only**, before downloading. You can also play the song itself
@@ -483,7 +486,10 @@ while it records. Press **■** or R to stop. Then:
   (the forgiving one: warm, smooth and doubled in a soft hall, so a rough or shaky voice sounds
   full and easy), or **No effects (Raw)**. Each pack combines auto-leveling, EQ & de-essing, dual-stage compression,
   analog warmth, stereo width, shaped reverb and echo tuned for singing on regular or phone
-  microphones. **Room & echo** sets how much reverb, echo and doubling the pack adds (100% is
+  microphones. Studio Pop keeps the lead vocal clear with light doubling and echo.
+  The de-esser softens loud “s” sounds. Karaoke balances the backing track against your
+  voice and gently rounds off loud peaks in both playback and downloads.
+  **Room & echo** sets how much reverb, echo and doubling the pack adds (100% is
   the pack as made, up to 200%); the compression and EQ stay. **My voice** sets how loud you sit
   next to the music. The effects are on what you hear back and download, not in your headphones
   while you sing.

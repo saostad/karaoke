@@ -5,12 +5,60 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicMeter, mixOutput, backingGain } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicMeter, mixOutput, backingGain };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
 (async () => {
+  if (job.meter) {
+    const state = {};
+    const meter = new MicMeter({
+      setAttribute(k, v) { state[k] = v; },
+      style: { setProperty(k, v) { state[k] = parseFloat(v); } },
+      classList: { toggle(k, v) { state[k] = v; } },
+    });
+    out.meter = job.meter.map(([now, samples]) => {
+      if (samples) meter.read(Float32Array.from(samples), now); else meter.reset();
+      return { ...state };
+    });
+    meter.reset();
+  }
+
+  if (job.dynamics) {
+    const rate = job.dynamics;
+    const take = new VoiceTake(1, rate);
+    const ctx = {
+      createBuffer(ch, n, sampleRate) {
+        const data = new Float32Array(n);
+        return { sampleRate, numberOfChannels: ch, getChannelData: () => data, copyToChannel: (a) => data.set(a) };
+      },
+      createWaveShaper: () => ({ connect() {} }),
+      createGain: () => ({ gain: {}, connect(node) { this.next = node; } }),
+    };
+    // A sustained vowel, a loud sibilant and another vowel.
+    const data = Float32Array.from({ length: rate }, (_, i) =>
+      0.2 * Math.sin(2 * Math.PI * (i >= rate * 0.4 && i < rate * 0.6 ? 7500 : 220) * i / rate));
+    const original = data.slice();
+    const { buffer, level } = take.playback(ctx, data, "studio");
+    const raw = take.playback(ctx, data, "none");
+    const ratio = (t) => {
+      let before = 0, after = 0;
+      for (let i = Math.round(t * rate); i < (t + 0.05) * rate; i++) {
+        before += original[i] ** 2; after += buffer.getChannelData(0)[i] ** 2;
+      }
+      return Math.sqrt(after / before);
+    };
+    const input = mixOutput(ctx, {}), curve = input.next.curve;
+    const output = (x) => curve[Math.round((1 + x * input.gain.value) * (curve.length - 1) / 2)];
+    out.dynamics = {
+      level, vowel: ratio(0.2), sibilant: ratio(0.5), recovered: ratio(0.9),
+      untouched: original.every((v, i) => v === data[i] && v === raw.buffer.getChannelData(0)[i]) && raw.level === 1,
+      peaks: [-4, -1, -0.5, 0, 0.5, 1, 4].map(output),
+      backing: [0, 0.1, 0.4].map((v) => backingGain(take.toBuffer(ctx, new Float32Array(rate).fill(v)))),
+    };
+  }
+
   if (job.take) {
     const take = new VoiceTake(job.take.seconds, job.take.rate);
     for (const step of job.take.steps) {

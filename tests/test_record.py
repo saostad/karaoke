@@ -245,11 +245,40 @@ def test_every_voice_pack_builds_a_valid_chain():
 
 def test_voice_take_auto_levels_quiet_and_loud_takes():
     quiet = take({"started": [0, 0]}, {"add": [0, 1000, 0.035, 0]}, seconds=2)
-    assert quiet["levelGain"] == pytest.approx(4.0)  # clamped at +12 dB
+    assert quiet["levelGain"] == pytest.approx(4.0)
     loud = take({"started": [0, 0]}, {"add": [0, 1000, 0.4, 0]}, seconds=2)
-    assert loud["levelGain"] == pytest.approx(0.5)  # clamped at -6 dB
+    assert loud["levelGain"] * 0.4 == pytest.approx(0.14)
+    very_quiet = take({"started": [0, 0]}, {"add": [0, 1000, 0.01, 0]}, seconds=2)
+    assert very_quiet["levelGain"] == 12  # no unbounded boost
+    intro = take({"started": [0, 0]}, {"add": [0, 5000, 0.008, 0]}, {"add": [5000, 1000, 0.2, 0]})
+    assert intro["levelGain"] == pytest.approx(0.7)  # the line sets the level
     silent = take({"started": [0, 0]}, {"add": [0, 1000, 0.001, 0]}, seconds=2)
     assert silent["levelGain"] == 1.0  # never boosts room noise floor
+
+
+@pytest.mark.parametrize("rate", [44100, 48000])
+def test_de_esser_only_softens_harsh_consonants_and_preserves_raw(rate):
+    got = run(dynamics=rate)["dynamics"]
+    assert got["untouched"] and 0.95 < got["level"] < 1.05
+    assert 0.55 < got["sibilant"] < 0.7
+    assert got["vowel"] == 1 and got["recovered"] > 0.99
+
+
+def test_mix_leaves_room_for_the_singer_and_rounds_only_peaks():
+    got = run(dynamics=48000)["dynamics"]
+    assert got["backing"] == pytest.approx([1, 1.35, 0.55])
+    peaks = got["peaks"]
+    assert peaks[2:5] == [-0.5, 0, 0.5]
+    assert peaks == [-v for v in reversed(peaks)]
+    assert 0.85 < peaks[5] < peaks[6] < 0.95
+
+
+def test_microphone_meter_shows_peaks_decays_holds_overload_and_resets():
+    levels = run(meter=[[0, [0]], [100, [0, -0.1]], [200, [0, 1]], [300, [0]],
+                        [1100, [0]], [1200, [-1]], [1300, None]])["meter"]
+    assert [s["aria-valuenow"] for s in levels] == [-54, -20, 0, -5, -43, 0, -54]
+    assert [s["hot"] for s in levels] == [False, False, True, True, False, True, False]
+    assert levels[2]["--mic-empty"] == 0 and levels[-1]["--mic-empty"] == 100
 
 
 def test_the_download_is_a_wav_file_any_player_reads():
