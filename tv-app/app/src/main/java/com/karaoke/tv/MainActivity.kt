@@ -23,6 +23,8 @@ import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -93,6 +95,13 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private companion object {
         const val LOG = "KaraokeTV"
+        val BLUETOOTH_OUTPUTS = setOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID,
+        )
+        val WIRED_OUTPUTS = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET,
+        )
         const val SHARED = "shared"
         const val PREF_KNOWN = "known_servers"
         const val PREF_MANUAL = "manual"
@@ -969,6 +978,13 @@ class MainActivity : Activity() {
             main.post { beginRecording(sampleRate, echoCancel) }
         }
 
+        /**
+         * What the phone plays through: "bluetooth" or "wired" (headphones: the microphone
+         * doesn't hear the music, so recording needs no choice), else "speaker".
+         */
+        @JavascriptInterface
+        fun soundOutput(): String = soundOutputNow()
+
         @JavascriptInterface
         fun stopRecording() {
             micRecorder.stop()
@@ -1011,6 +1027,16 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun cancelSaveRecording(id: String) {
             recordingSaver.cancel(id)
+        }
+    }
+
+    private fun soundOutputNow(): String {
+        val types = getSystemService(AudioManager::class.java)
+            ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.map { it.type } ?: return "speaker"
+        return when {
+            types.any { it in BLUETOOTH_OUTPUTS } -> "bluetooth"
+            types.any { it in WIRED_OUTPUTS } -> "wired"
+            else -> "speaker"
         }
     }
 

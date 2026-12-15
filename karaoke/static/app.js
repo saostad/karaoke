@@ -4361,7 +4361,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const beforeUnload = (e) => { if (take && !keep) e.preventDefault(); };
   window.addEventListener("beforeunload", beforeUnload);
 
-  async function start() {
+  async function start({ headphones = false } = {}) {
     if (recording || starting || stopping || closed) return;
     if (unsupported) { panel.hidden = false; show(); return; }
     if (take && (take.key || 0) !== player.key) {  // one take, one key
@@ -4384,7 +4384,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
               ? "allow the microphone for Karaoke when asked (or in your phone's app settings), then try again"
               : reason || "could not start recording"));
           };
-          window.KaraokeTV.startRecording(Math.round(take ? take.rate : player.ctx.sampleRate), choice.echo);
+          window.KaraokeTV.startRecording(Math.round(take ? take.rate : player.ctx.sampleRate), choice.echo && !headphones);
         });
         if (closed) { window.KaraokeTV.stopRecording(); clearNativeHooks(); return; }
         take ||= Object.assign(new VoiceTake(player.duration, rate), { key: player.key });
@@ -4422,6 +4422,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       recording = true; keep = false;
       player.taking = take;
       hearing(); panel.hidden = true; show();
+      if (headphones) toast("Recording: your headphones are in, so the phone's microphone hears only you. Hold it near your mouth; ■ stops.", "ok");
       if (player.playing) take.started(player.ctx.currentTime, player.startedAt);
       else await ctl.play();
     } catch (e) {
@@ -4635,7 +4636,14 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       stopTick(); take = null; keep = true; setMine(); hearing(); show();
     }
   };
-  button.onclick = () => { if (recording) stop(); else if (panel.hidden) { panel.hidden = false; show(); } else hide(); };
+  // The phone app knows when headphones are in (Bluetooth or wired): the microphone can't hear
+  // the music then, so there is nothing to choose and REC records at once.
+  const headphonesIn = () => { try { return nativeRec && ["bluetooth", "wired"].includes(window.KaraokeTV.soundOutput?.()); } catch { return false; } };
+  button.onclick = () => {
+    if (recording) stop();
+    else if (panel.hidden && !take && headphonesIn()) start({ headphones: true });
+    else if (panel.hidden) { panel.hidden = false; show(); } else hide();
+  };
   show();
   return {
     isOpen: () => !panel.hidden,

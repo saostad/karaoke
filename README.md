@@ -469,8 +469,10 @@ the original voice to the headphones and the music to the speakers at once.
 
 ### Record your singing
 
-Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. The song plays and
-the microphone records your voice, with the lyrics as usual. A red **● Recording** stays on screen
+Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. In the Android app
+with headphones in (Bluetooth or wired), **●** records at once: the microphone can't hear the
+music then, so there is nothing to choose. The song plays and the microphone records your voice,
+with the lyrics as usual. A red **● Recording** stays on screen
 while it records. Press **■** or R to stop. Then:
 
 - **Play** what you sang right in the recording panel (with a progress bar to jump around), either
