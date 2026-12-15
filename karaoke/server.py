@@ -282,6 +282,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                 "web_error": web.status.get("error") if web.status["state"] == "error"
                 else None,
                 "refresh_seconds": svc.settings["song_list_refresh_seconds"],
+                "plays_since": svc.db.plays_since(),  # when plays began to be counted
                 "tv_songs_per_row": svc.settings["tv_songs_per_row"]})
 
     @app.get("/api/singers")
@@ -420,6 +421,12 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     @app.get("/api/songs/{song_id}")
     def get_song(song_id: str, play: bool = False):
         return svc.get_song(song_id, fresh_background=play)
+
+    @app.post("/api/songs/{song_id}/played")
+    async def song_played(song_id: str, req: Request):
+        """Body: {device: tv | phone | computer | browser}. The song was sung: one more play."""
+        data = await body(req)
+        return svc.record_play(song_id, str(data.get("device", "")))
 
     @app.delete("/api/songs/{song_id}")
     def delete_song(song_id: str):

@@ -240,6 +240,8 @@ window.addEventListener("hashchange", route);
 // there". Only while the page is visible: one screen, and one connection, per computer.
 const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
 let playNow = null;  // the song a phone asked for: start it when its player opens
+const PLAY_COUNTS_AFTER = 30;  // seconds of a song played before it counts as played (viewPlayer)
+const PLAY_DEVICE = TV ? "tv" : PHONE_APP ? "phone" : BIG_SCREEN ? "computer" : "browser";
 function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
 const SCREEN_ID = (() => {
   let sid = sessionGet("screenId");
@@ -425,11 +427,26 @@ const warnCount = (s) => `${s.notices.length} warning${s.notices.length === 1 ? 
 // Warnings (fallbacks, passages that could not be heard...) are behind the icon next to the
 // song's name, for whoever looks after the songs (computer, phone). Not on the player, where
 // nothing may cover the stage, and not on the TV, which is for people who just want to sing.
+// How often a song was sung, and when last (the server counts: see PLAY_COUNTS_AFTER).
+const AGO = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+function whenAgo(at) {
+  const days = (Date.now() / 1000 - at) / 86400;
+  if (days < 1) return "today";
+  if (days < 7) return AGO.format(-Math.round(days), "day");
+  if (days < 60) return AGO.format(-Math.round(days / 7), "week");
+  return AGO.format(-Math.round(days / 30), "month");
+}
+function playsText(s) {
+  if (s.plays == null) return "";  // the web player, or an older server: not counted
+  if (!s.plays) return "Never played";
+  return `${s.plays} ${s.plays === 1 ? "play" : "plays"}, last ${whenAgo(s.last_played)}`;
+}
+
 function songRow(s, warningsOpen = false, last = false, line = null) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
-  const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Video" : ""].filter(Boolean).map(esc).join(" · ");
+  const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Video" : "", playable ? playsText(s) : ""].filter(Boolean).map(esc).join(" · ");
   const info = `${songPic(s)}
     <div class="info">
       <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
@@ -1466,7 +1483,7 @@ async function viewLibrary(qs = "") {
   const initLang = params.get("lang");
   const initSinger = params.get("singer");
   let typeMode = params.get("type") || "all";  // all | video | audio
-  let sortMode = params.get("sort") || "newest";  // newest | title | short | long
+  let sortMode = params.get("sort") || "newest";  // newest | title | short | long | most | least
   let isMix = params.get("mix") === "1";
   let mixOrder = null;
 
@@ -1482,6 +1499,7 @@ async function viewLibrary(qs = "") {
       ${WEB ? "" : `<button id="scan" class="lib-btn" title="Scan inbox folder">${icon("restart")} Scan</button>`}
     </div>
     <div class="chip-row" id="libChips"></div>
+    <div class="muted small lib-note" id="playsNote" hidden></div>
     ${searchBox("find")}${filterBar("filters")}
     <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
 
@@ -1522,6 +1540,10 @@ async function viewLibrary(qs = "") {
     items.push({ k: "sort:title", label: "A–Z", on: sortMode === "title" && !isMix });
     items.push({ k: "sort:short", label: "Shortest", on: sortMode === "short" && !isMix });
     items.push({ k: "sort:long", label: "Longest", on: sortMode === "long" && !isMix });
+    if (!WEB) {
+      items.push({ k: "sort:most", label: "Most played", on: sortMode === "most" && !isMix });
+      items.push({ k: "sort:least", label: "Least played", on: sortMode === "least" && !isMix });
+    }
     items.push({ k: "mix:1", label: "🎲 Shuffle", on: isMix });
     chipsEl.innerHTML = items.map((x) =>
       `<button class="chip" data-lchip="${esc(x.k)}" aria-pressed="${x.on}">${esc(x.label)}</button>`
@@ -1583,6 +1605,10 @@ async function viewLibrary(qs = "") {
     if (sortMode === "title") out.sort((a, b) => a.title.localeCompare(b.title));
     else if (sortMode === "short") out.sort((a, b) => (a.duration || 9999) - (b.duration || 9999));
     else if (sortMode === "long") out.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+    else if (sortMode === "most") out.sort((a, b) => (b.plays || 0) - (a.plays || 0) || (b.last_played || 0) - (a.last_played || 0));
+    else if (sortMode === "least") {  // never played, the oldest first: what a cleanup looks at
+      out.sort((a, b) => (a.plays || 0) - (b.plays || 0) || (a.last_played || 0) - (b.last_played || 0) || a.created_at - b.created_at);
+    }
     return out;
   }
 
@@ -1614,6 +1640,10 @@ async function viewLibrary(qs = "") {
         : applySortAndType(sortMode === "newest" && !isMix && !filter.singer ? lastFirst(songs, last) : songs).map((song) => ({ song, line: null }));
       lastList = list.map((x) => x.song);
       countEl.textContent = list.length ? `${list.length}` : "";
+      const note = document.getElementById("playsNote");
+      note.hidden = !["most", "least"].includes(sortMode) || isMix || !!res.found;
+      note.textContent = `A song counts as played after ${PLAY_COUNTS_AFTER} seconds of it, on this computer, the phone app or the TV (not the web player). `
+        + (res.plays_since ? `Counted since ${new Date(res.plays_since * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "None counted yet.");
       renderBanner(lastList);
       keepPlayOrder(lastList.filter((x) => x.status === "ready"));
 
@@ -4740,7 +4770,7 @@ async function viewPlayer(id) {
   const player = TV ? new TvStemPlayer() : new StemPlayer(bridge ? { bridge } : undefined);
   const backdrop = new Backdrop($("back"), song, player, cfg), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
-  let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null;
+  let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null, playCounter = 0;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
@@ -4856,7 +4886,7 @@ async function viewPlayer(id) {
     if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
     try { player.close({ keepBridge: handingOff }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
     stopUpNext(); backdrop.close(); backgrounds?.close();
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
+    cancelAnimationFrame(raf); clearInterval(stateTimer); clearInterval(playCounter); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
     window.KaraokeTV?.keepAwake?.(false);
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     document.removeEventListener("visibilitychange", onWebVisibility);
@@ -4963,6 +4993,20 @@ async function viewPlayer(id) {
     raf = requestAnimationFrame(tick);
   }
   raf = requestAnimationFrame(tick);
+  // One more play of this song once it has played for PLAY_COUNTS_AFTER seconds (or to its end):
+  // a song opened and left at once doesn't count. Time playing, not where in the song: seeking
+  // doesn't count, and it goes on while the phone app plays in the background.
+  let heard = 0, heardAt = performance.now();
+  playCounter = WEB ? 0 : setInterval(() => {
+    const now = performance.now(), dt = Math.min(now - heardAt, 65_000);  // a hidden page ticks once a minute
+    heardAt = now;
+    if (!player.playing) return;
+    heard += dt / 1000;
+    if (heard < Math.min(PLAY_COUNTS_AFTER, Math.max(1, player.duration - 2))) return;
+    clearInterval(playCounter);
+    api(`/api/songs/${id}/played`, { json: { device: PLAY_DEVICE } })
+      .catch((e) => console.warn("[karaoke] this play was not counted", e));
+  }, 1000);
 
   async function toggle() {
     if (appAway() && !player.playing && !bgPlay) return;  // not while the app is in the background

@@ -112,6 +112,14 @@ CREATE TABLE IF NOT EXISTS singers (
     refused INTEGER NOT NULL DEFAULT 0,
     found_at REAL NOT NULL
 );
+-- Each time a song was sung on a screen of this server: played for 30 seconds, or to its end
+-- (app.js, viewPlayer). device: tv | phone | computer | browser.
+CREATE TABLE IF NOT EXISTS plays (
+    song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+    at REAL NOT NULL,
+    device TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plays_song ON plays(song_id);
 """
 
 STEP_NAMES = ("download", "extract", "separate", "transcribe", "correct", "align")
@@ -214,6 +222,20 @@ class DB:
 
     def delete_song(self, song_id: str) -> None:
         self.write("DELETE FROM songs WHERE id=?", (song_id,))
+
+    def add_play(self, song_id: str, device: str, at: float | None = None) -> None:
+        self.write("INSERT INTO plays (song_id, at, device) VALUES (?, ?, ?)",
+                   (song_id, time.time() if at is None else at, device))
+
+    def plays(self) -> dict[str, tuple[int, float]]:
+        """Each played song's number of plays and when it was last played."""
+        rows = self.conn().execute(
+            "SELECT song_id, COUNT(*) AS n, MAX(at) AS last FROM plays GROUP BY song_id")
+        return {r["song_id"]: (r["n"], r["last"]) for r in rows}
+
+    def plays_since(self) -> float | None:
+        """When the first play was counted."""
+        return self.conn().execute("SELECT MIN(at) FROM plays").fetchone()[0]
 
     # steps ---------------------------------------------------------------------------
     def steps(self, song_id: str) -> list[dict[str, Any]]:

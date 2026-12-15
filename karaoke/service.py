@@ -230,10 +230,28 @@ class Service:
         return song
 
     def list_songs(self) -> list[dict[str, Any]]:
-        """All songs, newest first; those not ready yet come with their steps (progress)."""
-        return [s | {"steps": self.db.steps(s["id"])}
-                if s["status"] in ("queued", "processing", "error") else s
-                for s in self.db.songs()]
+        """All songs, newest first; those not ready yet come with their steps (progress). Each
+        with how often it was sung (plays) and when last (last_played, or None)."""
+        plays = self.db.plays()
+        out = []
+        for s in self.db.songs():
+            n, last = plays.get(s["id"], (0, None))
+            s |= {"plays": n, "last_played": last}
+            if s["status"] in ("queued", "processing", "error"):
+                s |= {"steps": self.db.steps(s["id"])}
+            out.append(s)
+        return out
+
+    PLAY_DEVICES = ("tv", "phone", "computer", "browser")
+
+    def record_play(self, song_id: str, device: str) -> dict[str, Any]:
+        """A song was sung (app.js counts it once it has played 30 s, or to its end)."""
+        song = self._song(song_id)
+        if device not in self.PLAY_DEVICES:
+            raise ServiceError(f"Unknown device: {device}", 400)
+        self.db.add_play(song["id"], device)
+        n, last = self.db.plays().get(song["id"], (0, None))
+        return {"id": song["id"], "plays": n, "last_played": last}
 
     def search(self, query: str, songs: list[dict[str, Any]] | None = None
                ) -> list[dict[str, Any]]:

@@ -397,6 +397,12 @@ filters included), and after the last one the first. Its name shows for a few se
 Settings → Display sets how it starts and how long to wait. It works on the web player and in
 the phone app too.
 
+**How often each song is sung:** a song counts as played once 30 seconds of it have played (or
+all of it, if it is shorter), on the computer, the phone app or the TV, so one opened by mistake
+doesn't count. Library → **Most played** lists the favourites first; **Least played** lists the
+songs never played first, the oldest first, for a cleanup. Each song shows how often it was
+played and when last. The web player's visitors aren't counted. Deleting a song deletes its count.
+
 **Playlists** (in the menu) are your own lists of songs. The Karaoke server keeps them, so the
 computer, the phone app and the TV app all have the same ones: a song added on the phone is in
 the playlist on the TV. Each device keeps a copy, so they still show (and can be changed) while
