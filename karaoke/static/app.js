@@ -3743,7 +3743,7 @@ async function viewTvLibrary() {
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
   const backs = [document.getElementById("back0"), document.getElementById("back1")];
   let alive = true, timer = null, lastKey = "", songs = [], playlists = [], backLayer = 0, heroId = null;
-  let perRow = 4, lines = [], backTimer = null, lastMove = 0;
+  let perRow = 4, backTimer = null, lastMove = 0;
   const listSeen = { text: "" };  // the song list as last read: unchanged, it isn't read again
   const last = sessionGet("lastSung");
   songEnded = false;
@@ -3836,7 +3836,7 @@ async function viewTvLibrary() {
   }
   function closeAdder() {
     adder.hidden = true; adder.innerHTML = "";
-    (rows.querySelector(`[data-id="${ADD_CARD.id}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+    pick(cardOf(ADD_CARD.id) || firstCard(), "auto");
   }
   function showNews(problem = "") {
     const el = document.getElementById("tvaNews");
@@ -3939,7 +3939,7 @@ async function viewTvLibrary() {
       filter.set(filter.language, singer.dataset.singer);
       closePicker();
       await load();
-      (rows.querySelector(".tvc:not(.add)") || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+      pick(firstCard(), "auto");
     } else if (k?.dataset.k) setPickQuery(pickQuery + k.dataset.k);
     else if (k?.dataset.do === "space") { if (pickQuery && !pickQuery.endsWith(" ")) setPickQuery(`${pickQuery} `); }
     else if (k?.dataset.do === "delete") setPickQuery([...pickQuery].slice(0, -1).join(""));
@@ -4051,37 +4051,106 @@ async function viewTvLibrary() {
     if (picking()) closePicker();
     else if (adding()) closeAdder();
     else if (finding()) closeFinder();
-    else if (scroller.parentElement.classList.contains("deep")) (rows.querySelector(".tvc:not(.add)") || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+    else if (scroller.parentElement.classList.contains("deep")) pick(firstCard());
     else return false;
     return true;
   };
 
   // As on Netflix: the selected song's name stays at the top, and the line of songs it is in is
-  // always in the same place under it; ▲ ▼ slide the lines by one (a GPU animation, as the
-  // style says), the first line of a list with its name. The lines far from the screen aren't
-  // drawn (content-visibility), so a thousand songs move as smoothly as ten.
+  // always in the same place under it; ▲ ▼ slide the lines by one, the first line of a list
+  // with its name.
+  //
+  // Like the TV's own home screen, the page only has the lines of cards near the selected one
+  // (WINDOW lines before it and after it), each where it belongs: a thousand songs are as quick
+  // to move through as ten, on a TV whose graphics chip can only just fill the screen 60 times
+  // a second. Moving is an animation of the graphics chip alone (transform): the lines slide,
+  // and one frame glides from the card that was selected to the new one.
+  const WINDOW = [2, 3];
+  let model = { sections: [], lines: [], where: new Map() };  // what the lines are and where
+  const shown = new Map(), heads = new Map();  // line / list number: its element in the page
+  const ring = () => document.getElementById("tvRing");
+  const made = (html) => { const tpl = document.createElement("template"); tpl.innerHTML = html.trim(); return tpl.content.firstElementChild; };
+  function render(at) {  // the lines around line `at` are in the page, and no others
+    const from = Math.max(0, at - WINDOW[0]), to = Math.min(model.lines.length - 1, at + WINDOW[1]);
+    for (const [i, el] of shown) if (i < from || i > to) { el.remove(); shown.delete(i); }
+    const lists = new Set();
+    for (let i = from; i <= to; i++) {
+      const ln = model.lines[i];
+      if (ln.first) lists.add(ln.section);
+      if (!shown.has(i)) {
+        const el = made(`<div class="tvl-grid tvl-cards tvl-at" data-i="${i}" style="top:${ln.top}px">${ln.cards.join("")}</div>`);
+        rows.insertBefore(el, ring()); shown.set(i, el);
+      }
+    }
+    for (const [s, el] of heads) if (!lists.has(s)) { el.remove(); heads.delete(s); }
+    for (const s of lists) if (!heads.has(s)) {
+      const el = made(`<div class="tvl-row tvl-at" style="top:${model.sections[s].top}px">${model.sections[s].head}</div>`);
+      rows.insertBefore(el, ring()); heads.set(s, el);
+    }
+  }
+  // The card of a song (the first, if it is in a playlist too), put in the page first.
+  const cardOf = (id) => {
+    const at = model.where.get(id);
+    if (at == null) return null;
+    render(at);
+    return shown.get(at).querySelector(`.tvc[data-id="${CSS.escape(id)}"]`);
+  };
+  // The first song, not "Add a new song" in front of it.
+  const firstCard = () => cardOf([...model.where.keys()].find((id) => id !== ADD_CARD.id) ?? ADD_CARD.id);
   function showRow(card, behavior) {
     const line = card.closest(".tvl-cards");
     if (!line) return;
+    const ln = model.lines[+line.dataset.i];
+    render(+line.dataset.i);
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-    const section = line.parentElement, first = section.querySelector(".tvl-cards") === line;
-    const y = Math.max(0, first ? section.offsetTop - 1.4 * rem : line.offsetTop - 1.2 * rem);
+    const y = Math.max(0, ln.first ? model.sections[ln.section].top - 1.4 * rem : ln.top - .7 * rem);  // the line before is just out of sight
     scroller.parentElement.classList.toggle("deep", y > 0);
+    const art = card.querySelector(".tvc-art"), frame = ring();
+    const still = behavior !== "smooth" || !frame.classList.contains("on");
     if (behavior !== "smooth") rows.style.transition = "none";
+    if (still) frame.style.transition = "none";
     rows.style.transform = `translate3d(0, ${-y}px, 0)`;
-    if (behavior !== "smooth") { void rows.offsetHeight; rows.style.transition = ""; }
+    frame.style.width = `${art.offsetWidth}px`; frame.style.height = `${art.offsetHeight}px`;
+    frame.style.transform = `translate3d(${art.offsetLeft}px, ${ln.top + art.offsetTop}px, 0)`;
+    frame.classList.add("on");
+    if (behavior !== "smooth" || still) { void rows.offsetHeight; rows.style.transition = ""; frame.style.transition = ""; }
   }
+  // Show a card and select it.
+  const pick = (card, behavior = "smooth") => { if (!card) return; showRow(card, behavior); card.focus({ preventScroll: true }); };
   // ◀ ▶ along the line, ▲ ▼ to the line before or after it (the next list's, past the last).
   function step(dir, el) {
-    const line = el.parentElement, cards = [...line.children], col = cards.indexOf(el);
+    const line = el.closest(".tvl-cards"), cards = [...line.children], col = cards.indexOf(el);
     if (dir === "left" || dir === "right") return cards[col + (dir === "left" ? -1 : 1)];
-    const to = lines[lines.indexOf(line) + (dir === "up" ? -1 : 1)];
-    if (!to) return dir === "up" ? findBtn : null;
-    return to.children[Math.min(col, to.children.length - 1)];
+    const to = +line.dataset.i + (dir === "up" ? -1 : 1);
+    if (to < 0) return findBtn;
+    if (to >= model.lines.length) return null;
+    render(to);
+    const next = shown.get(to).children;
+    return next[Math.min(col, next.length - 1)];
   }
-  // A list of songs as lines of cards, as many as fit across.
-  const inLines = (cards) => Array.from({ length: Math.ceil(cards.length / perRow) },
-    (_, i) => `<div class="tvl-grid tvl-cards">${cards.slice(i * perRow, (i + 1) * perRow).join("")}</div>`).join("");
+  // Where each list's name and each line of cards is, from the size of one of each.
+  function lay(groups) {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const probe = made(`<div class="tvl-probe"><div class="tvl-row">${groups[0].head}</div><div class="tvl-grid tvl-cards">${groups[0].cards[0] || ""}</div></div>`);
+    rows.append(probe);
+    const h2 = probe.querySelector("h2"), headH = h2.offsetHeight + parseFloat(getComputedStyle(h2).marginBottom);
+    const lineH = probe.querySelector(".tvl-cards").offsetHeight;
+    probe.remove();
+    const out = { sections: [], lines: [], where: new Map() };
+    let y = 1.4 * rem;
+    groups.forEach((g, s) => {
+      out.sections.push({ head: g.head, top: y });
+      const top = y + headH - 0.8 * rem;  // the line's padding: room for the frame
+      const n = Math.max(1, Math.ceil(g.cards.length / perRow));
+      for (let k = 0; k < n; k++) {
+        const i = out.lines.length;
+        out.lines.push({ section: s, first: k === 0, top: top + k * lineH, cards: g.cards.slice(k * perRow, (k + 1) * perRow) });
+        for (const id of g.ids.slice(k * perRow, (k + 1) * perRow)) if (!out.where.has(id)) out.where.set(id, i);
+      }
+      y = top + n * lineH + 2.4 * rem;
+    });
+    return out;
+  }
 
   async function load() {
     try {
@@ -4117,21 +4186,27 @@ async function viewTvLibrary() {
     const focusedId = (rows.contains(document.activeElement) && document.activeElement.dataset.id) || heroId || last;
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
-    rows.innerHTML = [
-      ...lists.map((p) => `<section class="tvl-row"><h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}</span></h2>${inLines(p.ready.map((x) => card(x, null, p.id)))}</section>`),
-      `<section class="tvl-row"><h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2>${inLines([...(WEB ? [] : [addCard]), ...ready.map((x) => card(x))])}</section>`,
-      busy.length ? `<section class="tvl-row"><h2>Being prepared</h2>${inLines(busy.map((x) => card(x)))}</section>` : "",
-    ].join("");
-    lines = [...rows.querySelectorAll(".tvl-cards")];
-    // Every line is as high as the first: the ones not drawn take that room (no jumps).
-    if (lines[0]) rows.style.setProperty("--line-h", `${lines[0].offsetHeight}px`);
-    // Start on a song, not on "Add a new song" in front of it.
-    const target = rows.querySelector(`[data-id="${focusedId}"]`) || (ready.length && rows.querySelector(".tvc:not(.add)")) || rows.querySelector(".tvc");
+    const all = [...(WEB ? [] : [ADD_CARD]), ...ready];
+    const groups = [
+      ...lists.map((p) => ({ head: `<h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}</span></h2>`,
+        cards: p.ready.map((x) => card(x, null, p.id)), ids: p.ready.map((x) => x.id) })),
+      { head: `<h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2>`,
+        cards: all.map((x) => (x === ADD_CARD ? addCard : card(x))), ids: all.map((x) => x.id) },
+      ...(busy.length ? [{ head: "<h2>Being prepared</h2>", cards: busy.map((x) => card(x)), ids: busy.map((x) => x.id) }] : []),
+    ];
+    rows.innerHTML = `<div class="tvl-ring" id="tvRing"></div>`;
+    shown.clear(); heads.clear();
+    model = lay(groups);
+    const target = (focusedId && cardOf(focusedId)) || firstCard();
     heroId = null;
-    if (!adding() && !finding() && !onFindBtn) target.focus({ preventScroll: true });
+    if (!target) return;
     showRow(target, "auto");
+    if (!adding() && !finding() && !onFindBtn) target.focus({ preventScroll: true });
     showHero(byId(target.dataset.id));
   }
+  // The lines are placed for one size of screen: a window made larger or smaller lays them out again.
+  let resized = null;
+  const relay = () => { clearTimeout(resized); resized = setTimeout(() => { lastKey = ""; load(); }, 200); };
 
   // Keep a card selected: when the TV app hands the page focus it can land on the row
   // container instead (Android WebView moves focus to the first focusable element).
@@ -4146,10 +4221,10 @@ async function viewTvLibrary() {
       return;
     }
     if (document.activeElement?.closest?.(".tvl-rows .tvc, .tvl-find")) return;
-    (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+    pick(cardOf(heroId) || firstCard());
   };
   scroller.addEventListener("focusin", (e) => {
-    if (e.target === findBtn || e.target === filterBtn) return;
+    if (e.target === findBtn || e.target === filterBtn) { document.getElementById("tvRing")?.classList.remove("on"); return; }
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
     showRow(c, "smooth");
@@ -4180,7 +4255,7 @@ async function viewTvLibrary() {
     if (!dir) return;
     e.preventDefault();
     if (el === findBtn || el === filterBtn) {
-      if (dir === "down") (rows.querySelector(`[data-id="${heroId}"]`) || rows.querySelector(".tvc"))?.focus({ preventScroll: true });
+      if (dir === "down") pick(cardOf(heroId) || firstCard());
       else if (dir === "left" && el === findBtn) filterBtn.focus({ preventScroll: true });
       else if (dir === "right" && el === filterBtn) findBtn.focus({ preventScroll: true });
       return;
@@ -4189,8 +4264,9 @@ async function viewTvLibrary() {
     // Held down, a key repeats faster than the lines can slide: one line at a time.
     if (e.repeat && performance.now() - lastMove < 110) return;
     const to = step(dir, el);
+    if (to === findBtn) { findBtn.focus({ preventScroll: true }); return; }
     if (to) lastMove = performance.now();
-    to?.focus({ preventScroll: true });
+    pick(to);
   };
   const loop = async () => { await load(); if (alive) timer = setTimeout(loop, listRefreshMs); };
   const screen = $app.firstElementChild;
@@ -4198,10 +4274,12 @@ async function viewTvLibrary() {
   function pause() {
     alive = false; clearTimeout(timer); clearInterval(clockTimer); stopListening(); ask.stop();
     document.removeEventListener("keydown", onKey); window.removeEventListener("focus", refocus);
+    window.removeEventListener("resize", relay);
   }
   function listen() {
     alive = true;
     document.addEventListener("keydown", onKey); window.addEventListener("focus", refocus);
+    window.addEventListener("resize", relay);
     stopListening = listenForSongs();
     clock.textContent = clockText();
     clockTimer = setInterval(() => { clock.textContent = clockText(); }, 15000);
@@ -4213,9 +4291,9 @@ async function viewTvLibrary() {
       songEnded = false;
       $app.replaceChildren(screen);
       listen();
-      const sung = sessionGet("lastSung"), card = sung && rows.querySelector(`.tvc[data-id="${sung}"]`);
+      const sung = sessionGet("lastSung"), card = sung && cardOf(sung);
       if (card && !adding() && !finding() && !picking()) {
-        card.focus({ preventScroll: true }); showRow(card, "auto"); showHero(byId(sung));
+        pick(card, "auto"); showHero(byId(sung));
       } else refocus();
       timer = setTimeout(loop, 400);  // what changed while the song played, once the screen is up
     },

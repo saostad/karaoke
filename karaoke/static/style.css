@@ -621,15 +621,13 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvl-clock { font-size: 1.6rem; font-weight: 600; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
 /* The title area stays; the lines of songs slide under it (app.js showRow). */
 .tvl-scroll { position: absolute; inset: 0; z-index: 2; overflow: hidden; }
-.tvl-view { position: absolute; top: 15.6rem; right: 0; bottom: 0; left: 0; overflow: hidden;
-  -webkit-mask-image: linear-gradient(transparent, #000 1.4rem); mask-image: linear-gradient(transparent, #000 1.4rem); }
+.tvl-view { position: absolute; top: 15.6rem; right: 0; bottom: 0; left: 0; overflow: hidden; }
 .tvl-head { position: relative; height: 17rem; }
 .tvl-hero { position: absolute; top: 6.8rem; left: 4rem; width: 62rem; }
 .tvl-eyebrow { display: flex; align-items: center; gap: .6rem; font-size: 1.05rem; font-weight: 700;
   letter-spacing: .14em; text-transform: uppercase; color: var(--tv-gold); }
 .tvl-title { margin: .3rem 0 0; font-size: 3rem; line-height: 1.25; font-weight: 800;
-  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
-  text-shadow: 0 .2rem 2rem rgb(0 0 0 / .5); }
+  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .tvl-line { display: flex; align-items: center; gap: 2.4rem; margin-top: .6rem; white-space: nowrap; }
 .tvl-meta { display: flex; gap: 1.4rem; font-size: 1.35rem; color: var(--tv-muted); }
 .tvl-meta span + span::before { content: "•"; margin-inline-end: 1.4rem; color: var(--tv-faint); }
@@ -641,26 +639,32 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvl-prep .bar, .tvc-busy .bar { flex: none; width: 12rem; height: .35rem; border-radius: 1rem;
   background: var(--tv-glass); overflow: hidden; }
 .tvl-prep .bar i, .tvc-busy .bar i { display: block; height: 100%; background: var(--tv-gold); border-radius: inherit; }
-.tvl-rows { --per-row: 4; position: relative; padding: 1.4rem 0 2rem; will-change: transform;
+/* Only the lines near the selected one are in the page, each at its place (app.js render). A key
+   press changes only what the graphics chip does by itself (transform, opacity): the lines and
+   the frame slide, and nothing is drawn again while they move. */
+.tvl-rows { --per-row: 4; position: relative; height: 100%; will-change: transform;
   transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
-/* A line of songs: drawn only near the screen. The padding keeps a selected (larger) card whole. */
-.tvl-grid.tvl-cards { padding-block: .8rem; content-visibility: auto; contain-intrinsic-size: auto var(--line-h, 18rem); }
-.tvl-row h2 + .tvl-cards { margin-top: -.8rem; }
+.tvl-at, .tvl-probe { position: absolute; left: 0; right: 0; }
+.tvl-probe { top: 0; visibility: hidden; }
+.tvl-grid.tvl-cards { padding-block: .8rem; }
+.tvl-ring { position: absolute; top: 0; left: 0; z-index: 3; border-radius: 1rem; pointer-events: none; opacity: 0;
+  box-shadow: inset 0 0 0 .28rem var(--tv-text), 0 1.4rem 3rem rgb(0 0 0 / .55), 0 0 2.4rem rgb(255 213 74 / .2);
+  will-change: transform; transition: transform .3s cubic-bezier(.2, .8, .2, 1), opacity .2s; }
+.tvl-ring.on { opacity: 1; }
 .tvl-row h2 { display: flex; justify-content: space-between; margin: 0 4rem 1.1rem; font-size: 1.35rem; font-weight: 700; color: var(--tv-muted); }
 .tvl-row h2 span { font-size: 1.15rem; font-weight: 600; }
-.tvl-row + .tvl-row { margin-top: 2.4rem; }
 .tvl-row h2 .tvl-pl { display: inline-flex; align-items: center; gap: .6rem; min-width: 0; font-size: inherit; font-weight: inherit; color: var(--tv-text); }
 .tvl-row h2 .tvl-pl .ic { flex: none; width: 1.5rem; height: 1.5rem; color: var(--tv-gold); }
 .tvl-grid { display: grid; grid-template-columns: repeat(var(--per-row), minmax(0, 1fr)); gap: 1.6rem 1.8rem; padding: 0 4rem; }
 .tvc { min-width: 0; display: flex; flex-direction: column; align-items: stretch;
   justify-content: flex-start; gap: 0; text-align: start; border-radius: 1rem; }
 .tvc-art { width: 100%; aspect-ratio: 16 / 9; border-radius: 1rem;
-  box-shadow: 0 .6rem 1.6rem rgb(0 0 0 / .45); transition: transform .18s var(--tv-ease), box-shadow .18s var(--tv-ease); }
+  box-shadow: 0 .6rem 1.6rem rgb(0 0 0 / .45); transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
 .tvc-art::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
-  box-shadow: inset 0 0 0 .1rem rgb(255 255 255 / .08); transition: box-shadow .18s; }
-.tvc:focus .tvc-art { transform: scale(1.06);
-  box-shadow: 0 1.4rem 3rem rgb(0 0 0 / .65), 0 0 2.4rem rgb(255 213 74 / .18); }
-.tvc:focus .tvc-art::after { box-shadow: inset 0 0 0 .28rem var(--tv-text); }
+  box-shadow: inset 0 0 0 .1rem rgb(255 255 255 / .08); }
+/* On the home screen the frame that glides is the selection (.tvl-ring); search results keep their own. */
+.tvs .tvc:focus .tvc-art { transform: scale(1.06); }
+.tvs .tvc:focus .tvc-art::after { box-shadow: inset 0 0 0 .28rem var(--tv-text); }
 .tvc-dur { position: absolute; right: .7rem; bottom: .7rem; padding: .1rem .6rem; border-radius: .4rem;
   font-size: .95rem; font-weight: 700; background: rgb(0 0 0 / .65); font-variant-numeric: tabular-nums; }
 .tvc-busy { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end;
@@ -669,10 +673,11 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvc.busy .tvc-art { filter: saturate(.6); }
 .tvc-title { margin-top: 1.1rem; font-size: 1.25rem; font-weight: 700; line-height: 1.3;
   display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
-  color: var(--tv-muted); transition: color .18s, transform .18s var(--tv-ease); }
-.tvc-sub { font-size: 1.05rem; color: var(--tv-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tvc:focus .tvc-title { color: var(--tv-text); transform: translateY(.5rem); }
-.tvc:focus .tvc-sub { transform: translateY(.5rem); }
+  color: var(--tv-muted); transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+.tvc-sub { font-size: 1.05rem; color: var(--tv-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+.tvc:focus .tvc-title { color: var(--tv-text); }
+.tvs .tvc:focus .tvc-title, .tvs .tvc:focus .tvc-sub { transform: translateY(.5rem); }
 .tvc.add .tvc-art { background: linear-gradient(135deg, rgb(167 139 250 / .28), rgb(167 139 250 / .1)); }
 .tvc.add .tvc-gen { font-size: 4.4rem; color: var(--tv-text); }
 
