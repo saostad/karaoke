@@ -604,7 +604,6 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 /* ---- library ---- */
 .tvl { position: fixed; inset: 0; overflow: hidden; }
 .tvl-back { position: absolute; top: 0; right: 0; width: 56rem; height: 31.5rem; transition: opacity .4s var(--tv-ease); }
-.tvl.deep .tvl-back { opacity: .25; }
 .tvl-backimg { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--tv-ease); }
 .tvl-backimg.on { opacity: 1; }
 .tvl-back::after { content: ""; position: absolute; inset: 0;
@@ -620,9 +619,10 @@ body.tv .tvl-find { display: flex; align-items: center; gap: .7rem; height: 3.2r
   font-size: 1.3rem; font-weight: 700; background: var(--tv-glass); transition: transform .15s var(--tv-ease), background .15s, color .15s; }
 body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); transform: scale(1.06); }
 .tvl-clock { font-size: 1.6rem; font-weight: 600; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
-/* Everything scrolls together, so more songs fit once you go down. */
-.tvl-scroll { position: absolute; inset: 0; z-index: 2; overflow-y: auto; scrollbar-width: none; }
-.tvl-scroll::-webkit-scrollbar { display: none; }
+/* The title area stays; the lines of songs slide under it (app.js showRow). */
+.tvl-scroll { position: absolute; inset: 0; z-index: 2; overflow: hidden; }
+.tvl-view { position: absolute; top: 15.6rem; right: 0; bottom: 0; left: 0; overflow: hidden;
+  -webkit-mask-image: linear-gradient(transparent, #000 1.4rem); mask-image: linear-gradient(transparent, #000 1.4rem); }
 .tvl-head { position: relative; height: 17rem; }
 .tvl-hero { position: absolute; top: 6.8rem; left: 4rem; width: 62rem; }
 .tvl-eyebrow { display: flex; align-items: center; gap: .6rem; font-size: 1.05rem; font-weight: 700;
@@ -641,7 +641,11 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvl-prep .bar, .tvc-busy .bar { flex: none; width: 12rem; height: .35rem; border-radius: 1rem;
   background: var(--tv-glass); overflow: hidden; }
 .tvl-prep .bar i, .tvc-busy .bar i { display: block; height: 100%; background: var(--tv-gold); border-radius: inherit; }
-.tvl-rows { --per-row: 4; padding-bottom: 2rem; }
+.tvl-rows { --per-row: 4; position: relative; padding: 1.4rem 0 2rem; will-change: transform;
+  transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+/* A line of songs: drawn only near the screen. The padding keeps a selected (larger) card whole. */
+.tvl-grid.tvl-cards { padding-block: .8rem; content-visibility: auto; contain-intrinsic-size: auto var(--line-h, 18rem); }
+.tvl-row h2 + .tvl-cards { margin-top: -.8rem; }
 .tvl-row h2 { display: flex; justify-content: space-between; margin: 0 4rem 1.1rem; font-size: 1.35rem; font-weight: 700; color: var(--tv-muted); }
 .tvl-row h2 span { font-size: 1.15rem; font-weight: 600; }
 .tvl-row + .tvl-row { margin-top: 2.4rem; }
