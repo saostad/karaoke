@@ -59,6 +59,7 @@ PLAYER_SETTINGS = (
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
     "record_autotune",
+    "record_noise",
 )
 
 

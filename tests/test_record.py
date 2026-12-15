@@ -73,6 +73,30 @@ def test_auto_tune_is_what_settings_offer():
     assert field.choices == config.TUNE_MODES and field.default == "off"
 
 
+def test_noise_choices_are_what_settings_offer():
+    assert run()["noise_modes"] == list(config.NOISE_MODES)
+    field = next(f for f in config.FIELDS if f.key == "record_noise")
+    assert field.choices == config.NOISE_MODES and field.default == "light"
+
+
+@pytest.mark.parametrize(("mode", "quieter", "cleaner"), [("light", 12, 2), ("strong", 18, 0)])
+def test_the_rooms_noise_is_taken_out_and_the_voice_kept(mode, quieter, cleaner):
+    got = run(noise={"rate": 48000, "mode": mode, "level": 0.01})["noise"]
+    assert got["pauses_db"] <= -quieter  # between the lines: the room is that much quieter
+    assert got["voice_snr_after"] > got["voice_snr_before"] + cleaner  # the voice: not worse
+    assert got["same_length"] and got["silent_kept"]
+
+
+def test_a_take_without_a_pause_is_left_as_it_is():
+    got = run(noise={"rate": 48000, "mode": "strong", "level": 0.01, "pauses": False})["noise"]
+    assert got["unchanged"] and got["notes"]["no_pause"]
+
+
+def test_the_noise_is_taken_out_before_the_notes_are_tuned():
+    got = run(noise={"rate": 44100, "mode": "light", "level": 0.01, "through": "work"})["noise"]
+    assert got["pauses_db"] <= -12 and got["same_length"]
+
+
 SONG = [[0.5, -1200], [0.6, -1000], [0.5, -900], [0.7, -700], [0.6, -500]]  # A3 B3 C4 D4 E4
 OUT_OF_TUNE = [[0.5, -1160], [0.6, -1035], [0.5, -875], [0.7, -745], [0.6, -470]]
 

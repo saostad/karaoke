@@ -9,6 +9,10 @@ let settingsCache = null;
 // TV mode: the Android TV app opens /?tv=1. Big focusable UI driven by the remote's D-pad.
 const TV = new URLSearchParams(location.search).has("tv");
 const PHONE_APP = !TV && "KaraokeTV" in window;  // in the Android app on a phone or tablet
+// A browser on a phone or tablet: it plays all its sound to one output, the one the phone chose.
+const ANDROID_BROWSER = !TV && !PHONE_APP && /Android/i.test(navigator.userAgent);
+const PHONE_BROWSER = ANDROID_BROWSER || (!TV && !PHONE_APP && (/iPad|iPhone|iPod/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)));
 if (TV) { document.body.classList.add("tv"); document.documentElement.classList.add("tv"); }
 // The web player (karaoke/web.py): these pages on a website, with the songs published there and
 // no Karaoke computer behind them. Only the songs and the player; web.js answers for the server.
@@ -2659,7 +2663,7 @@ class VideoSync {
 function headphonePanel(player, button, panel) {
   const saved = (k, dflt) => localStorageGet(`headphones.${k}`, dflt);
   const save = (k, v) => localStorageSet(`headphones.${k}`, v);
-  let closed = false, problem = "off", devices = [], queue = Promise.resolve(), mixId = null;
+  let closed = false, problem = "off", devices = [], queue = Promise.resolve(), mixId = null, asked = false;
   const unsupported = !navigator.mediaDevices
     ? `The browser only allows this on the computer that runs Karaoke: open it there with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>.`
     : !("setSinkId" in AudioContext.prototype) ? "This browser can't play to two outputs at once. Open Karaoke in Chrome or Edge." : "";
@@ -2712,6 +2716,7 @@ function headphonePanel(player, button, panel) {
   }
   // Chrome lists the outputs (and their names) only to pages that may use the microphone.
   async function allow() {
+    asked = true;
     try {
       const mic = await navigator.mediaDevices.getUserMedia({ audio: true });
       mic.getTracks().forEach((t) => t.stop());
@@ -2742,6 +2747,7 @@ function headphonePanel(player, button, panel) {
         ${id ? `<label>Volume <input type="range" data-hp="volume" min="0" max="100" value="${Math.round(Number(saved("volume", "1")) * 100)}"></label>
         <div class="hp-lead" title="If the headphones are behind the speakers (Bluetooth), play them earlier">Timing
           <span><button data-lead="-10">Later</button> <b>${lead(id)} ms</b> <button data-lead="10">Earlier</button></span></div>` : ""}`
+      : asked ? `<p>The browser doesn't list this device's sound outputs, so it can't play the song to two of them at once. The singer's headphones work in Chrome or Edge on a computer, with the headphones and the speakers both connected to it.</p>`
       : `<p>To find your headphones, the browser asks for the <b>microphone</b>: it shows sound outputs only to pages that may use it. Karaoke doesn't listen or record.</p>
         <button class="primary" data-hp-allow>Find my headphones</button>`}`;
   }
@@ -3179,22 +3185,144 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
   return { voice: out, notes: { sung: heard * HOP, notes, guided: guided * HOP, average_cents: heard ? moved / heard : 0, scale: whole } };
 }
 
-// Runs tuneVoice in its own thread, so the page keeps moving (about a second a song on a computer,
+// Takes the steady noise around the singer out of a take: the hiss and hum of the room, a fan,
+// traffic. The noise is what the quietest moments of the take sound like (between lines, where
+// the microphone hears only the room); each moment keeps of each pitch only what stands above
+// it. Light leaves a little of the room, so the voice stays natural; Strong leaves almost none.
+// Runs in its own thread with tuneVoice, so it too uses nothing from outside itself.
+const NOISE_MODES = {
+  off: { label: "Off" },
+  light: { label: "Light", desc: "Takes the steady noise of the room out (hum, hiss, a fan, traffic); your voice stays as it is." },
+  strong: { label: "Strong", desc: "Takes nearly all of it out, also between your lines. A soft voice can sound a little thinner." },
+};
+// job: { voice: Float32Array, rate, mode: "light" | "strong" }. Returns { voice, notes } where
+// voice is the take without the noise (same length) and notes says how loud the noise was.
+function quietVoice({ voice, rate, mode }) {
+  const N = 2 ** Math.round(Math.log2(rate * 0.043)), H = N / 2, B = N / 2 + 1;  // ~43 ms, half overlapping
+  const over = mode === "strong" ? 4 : 2.5, floor = mode === "strong" ? 0.05 : 0.15;  // floor: −26 / −16 dB
+  const SMOOTH = 0.6, RELEASE = 0.4;  // a pitch's power, and a gain falling, from frame to frame
+  // A radix-2 FFT in place on (re, im).
+  const bits = Math.log2(N), rev = new Uint32Array(N), cos = new Float64Array(N / 2), sin = new Float64Array(N / 2);
+  for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
+  for (let i = 0; i < N / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / N); sin[i] = Math.sin((2 * Math.PI * i) / N); }
+  function fft(re, im, inverse) {
+    for (let i = 0; i < N; i++) { const j = rev[i]; if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    const sign = inverse ? 1 : -1;
+    for (let size = 2; size <= N; size *= 2) {
+      const half = size / 2, step = N / size;
+      for (let a = 0; a < N; a += size) {
+        for (let j = 0; j < half; j++) {
+          const c = cos[j * step], sn = sign * sin[j * step], p = a + j, q = p + half;
+          const tr = re[q] * c - im[q] * sn, ti = re[q] * sn + im[q] * c;
+          re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+        }
+      }
+    }
+  }
+  const win = new Float64Array(N);  // √Hann both ways: at half overlap the two add up to exactly 1
+  for (let i = 0; i < N; i++) win[i] = Math.sqrt(0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+  const count = Math.ceil((voice.length + N) / H), first = -N + H;  // every sample in two frames
+  const re = new Float64Array(N), im = new Float64Array(N);
+  function load(f) {  // frame f, windowed, into re/im; false where nothing was sung (all zeros)
+    let any = false;
+    for (let i = 0, at = first + f * H; i < N; i++, at++) {
+      const v = at >= 0 && at < voice.length ? voice[at] : 0;
+      if (v !== 0) any = true;
+      re[i] = v * win[i]; im[i] = 0;
+    }
+    return any;
+  }
+  // The noise: the average spectrum of the quietest frames that have any sound (the quietest
+  // tenth, and those up to twice as loud: noise is never quite steady).
+  const energy = new Float64Array(count).fill(-1);
+  for (let f = 0; f < count; f++) {
+    let e = 0, any = false;
+    for (let i = 0, at = first + f * H; i < N; i++, at++) {
+      const v = at >= 0 && at < voice.length ? voice[at] : 0;
+      if (v !== 0) any = true;
+      e += v * v * win[i] * win[i];
+    }
+    if (any) energy[f] = e;
+  }
+  const heard = [...energy].filter((e) => e >= 0).sort((a, b) => a - b);
+  if (heard.length < 20) return { voice: voice.slice(), notes: { noise_db: null, frames: heard.length } };
+  const limit = heard[Math.max(1, Math.floor(heard.length * 0.1))];
+  // Sung without a pause: the quietest moments are the voice itself, not the room.
+  if (limit > heard[Math.floor(heard.length / 2)] * 0.1) return { voice: voice.slice(), notes: { noise_db: null, frames: 0, no_pause: true } };
+  const noise = new Float64Array(B);
+  let used = 0;
+  for (let f = 0; f < count; f++) {
+    if (energy[f] < 0 || energy[f] > 2 * limit || !load(f)) continue;  // the noise's own ups and downs too
+    fft(re, im, false);
+    for (let k = 0; k < B; k++) noise[k] += re[k] * re[k] + im[k] * im[k];
+    used++;
+  }
+  for (let k = 0; k < B; k++) noise[k] = noise[k] / used + 1e-20;
+  // Each frame: each pitch keeps what stands above the noise. A gain rises at once and falls
+  // over a few frames, and is smoothed with its neighbours, so what is left doesn't warble.
+  const out = new Float32Array(voice.length), gain = new Float64Array(B), was = new Float64Array(B).fill(1);
+  const level = new Float64Array(B);  // each pitch's power: rises a little slowly (noise flickers), falls fast
+  for (let f = 0; f < count; f++) {
+    if (energy[f] < 0 || !load(f)) { was.fill(1); level.fill(0); continue; }
+    fft(re, im, false);
+    for (let k = 0; k < B; k++) {
+      const p = re[k] * re[k] + im[k] * im[k];
+      level[k] = p >= level[k] ? SMOOTH * level[k] + (1 - SMOOTH) * p : Math.max(p, level[k] * 0.5);
+      const g = Math.max(floor, Math.sqrt(Math.max(0, 1 - (over * noise[k]) / (level[k] + 1e-20))));
+      gain[k] = g >= was[k] ? g : RELEASE * was[k] + (1 - RELEASE) * g;
+    }
+    for (let k = 0; k < B; k++) {
+      const g = (gain[Math.max(0, k - 1)] + 2 * gain[k] + gain[Math.min(B - 1, k + 1)]) / 4;
+      was[k] = gain[k];
+      re[k] *= g; im[k] *= g;
+      if (k > 0 && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; }
+    }
+    fft(re, im, true);
+    for (let i = 0, at = first + f * H; i < N; i++, at++) if (at >= 0 && at < out.length) out[at] += (re[i] / N) * win[i];
+  }
+  // What wasn't sung (a run of zeros) stays silent: the frames at its edges spread a little into it.
+  for (let i = 0; i < voice.length;) {
+    if (voice[i] !== 0) { i++; continue; }
+    let e = i;
+    while (e < voice.length && voice[e] === 0) e++;
+    if (e - i >= 64) out.fill(0, i, e);
+    i = e;
+  }
+  return { voice: out, notes: { noise_db: 10 * Math.log10(limit / N + 1e-20), frames: used } };
+}
+
+// What a take goes through before it is heard: the noise taken out, then the notes tuned.
+// job: { voice, rate, noise: NOISE_MODES key, mode: TUNE_MODES key, ref, ref_rate }.
+function workVoice(job) {
+  let voice = job.voice;
+  const notes = {};
+  if (job.noise && job.noise !== "off") {
+    const r = quietVoice({ voice, rate: job.rate, mode: job.noise });
+    voice = r.voice; notes.noise = r.notes;
+  }
+  if (job.mode && job.mode !== "off") {
+    const r = tuneVoice({ ...job, voice });
+    voice = r.voice; Object.assign(notes, r.notes);
+  }
+  return { voice, notes };
+}
+
+// Runs workVoice in its own thread, so the page keeps moving (about a second a song on a computer,
 // a few on a phone). Where a page can't start one, it runs here.
-let tuneUrl = null;
-function tuneInBackground(job) {
-  tuneUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE};\n${tuneVoice}\n`
-    + "onmessage = (e) => { try { const r = tuneVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
+let workUrl = null;
+function voiceInBackground(job) {
+  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE};\n${tuneVoice}\n${quietVoice}\n${workVoice}\n`
+    + "onmessage = (e) => { try { const r = workVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
   { type: "text/javascript" }));
   return new Promise((resolve, reject) => {
     let w;
-    try { w = new Worker(tuneUrl); } catch (e) {
-      console.warn("[karaoke] auto-tune runs in the page: this browser can't start a thread for it", { fallback: true, error: String(e) });
-      try { resolve(tuneVoice(job)); } catch (err) { reject(err); }
+    try { w = new Worker(workUrl); } catch (e) {
+      console.warn("[karaoke] the voice is worked on in the page: this browser can't start a thread for it", { fallback: true, error: String(e) });
+      try { resolve(workVoice(job)); } catch (err) { reject(err); }
       return;
     }
     w.onmessage = (e) => { w.terminate(); if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data); };
-    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || "the tuning stopped")); };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || "the work on the voice stopped")); };
     w.postMessage(job, [job.voice.buffer, ...(job.ref ? [job.ref.buffer] : [])]);
   });
 }
@@ -3250,6 +3378,15 @@ class VoiceTake {
     this.spans = out;
   }
   get sung() { return this.spans.reduce((sum, [a, b]) => sum + b - a, 0); }
+  get peak() {  // the loudest sample sung: about 0 when the microphone sent only silence
+    let top = 0;
+    for (const [a, b] of this.spans) {
+      for (let i = Math.floor(a * this.rate), e = Math.min(this.data.length, Math.ceil(b * this.rate)); i < e; i++) {
+        const v = Math.abs(this.data[i]); if (v > top) top = v;
+      }
+    }
+    return top;
+  }
   get first() { return this.spans[0]?.[0] ?? 0; }
   get last() { return this.spans.at(-1)?.[1] ?? 0; }
   // Auto-leveling gain so quiet phone mics and loud close mics both hit the studio vocal chain
@@ -3495,6 +3632,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const choice = {
     effect: VOICE_EFFECTS[saved("effect", "")] ? saved("effect", "") : cfg.record_effect,
     tune: TUNE_MODES[saved("tune", "")] ? saved("tune", "") : TUNE_MODES[cfg.record_autotune] ? cfg.record_autotune : "off",
+    noise: NOISE_MODES[saved("noise", "")] ? saved("noise", "") : NOISE_MODES[cfg.record_noise] ? cfg.record_noise : "off",
     amount: Number(saved("amount", cfg.record_effect_amount)),
     voice: Number(saved("voice", cfg.record_voice_volume)),
     shift: Number(saved("shift", "0")),  // ms: + plays the voice later
@@ -3508,6 +3646,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       ? `The browser lets a page use the microphone only over a secure connection. Record on the computer that runs Karaoke (open it with <b>Open Karaoke</b> in its menu, or at <code>http://localhost:${esc(location.port)}</code>), or on your Karaoke website.`
       : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
   let take = null, mic = null, pendingMic = null, stopTimer = null;
+  let usedMic = "", bluetoothMic = false;  // the browser's name for the microphone last recorded with
   let nativeBase = null, nativeLatency = 0, nativeStopDone = null;
   let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
@@ -3523,24 +3662,26 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const hearing = () => { mineOut.gain.value = !recording && (preview.playing || choice.hear) ? choice.voice / 100 : 0; };
   effect(); hearing();
   function again() { if (player.playing) ctl.seek(player.time); }  // the sound starts again with the change
-  // Auto-tune: the take as tuned, kept for the take as it is and the mode ({ key, data }), and
-  // the tuning under way ({ key, promise }).
+  // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
+  // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const tuneKey = () => `${take.version}:${choice.tune}`;
-  // The voice as it plays and downloads: tuned once that is ready.
+  const plain = () => choice.tune === "off" && choice.noise === "off";
+  const tuneKey = () => `${take.version}:${choice.noise}:${choice.tune}`;
+  // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
-    if (!take || choice.tune === "off") return take?.data;
+    if (!take || plain()) return take?.data;
     return tuned?.key === tuneKey() ? tuned.data : take.data;
   }
-  function voiceTuned() {  // resolves with the voice to download, tuned if asked for
-    if (!take || choice.tune === "off") return Promise.resolve(take?.data);
+  function voiceTuned() {  // resolves with the voice to download, worked on as asked
+    if (!take || plain()) return Promise.resolve(take?.data);
     const key = tuneKey();
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
-    const job = { voice: take.data.slice(), rate: take.rate, mode: choice.tune, ...tuningReference(player.buffers?.vocals) };
+    const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, mode: choice.tune,
+      ...(choice.tune === "off" ? {} : tuningReference(player.buffers?.vocals)) };
     const started = performance.now();
-    const promise = tuneInBackground(job).then(({ voice, notes }) => {
-      console.info("[karaoke] auto-tune", { mode: job.mode, ms: Math.round(performance.now() - started), ...notes });
+    const promise = voiceInBackground(job).then(({ voice, notes }) => {
+      console.info("[karaoke] voice worked on", { denoise: job.noise, tune: job.mode, ms: Math.round(performance.now() - started), ...notes });
       if (tuning?.key === key) tuning = null;
       if (closed || !take || tuneKey() !== key) return voiceNow();
       tuned = { key, data: voice };
@@ -3548,8 +3689,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       return voice;
     }, (e) => {
       if (tuning?.key === key) tuning = null;
-      report(e, "Auto-tune didn't work; your voice is as you sang it");
-      if (!closed && take && tuneKey() === key) { choice.tune = "off"; show(); }
+      report(e, "Your voice couldn't be cleaned up or tuned; it is as you sang it");
+      if (!closed && take && tuneKey() === key) { choice.tune = "off"; choice.noise = "off"; show(); }
       return take?.data;
     });
     tuning = { key, promise };
@@ -3557,7 +3698,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     return promise;
   }
   function setMine() {
-    if (take && choice.tune !== "off") voiceTuned();  // plays as sung until the tuned voice is ready
+    if (take && !plain()) voiceTuned();  // plays as sung until the worked-on voice is ready
     const was = preview.playing, at = preview.time;
     const data = voiceNow(), buffer = data ? take.toBuffer(player.ctx, data) : null;
     player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
@@ -3593,8 +3734,12 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     };
     previewRaf = requestAnimationFrame(step);
   }
+  // The page's sound reaches the speakers through the bridge's <audio> (see WebAudioBridge):
+  // the song's pause stops it, so the recording's own playback starts and stops it too.
+  const quiet = () => { if (!player.playing) player.bridge?.pause(); };
   function pausePreview() {
     preview.pause();
+    quiet();
     stopTick();
     hearing();
     syncPreviewUi();
@@ -3607,6 +3752,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     preview.setMix({ music: choice.what === "song", singer: player.gainV.gain.value });
     mineOut.gain.value = choice.voice / 100;
     try {
+      await player.bridge?.ensurePlaying();
       await preview.play();
       hearing();
       if (preview.playing) startTick();
@@ -3621,7 +3767,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (preview.playing) pausePreview(); else startPreview();
     return true;
   }
-  preview.onended = () => { stopTick(); hearing(); syncPreviewUi(); };
+  preview.onended = () => { quiet(); stopTick(); hearing(); syncPreviewUi(); };
   function hide() { panel.hidden = true; pausePreview(); }
   // The voice the microphone takes in now was sung this long ago.
   function late(m = mic) {
@@ -3706,6 +3852,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         const source = player.ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(player.ctx, "karaoke-taker"), hush = player.ctx.createGain();
         hush.gain.value = 0; source.connect(node); node.connect(hush); hush.connect(player.ctx.destination);  // the browser runs only what is heard
         const track = stream.getAudioTracks()[0], known = typeof track.getSettings().latency === "number" && "outputLatency" in player.ctx;
+        usedMic = track.label || ""; bluetoothMic = /bluetooth|airpods|buds|hands-?free|\bhfp\b/i.test(usedMic);
         if (!known && !guessed) {
           guessed = true;
           console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
@@ -3729,6 +3876,15 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       if (recording) stop();
     } finally { starting = false; }
   }
+  // Bluetooth earphones play in call sound while their microphone is on: the music sounds flat.
+  function bluetoothNote() {
+    if (PHONE_APP) return `<p class="muted small">The app records with the phone's own microphone, also when you wear Bluetooth earphones (so the music in them stays clear). Hold the phone close to your mouth, as you would a microphone: the room is heard less.</p>`;
+    if (PHONE_BROWSER) {
+      return `<p class="muted small">With Bluetooth earphones (like AirPods), the browser uses their microphone and the phone plays them in call sound while you record: the music sounds flatter until you stop.${ANDROID_BROWSER
+        ? " The Karaoke app for Android records with the phone's own microphone instead, so the music stays clear." : ""}</p>`;
+    }
+    return bluetoothMic ? `<div class="notice">This recording used the microphone of your Bluetooth earphones (${esc(usedMic)}), so they played in call sound while you recorded. To keep the music clear, choose the computer's own microphone in its sound settings.</div>` : "";
+  }
   function stop() {
     if (!recording) return;
     recording = false; stopping = true; player.taking = null; take.stopped(player.ctx.currentTime);
@@ -3743,10 +3899,13 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         release(m);
       }
       if (closed) return;
-      if (!take?.sung) {
+      const silent = take?.sung && take.peak < 1e-4;  // below −80 dB: the microphone gave nothing
+      if (!take?.sung || silent) {
+        if (silent) console.warn("[karaoke] recording: the microphone sent only silence", { sung: take.sung, label: usedMic });
         take = null; keep = true; setMine(); hearing();
         panel.hidden = false; show();
-        toast("Nothing was recorded. Check your microphone and try again.", "err");
+        toast(silent ? "The microphone sent only silence. Check that no other app (a call, a voice assistant) is using it, and try again."
+          : "Nothing was recorded. Check your microphone and try again.", "err");
         return;
       }
       setMine(); hearing();
@@ -3808,6 +3967,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         <p class="muted small">Sing along while the song plays: the microphone records your voice. Then listen to it here, add a studio sound and download it.</p>
         <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> The music comes from speakers: keep it out of the recording</label>
         <p class="muted small">Headphones give the clearest recording, as the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the original voice isn't recorded too.</p>
+        ${bluetoothNote()}
         <button class="primary" data-rec="start">${icon("record")} Start recording</button>`;
       return;
     }
@@ -3826,10 +3986,13 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       <p class="muted small rec-desc">${esc((VOICE_EFFECTS[choice.effect] || VOICE_EFFECTS.none).desc)}</p>
       <label>Auto-tune <select data-rec="tune">${Object.entries(TUNE_MODES).map(([k, x]) => option(k, x.label, choice.tune)).join("")}</select></label>
       ${choice.tune === "off" ? "" : `<p class="muted small rec-desc">${tuning ? "Tuning your voice to the song's notes…" : esc(TUNE_MODES[choice.tune].desc)}</p>`}
+      <label>Background noise <select data-rec="noise" aria-label="Take background noise out">${Object.entries(NOISE_MODES).map(([k, x]) => option(k, k === "off" ? "Keep" : `Take out: ${x.label}`, choice.noise)).join("")}</select></label>
+      ${choice.noise === "off" ? "" : `<p class="muted small rec-desc">${tuning && choice.tune === "off" ? "Taking the background noise out…" : esc(NOISE_MODES[choice.noise].desc)}</p>`}
       ${choice.effect === "none" ? "" : `<label class="rec-room" title="How much room, echo and doubling the voice pack adds">Room &amp; echo <input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"><b class="rec-amount">${choice.amount}%</b></label>`}
       <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
       <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
         <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
+      ${bluetoothMic ? bluetoothNote() : ""}
       ${guessed ? `<div class="notice">This browser doesn't tell how late its microphone is. If your voice is ahead of the music or behind it, move it with Timing.</div>` : ""}
       <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear my recording with the song</label>
       <div class="ex-row rec-actions">
@@ -3843,7 +4006,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const k = e.target.dataset.rec;
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
-    if (k === "tune") { choice.tune = e.target.value; save(k, choice.tune); setMine(); show(); }
+    if (k === "tune" || k === "noise") { choice[k] = e.target.value; save(k, choice[k]); setMine(); show(); }
     if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
   };
@@ -5201,7 +5364,7 @@ async function viewPlayer(id) {
         <button class="fs-btn" id="rec" title="Record your singing (R)" aria-label="Record your singing (R)" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}><span class="rec-dot"></span><span class="rec-label">REC</span></button>
         <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
           <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
-        <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP ? "hidden" : ""}>${icon("headphones")}</button>
+        <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}</button>
         <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
         <button class="auto-switch" id="auto"><span class="auto-track" aria-hidden="true"><i></i></span>Autoplay</button>
         <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>

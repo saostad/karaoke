@@ -451,7 +451,9 @@ switched all sound to the headphones when you connected them, choose the speaker
 **Audience**. Both are kept in time with each other; if Bluetooth headphones still sound late,
 press **Earlier**. It works in Chrome and Edge on the computer that runs Karaoke (open it with
 **Open Karaoke**). Chrome asks for the microphone, because it shows sound outputs only to pages
-that may use it; Karaoke doesn't listen.
+that may use it; Karaoke doesn't listen. Phones and tablets don't have it (the button isn't
+shown there): their browsers play all sound to the one output the phone chose, so they can't send
+the original voice to the headphones and the music to the speakers at once.
 
 ### Record your singing
 
@@ -477,6 +479,12 @@ while it records. Press **■** or R to stop. Then:
   note, the robotic pop sound; **Off** leaves your voice as sung. It takes about a second a song
   on a computer and a few on a phone, after the recording, and is on what you hear back and
   download.
+- **Background noise**: **Take out: Light** (the setting to start with) takes out the steady noise
+  around you (a room's hum and hiss, a fan, traffic) and leaves your voice as it is; **Strong**
+  takes nearly all of it out, also between your lines, and can make a soft voice a little
+  thinner; **Keep** leaves it. The noise is learned from the quiet moments of the recording
+  (between your lines), so a recording sung without any pause is left as it is. It is done
+  before auto-tune, takes a fraction of a second, and is on what you hear back and download.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
 - **Download** saves a WAV file: the song with your voice (and the original singer, as loud as
@@ -488,13 +496,24 @@ A recording stays in the browser only while that song is open, so download it to
 Karaoke asks before you leave a recording you haven't downloaded. Headphones give the cleanest
 recording, because the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the
 original voice isn't recorded too, and tick **The music comes from speakers** to have the browser
-take the music out (the voice gets a little less clear).
+take the music out (the voice gets a little less clear). If the microphone sends nothing but
+silence (another app, such as a call, is using it), Karaoke says so instead of keeping a silent
+recording.
+
+**Bluetooth earphones (AirPods and the like).** A Bluetooth earphone's microphone works only in
+the earphones' call mode, which carries call-quality sound both ways, so the music in them sounds
+flat and thin while it records. A phone's browser uses the earphones' microphone when they are
+connected, so on the web player the music changes while you record and comes back when you stop.
+The **Android app** records with the phone's own microphone instead, so the music in your
+earphones stays clear; hold the phone close to your mouth like a microphone, and the room is heard
+less (and **Background noise** takes out what is left). On a computer, choose its own microphone
+in the system's sound settings to keep the music clear.
 
 Browsers allow the microphone only on a secure page. That means the computer that runs Karaoke
 (**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android
 phone app** (which captures the microphone and saves WAV files to Downloads natively). It isn't
 available when opening the computer's plain HTTP address in another device's browser.
-Settings → Recording sets the effect, effect amount, auto-tune and voice volume a new recording
+Settings → Recording sets the effect, effect amount, auto-tune, background noise and voice volume a new recording
 starts with.
 Each browser remembers what you last chose.
 

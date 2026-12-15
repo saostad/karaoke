@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -196,7 +196,42 @@ const out = {};
     };
   }
 
+  if (job.noise) {
+    // A voice that sings lines with pauses between them (a tone with harmonics, rising and
+    // falling), in a room's steady noise: hiss, rumble and a 100 Hz hum.
+    const { rate, mode, level, pauses = true } = job.noise, n = rate * 12;
+    let seed = 7, rumble = 0;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1;
+    const voice = new Float32Array(n), room = new Float32Array(n);
+    let phase = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / rate, sung = !pauses || t % 2 < 1.4;
+      phase += (2 * Math.PI * 220 * 2 ** (Math.sin(t * 3) / 6)) / rate;
+      const env = sung ? Math.min(1, (t % 2) * 20, (1.4 - (t % 2)) * 20) || 1 : 0;
+      voice[i] = 0.25 * env * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase));
+      rumble = 0.98 * rumble + 0.02 * rnd();
+      room[i] = level * (0.6 * rnd() + 4 * rumble + 0.3 * Math.sin((2 * Math.PI * 100 * i) / rate));
+    }
+    const lead = rate, mixed = new Float32Array(n + 2 * lead);  // not sung before and after: zeros
+    for (let i = 0; i < n; i++) mixed[lead + i] = voice[i] + room[i];
+    const started = Date.now(), got = (job.noise.through === "work" ? workVoice : quietVoice)(
+      job.noise.through === "work" ? { voice: mixed.slice(), rate, noise: mode, mode: "off" } : { voice: mixed.slice(), rate, mode });
+    const power = (x, keep) => { let s = 0, c = 0; for (let i = 0; i < n; i++) if (keep(i / rate)) { s += x[lead + i] ** 2; c++; } return s / Math.max(1, c); };
+    const between = (t) => t % 2 > 1.5 && t % 2 < 1.9, within = (t) => t % 2 > 0.1 && t % 2 < 1.3;
+    let err = 0, sig = 0, errIn = 0;
+    for (let i = 0; i < n; i++) if (within(i / rate)) { sig += voice[i] ** 2; err += (got.voice[lead + i] - voice[i]) ** 2; errIn += room[i] ** 2; }
+    const db = (x) => Math.round(10 * Math.log10(x + 1e-30) * 10) / 10;
+    out.noise = {
+      pauses_db: pauses ? db(power(got.voice, between) / power(mixed, between)) : null,
+      voice_snr_before: db(sig / errIn), voice_snr_after: db(sig / err),
+      unchanged: got.voice.every((v, i) => v === mixed[i]),
+      silent_kept: got.voice.subarray(0, lead).every((v) => v === 0) && got.voice.subarray(lead + n).every((v) => v === 0),
+      same_length: got.voice.length === mixed.length, notes: got.notes.noise || got.notes, ms: Date.now() - started,
+    };
+  }
+
   out.effects = Object.keys(VOICE_EFFECTS);
+  out.noise_modes = Object.keys(NOISE_MODES);
   out.tune_modes = Object.keys(TUNE_MODES);
   console.log(JSON.stringify(out));
 })();

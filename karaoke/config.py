@@ -42,6 +42,7 @@ RESTYLED = {"waves": "aurora", "bars": "glow", "ring": "pulse"}
 # The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
 VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "none")
 TUNE_MODES = ("off", "natural", "strong")  # auto-tune: static/app.js TUNE_MODES
+NOISE_MODES = ("off", "light", "strong")  # background noise taken out: static/app.js NOISE_MODES
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
                 "genius.com", "lyricstranslate.com", "navahang.com")
@@ -480,6 +481,12 @@ FIELDS: tuple[Field, ...] = (
           "pop sound); off = as sung. The notes are the ones the original singer sings, so a "
           "song's quarter tones stay. Each browser remembers what was last picked in the ● "
           "panel.", choices=TUNE_MODES, group="Recording"),
+    Field("record_noise", "Take background noise out of recordings", "light", "choice",
+          "Starting choice for the steady noise around the singer (a room's hum and hiss, a "
+          "fan, traffic): light = taken out, the voice stays natural; strong = nearly all of it "
+          "out, also between lines; off = kept. The noise is learned from the quiet moments of "
+          "each recording. Each browser remembers what was last picked in the ● panel.",
+          choices=NOISE_MODES, group="Recording"),
     Field("record_effect_amount", "Effect amount (%)", 100, "int",
           "How much room and echo the effect adds at first; the ● panel's Room & echo "
           "changes it. 0 = only the clearer, even voice.",
