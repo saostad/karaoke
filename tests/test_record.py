@@ -148,7 +148,8 @@ def test_natural_keeps_the_vibrato_and_strong_holds_the_note():
     assert strong["swing_after"] < strong["swing_before"] * 0.25
 
 
-WRONG = [[0.5, -1200 + 380], [0.6, -1000 - 420], [0.5, -900 + 330], [0.7, -700 - 500], [0.6, -500 + 300]]
+WRONG = [[0.5, -1200 + 380], [0.6, -1000 - 420], [0.5, -900 + 330], [0.7, -700 - 500],
+         [0.6, -500 + 300]]  # SONG sung 3 to 5 semitones off
 
 
 def test_follow_the_melody_puts_even_a_wrong_note_on_the_singers_note():
@@ -165,7 +166,8 @@ def test_follow_keeps_the_singers_own_octave():
 
 
 def test_a_harmony_sings_a_third_above():
-    got = run(tune={"rate": 48000, "notes": OUT_OF_TUNE, "ref": SONG, "mode": "follow", "harmony": True})["tune"]
+    got = run(tune={"rate": 48000, "notes": OUT_OF_TUNE, "ref": SONG, "mode": "follow",
+                    "harmony": True})["tune"]
     gaps = [h - a for h, a in zip(got["harmony"], got["after"], strict=True)]
     assert all(290 <= g <= 410 for g in gaps), gaps
 
