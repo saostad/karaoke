@@ -405,8 +405,10 @@ visitor's own, kept in their browser. Add a song with **＋** next to it (Librar
 the player, where you tick the playlists it goes in or name a new one. On the TV, the playlist
 button in the player's controls does the same with the remote (▲ ▼ and OK), and each playlist is
 a row of its songs on the TV's home screen. A playlist plays from the top or shuffled,
-and autoplay goes on down it; its songs can be moved up and down or taken out, and the playlist
-renamed or deleted. A song the library no longer has stays in the list as not available.
+and autoplay goes on down it; its songs can be moved up and down, and the playlist renamed or
+deleted. **✕** next to a song asks: take it out of this playlist only (it stays in the library),
+or delete it from the library, which also takes it out of every playlist. A song deleted
+elsewhere stays in the list as not available.
 
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
 and only the next lines stay, dimmed (both times are in Settings → Display).

@@ -905,7 +905,7 @@ async function viewPlaylist(id) {
           <div class="song-acts">
             <button class="icon-btn" data-move="-1" ${i ? "" : "disabled"} title="Move up" aria-label="Move up">↑</button>
             <button class="icon-btn" data-move="1" ${i < songs.length - 1 ? "" : "disabled"} title="Move down" aria-label="Move down">↓</button>
-            <button class="icon-btn danger" data-remove title="Take out of the playlist" aria-label="Take out of the playlist">✕</button>
+            <button class="icon-btn danger" data-remove title="Remove…" aria-label="Remove…">✕</button>
           </div></div>`).join("")
         || `<div class="card muted">No songs yet. Add some with ${icon("add")} next to a song in <a href="#/library">Library</a> or <a href="#/search">Search</a>, or in the player.</div>`}</div>`;
     if (renaming) {
@@ -936,12 +936,51 @@ async function viewPlaylist(id) {
       const j = i + Number(btn.dataset.move);
       [songs[i], songs[j]] = [songs[j], songs[i]];
       save((x) => { [x.songs[i], x.songs[j]] = [x.songs[j], x.songs[i]]; });
-    } else {
-      songs.splice(i, 1);
-      save((x) => { x.songs.splice(i, 1); });
-    }
+    } else if (WEB || songs[i].gone) takeOut(i);  // nothing to delete in the library here
+    else askRemove(i);
     draw();
   };
+  const takeOut = (i) => {
+    songs.splice(i, 1);
+    save((x) => { x.songs.splice(i, 1); });
+  };
+  // ✕: out of this playlist only, or out of the library (and so out of every playlist).
+  function askRemove(i) {
+    const song = songs[i];
+    document.querySelector("dialog.pl-dialog")?.remove();
+    const dlg = document.createElement("dialog");
+    dlg.className = "pl-dialog";
+    dlg.innerHTML = `<form method="dialog">
+      <h3>Remove this song?</h3>
+      <div class="muted small pl-song" dir="auto">${esc(song.title)}${song.artist ? ` · ${esc(song.artist)}` : ""}</div>
+      <div class="pl-remove">
+        <button value="playlist" class="primary">Take out of “${esc(p.name)}”<span>It stays in the library and in other playlists.</span></button>
+        <button value="library" class="danger">Delete from the library<span>Gone from Karaoke on every device and from every playlist. Your original file in the inbox is kept.</span></button>
+      </div>
+      <div class="pl-foot"><span></span><button value="">Cancel</button></div>
+    </form>`;
+    dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });  // outside the box
+    dlg.addEventListener("close", async () => {
+      dlg.remove();
+      const at = songs.indexOf(song);  // the list may have changed meanwhile
+      if (at < 0) return;
+      if (dlg.returnValue === "playlist") { takeOut(at); draw(); return; }
+      if (dlg.returnValue !== "library") return;
+      try {
+        const res = await api(`/api/songs/${song.id}`, { method: "DELETE" });
+        if (res.warning) toast(res.warning, "err");
+        else toast(`“${song.title}” was deleted from the library.`);
+      } catch (e) { report(e, "Could not delete the song"); return; }
+      for (const list of playlistsGet()) {
+        if (list.songs.some((x) => x.id === song.id)) playlistUpdate(list.id, (x) => { x.songs = x.songs.filter((r) => r.id !== song.id); });
+      }
+      p = playlistsGet().find((x) => x.id === id) || p;
+      songs = songs.filter((s) => s.id !== song.id);
+      draw();
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+  }
   draw();
 }
 

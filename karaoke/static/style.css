@@ -906,6 +906,12 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
 .pl-new button { flex: none; }
 .pl-new[hidden] { display: none; }
 .pl-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/* ✕ on a playlist's song: out of the playlist, or out of the library */
+.pl-remove { display: flex; flex-direction: column; gap: 8px; }
+.pl-remove button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px;
+  text-align: start; font-weight: 700; }
+.pl-remove button span { font-size: 12.5px; font-weight: 400; color: var(--muted); }
+.pl-remove button.primary span { color: rgb(255 255 255 / .8); }
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .pl-card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--radius); color: inherit;
   background: rgb(255 255 255 / .035); border: 1px solid rgb(255 255 255 / .06); }
