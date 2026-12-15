@@ -498,7 +498,7 @@ def test_the_singers_pictures_are_published_and_served():
 def test_what_publishing_sends_the_website_takes(library):
     """Every file web.py publishes has a name the website (worker.js) accepts."""
     files, catalog, _ = web.songs_files(library)
-    published = re.search(r"const PUBLISHED = /(.+)/;", WORKER.read_text()).group(1)
+    published = re.search(r"const PUBLISHED = /(.+)/;", WORKER.read_text(encoding="utf-8")).group(1)
     pattern = re.compile(published.replace("\\/", "/"))
     assert [f.key for f in [*files, catalog] if not pattern.fullmatch(f.key)] == []
 
