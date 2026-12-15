@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, HELP_SINGER } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, HELP_SINGER };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -270,7 +270,6 @@ const out = {};
     out.timing = { theirs: theirs.map((t) => Math.round(t * 1000)), starts, notes: got.notes, same_length: got.voice.length === phrase(rate, mine).length };
   }
 
-  out.help_singer = HELP_SINGER;
   out.effects = Object.keys(VOICE_EFFECTS);
   out.noise_modes = Object.keys(NOISE_MODES);
   out.tune_modes = Object.keys(TUNE_MODES);

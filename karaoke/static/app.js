@@ -3086,8 +3086,7 @@ const TUNE_RATE = 12000;
 // Help me sing: for a singer who isn't sure of their voice. Every note follows the original
 // singer's melody, each line starts with theirs, a soft harmony sings along, the forgiving Soft &
 // Full pack is used and the original singer stays faintly under the voice (at least this loud).
-const HELP_SINGER = 0.25;
-const HELP_DESC = "For when your voice needs help: every note follows the original singer's melody, each line starts with theirs, a soft harmony sings along, the Soft & Full pack smooths your voice and the original singer stays faintly under it.";  // the voices are listened to at about this rate for their notes
+const HELP_DESC = "For when your voice needs help: every note follows the original singer's melody, each line starts with theirs, a soft harmony sings along and the Soft & Full pack smooths your voice.";  // the voices are listened to at about this rate for their notes
 // job: { voice: Float32Array (the take, rate), rate, ref: Float32Array (the original singer, mono,
 // ref_rate ≈ TUNE_RATE), ref_rate, mode: "natural" | "strong" | "follow", harmony: also a second
 // voice a third above }. Returns { voice, harmony, notes } where voice is the tuned take (same
@@ -4218,7 +4217,6 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help;
   const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
   // Help me sing keeps the original singer under the voice in what is heard back and downloaded.
-  const singerLevel = (v = player.gainV.gain.value) => (choice.help ? Math.max(HELP_SINGER, v) : v);
   // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
     if (!take || plain()) return take?.data;
@@ -4256,7 +4254,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const data = voiceNow(), buffer = data ? take.toBuffer(player.ctx, data) : null;
     player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
     preview.setTake(take, player.buffers, {
-      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: singerLevel(),
+      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
     });
     effect();
     again();
@@ -4302,7 +4300,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (player.playing) ctl.pause();
     player.gainAll.gain.cancelScheduledValues(0);
     player.gainAll.gain.setValueAtTime(1, player.ctx.currentTime);
-    preview.setMix({ music: choice.what === "song", singer: singerLevel() });
+    preview.setMix({ music: choice.what === "song", singer: player.gainV.gain.value });
     mineOut.gain.value = choice.voice / 100;
     try {
       await player.bridge?.ensurePlaying();
@@ -4487,7 +4485,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     try {
       const data = await voiceTuned();
       const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
-        voice: choice.voice / 100, singer: singerLevel(), music: choice.what === "song" });
+        voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
       const name = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}`;
       if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
         // The phone app makes it small itself (an .m4a) on the way to Downloads.
@@ -4583,7 +4581,6 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         choice.noise = NOISE_MODES[was.noise] ? was.noise : choice.noise;
       }
       for (const key of ["tune", "effect", "noise"]) save(key, choice[key]);
-      preview.setMix({ singer: singerLevel() });
       setMine(); show();
     }
     if (k === "sensitivity") { choice.sensitivity = Number(e.target.value); save(k, choice.sensitivity); setMine(); show(); }  // when let go
@@ -4649,7 +4646,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     keyChanged: () => show(),
     togglePreview,
     pausePreview,
-    setSinger: (v) => preview.setMix({ singer: singerLevel(v) }),
+    setSinger: (v) => preview.setMix({ singer: v }),
     // The song is over: a recording stops, and one that isn't downloaded keeps the player open.
     ended: () => {
       if (recording) { stop(); return true; }

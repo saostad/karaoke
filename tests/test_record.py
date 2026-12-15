@@ -180,10 +180,9 @@ def test_each_line_is_moved_to_start_with_the_original_singer(lines):
     assert got["notes"]["moved"] == 3
 
 
-def test_help_me_sing_is_a_setting_and_keeps_the_singer_under_the_voice():
+def test_help_me_sing_is_a_setting():
     field = next(f for f in config.FIELDS if f.key == "record_help")
     assert field.kind == "bool" and field.default is False
-    assert 0.15 <= run()["help_singer"] <= 0.4
 
 
 def paths(got, a, b, seen=()):

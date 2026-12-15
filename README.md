@@ -497,9 +497,9 @@ while it records. Press **■** or R to stop. Then:
   download.
 - **✨ Help me sing** is for when your voice needs help. One switch turns on **Follow the
   melody**, moves each line you sing to start where the original singer starts it (up to 0.4 s,
-  by the lyrics' lines), adds a soft harmony a third above you, uses **Soft & Full**, takes the
-  background noise out, and keeps the original singer faintly under your voice (at least 25%) in
-  what you hear back and download. Turning it off brings back the choices you had.
+  by the lyrics' lines), adds a soft harmony a third above you, uses **Soft & Full** and takes the
+  background noise out. The original singer stays as loud as 🎤 Singer says. Turning it off brings
+  back the choices you had.
 - **Background noise** takes out what isn't you. **Take out: Light** (the setting to start with)
   turns it down and keeps your voice natural; **Strong** takes it out entirely, so there is silence
   between your lines; **Keep** leaves the recording as it is. Two kinds of noise go:
