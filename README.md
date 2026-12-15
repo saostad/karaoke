@@ -540,8 +540,11 @@ Karaoke asks before you leave a recording you haven't downloaded. Headphones giv
 recording, because the microphone hears only you.
 
 With speakers, tick **Reduce music picked up by the mic** before recording.
-This requests device echo cancellation. In the original key, Karaoke also compares the mic
-track with the music it played and reduces matching sound before noise removal and tuning.
+In the original key, Karaoke records the mic without requesting device echo cancellation.
+It can then compare the mic track with the music it played and reduce matching sound
+before noise removal and tuning. Toggle the same box after recording to compare both
+versions of the same take. With Key changed, the checkbox requests device echo cancellation
+during recording instead, so it cannot be undone afterwards.
 It can miss distorted sound or room reflections. Turn **Singer** down to 0 for less spill.
 To check the result, select **Audio → My voice only** after recording. **Song + my voice**
 adds the full backing track to the mix for playback and download.

@@ -39,6 +39,18 @@ def test_the_voice_lands_where_it_was_sung_in_the_song():
     assert got["spans"] == [[5.1, 5.2]] and got["first"] == 5.1 and got["last"] == 5.2
 
 
+@pytest.mark.parametrize("source", ["android", "browser"])
+def test_capture_stays_contiguous_when_output_latency_changes(source):
+    got = run(clock=source)["clock"]
+    assert got["contiguous"]
+    assert len(got["spans"]) == 1
+    assert got["spans"][0] == pytest.approx([0.9, 0.9 + got["length"] / 48000])
+    # A new mic session uses the new latency estimate.
+    first = round(got["now"] * 48000) - 4096 if source == "android" else 96000
+    assert got["next"] == first - 7680
+    assert got["invalid"] == pytest.approx(0.06)
+
+
 def test_pausing_and_moving_in_the_song_keeps_each_part_in_its_place():
     got = take({"started": [10, 5]}, {"stopped": 11},  # the song's 5…6 s, then a pause
                {"started": [12, -8]},  # moved: its 20th second plays at context time 12

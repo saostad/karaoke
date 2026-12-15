@@ -5,12 +5,40 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicGain, MicMeter, mixOutput, backingGain } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicGain, MicMeter, mixOutput, backingGain };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixOutput, backingGain } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, micClock, MicGain, MicMeter, mixOutput, backingGain };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
 (async () => {
+  if (job.clock) {
+    const native = job.clock === "android", rate = 48000, count = 4096;
+    const ctx = { currentTime: 2 + count / rate, sampleRate: rate, baseLatency: 0.01, outputLatency: 0.04 };
+    const { frameAt } = micClock(ctx, 0.02, 0.03, native ? rate : 0);
+    const take = new VoiceTake(4, rate);
+    take.started(1, 1);
+    // Audio delivery and the reported speaker latency vary. The microphone
+    // sample indices stay consecutive, including the short final block.
+    const expected = [];
+    for (let i = 0; i < 24; i++) {
+      const n = i === 23 ? 800 : count;
+      const samples = new Float32Array(n).fill((i + 1) / 32);
+      const frame = frameAt((native ? 0 : 2 * rate) + i * count, n);
+      take.add(frame, samples, 0);
+      expected.push(...samples);
+      ctx.currentTime += i % 2 ? 0.02 : 0.15;
+      ctx.outputLatency = i % 2 ? 0.1 : 0;
+    }
+    const offset = 43200;  // 2 s minus 100 ms total delay minus 1 s song start
+    out.clock = {
+      contiguous: expected.every((x, i) => take.data[offset + i] === x),
+      spans: take.spans, length: expected.length,
+      next: micClock(ctx, 0.02, 0.03, native ? rate : 0).frameAt(native ? 0 : 2 * rate, count),
+      invalid: micClock({ ...ctx, outputLatency: 16.97 }, 0.02, 0.03, native ? rate : 0).delay,
+      now: ctx.currentTime,
+    };
+  }
+
   if (job.speakers) {
     const { rate, delay, enabled, leak } = job.speakers;
     let seed = 71;

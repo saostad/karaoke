@@ -4378,6 +4378,27 @@ class TakePreview {
   }
 }
 
+// Anchor a microphone stream once. Re-reading outputLatency on every block
+// moves already consecutive samples apart or writes over the previous block.
+// AudioWorklet frames already use the context clock. Android counts from zero,
+// so align the end of its first block with the context time at delivery.
+function micClock(ctx, inputLatency, keyDelay, nativeRate = 0) {
+  const rate = nativeRate || ctx.sampleRate;
+  // Some WebViews report several seconds of output latency. An invalid
+  // estimate would discard the start of the take even if it never changed.
+  const valid = (s) => Number.isFinite(s) && s >= 0 && s <= 1 ? s : 0;
+  const delay = valid(ctx.baseLatency) + valid(ctx.outputLatency) + inputLatency + keyDelay;
+  let origin = null;
+  const frameAt = (index, count) => {
+    if (origin === null) {
+      const base = nativeRate ? Math.round(ctx.currentTime * rate) - index - count : 0;
+      origin = base - Math.round(delay * rate);
+    }
+    return origin + index;
+  };
+  return { frameAt, delay };
+}
+
 // Both capture paths own their incoming Float32 chunks. Ramp changes over 10 ms
 // to avoid clicks. Keep floating-point headroom until the final mix.
 class MicGain {
@@ -4485,7 +4506,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       : !window.AudioWorkletNode ? "This browser can't record here. Open Karaoke in Chrome, Edge, Firefox or Safari." : "";
   let take = null, mic = null, pendingMic = null, stopTimer = null;
   let usedMic = "", bluetoothMic = false;
-  let nativeBase = null, nativeLatency = 0, nativeStopDone = null;
+  let nativeStopDone = null;
   let recording = false, starting = false, stopping = false, busy = false, keep = true, guessed = false, closed = false;
   // The recording plays through: mineIn → the effect → mineOut → the speakers.
   const mineIn = player.ctx.createGain(), mineOut = player.ctx.createGain();
@@ -4507,8 +4528,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help && !take?.speakerMix;
-  const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
+  const cleanSpeakers = () => choice.echo && !!take?.speakerMix;
+  const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help && !cleanSpeakers();
+  const tuneKey = () => `${take.version}:${cleanSpeakers()}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
   // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
     if (!take || plain()) return take?.data;
@@ -4519,7 +4541,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const key = tuneKey(), source = take;
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
-    const job = { voice: take.data.slice(), speakers: take.speakerReferences(player.buffers), rate: take.rate,
+    const job = { voice: take.data.slice(), speakers: cleanSpeakers() ? take.speakerReferences(player.buffers) : [], rate: take.rate,
       noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
       timing: choice.help, harmony: choice.help && choice.tune !== "off", lines: choice.help ? ctl.lines?.() || [] : [], key: (take.key || 0) * 100,
       ...(choice.tune === "off" && !choice.help ? {} : tuningReference(player.buffers?.vocals)) };
@@ -4610,7 +4632,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       report(e, "Playback failed");
     }
   }
-  const checkingSpeakers = () => take?.speakerMix && tuning?.key === tuneKey() && !preview.playing;
+  const checkingSpeakers = () => cleanSpeakers() && tuning?.key === tuneKey() && !preview.playing;
   function togglePreview() {
     if (panel.hidden || !take || recording || stopping) return false;
     if (checkingSpeakers()) return true;
@@ -4619,12 +4641,6 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   }
   preview.onended = () => { quiet(); stopTick(); hearing(); syncPreviewUi(); };
   function hide() { panel.hidden = true; pausePreview(); }
-  // The voice the microphone takes in now was sung this long ago.
-  function late(m = mic) {
-    const track = m?.stream.getAudioTracks()[0];
-    return (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + (track?.getSettings().latency || 0) - (player.headphones?.lead || 0)
-      + player.keyDelay;  // the music is heard this much later in another key
-  }
   function release(m) {
     if (!m) return;
     m.node.port.onmessage = null;
@@ -4660,12 +4676,12 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   const beforeUnload = (e) => { if (take && !keep) e.preventDefault(); };
   window.addEventListener("beforeunload", beforeUnload);
 
-  function capture(frame, samples, latency) {
+  function capture(frame, samples) {
     if (!take) return;
     const clipped = micGain.apply(samples, take.rate);
     if (recording && player.playing) meter.read(samples, performance.now(), clipped);
     // Also accept buffered samples after stop.
-    take.add(frame, samples, latency, micGain.target, matchSpeakers ? player.gainV.gain.value : null);
+    take.add(frame, samples, 0, micGain.target, matchSpeakers ? player.gainV.gain.value : null);
   }
 
   async function start() {
@@ -4679,6 +4695,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     starting = true;
     const output = soundOutput(), headphones = output === "bluetooth" || output === "wired";
     const useBluetooth = selectMic && output === "bluetooth" && !phoneMic;
+    // Preserve the unprocessed mic for reversible cleanup. Device speech
+    // processing can gate sustained notes before we ever see the samples.
+    // Only a transposed song lacks a matching reference for software cleanup.
+    const deviceEcho = choice.echo && !headphones && player.key !== 0;
     let stream = null;
     try {
       await player.whole;  // the recording is heard with all of the song (it is soon after it starts)
@@ -4702,21 +4722,18 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
               : reason || "could not start recording"));
           };
           const requestedRate = Math.round(take ? take.rate : player.ctx.sampleRate);
-          if (selectMic) window.KaraokeTV.startRecordingWithMic(requestedRate, choice.echo && !headphones, useBluetooth);
-          else window.KaraokeTV.startRecording(requestedRate, choice.echo && !headphones);
+          if (selectMic) window.KaraokeTV.startRecordingWithMic(requestedRate, deviceEcho, useBluetooth);
+          else window.KaraokeTV.startRecording(requestedRate, deviceEcho);
         });
         if (closed) { window.KaraokeTV.stopRecording(); clearNativeHooks(); return; }
         usedMic = micLabel || "";
         bluetoothMic = usedMic === "Bluetooth mic";
         take ||= Object.assign(new VoiceTake(player.duration, rate), { key: player.key });
-        nativeBase = null;
-        nativeLatency = (latencyMs || 0) / 1000;
+        const { frameAt } = micClock(player.ctx, (latencyMs || 0) / 1000, player.keyDelay, rate);
         window.karaokeMicChunk = (sampleIndex, b64) => {
           const samples = decodePcm16(b64);
           if (!samples.length || !take || player.ctx.state !== "running") return;
-          if (nativeBase === null) nativeBase = player.ctx.currentTime - (sampleIndex + samples.length) / take.rate;
-          const frame = Math.round((nativeBase + sampleIndex / take.rate) * take.rate);
-          capture(frame, samples, (player.ctx.baseLatency || 0) + (player.ctx.outputLatency || 0) + nativeLatency + player.keyDelay);
+          capture(frameAt(sampleIndex, samples.length), samples);
         };
         window.karaokeMicStopped = (reason) => {
           if (nativeStopDone) { nativeStopDone(); return; }
@@ -4724,7 +4741,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
           if (reason) toast(reason, "err");
         };
       } else {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: choice.echo, noiseSuppression: false, autoGainControl: false } });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: deviceEcho, noiseSuppression: false, autoGainControl: false } });
         await addTaker(player.ctx);
         if (closed) { stream.getTracks().forEach((t) => t.stop()); return; }
         const source = player.ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(player.ctx, "karaoke-taker"), hush = player.ctx.createGain();
@@ -4736,14 +4753,15 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
           console.warn("[karaoke] recording: the browser doesn't tell how late the microphone or speakers are; the voice is placed without that", { fallback: true, microphone: track.getSettings().latency, speakers: player.ctx.outputLatency });
         }
         take ||= Object.assign(new VoiceTake(player.duration, player.ctx.sampleRate), { key: player.key });
-        const m = { stream, source, node, hush };
-        mic = m;
-        node.port.onmessage = (e) => capture(e.data.frame, e.data.samples, late(m));
+        const inputLatency = (track.getSettings().latency || 0) - (player.headphones?.lead || 0);
+        const { frameAt, delay } = micClock(player.ctx, inputLatency, player.keyDelay);
+        mic = { stream, source, node, hush, delay };
+        node.port.onmessage = ({ data }) => capture(frameAt(data.frame, data.samples.length), data.samples);
         track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       }
       // The stored stems match normal playback. For a shifted key leave
       // cancellation to the device rather than subtracting the wrong notes.
-      matchSpeakers = choice.echo && !headphones && !bluetoothMic && !player.key;
+      matchSpeakers = !headphones && !bluetoothMic && !player.key;
       micGain.current = micGain.target;
       recording = true; keep = false;
       player.taking = take;
@@ -4809,7 +4827,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       return;
     }
     const m = mic; mic = null; pendingMic = m;
-    const wait = (TAKE_CHUNK / player.ctx.sampleRate + Math.max(0, late(m))) * 1000 + 200;
+    // Flush the last buffered input even if playback has stopped.
+    const wait = (TAKE_CHUNK / player.ctx.sampleRate + Math.max(0, m.delay)) * 1000 + 200;
     show();
     // What the microphone heard last is still on its way.
     stopTimer = setTimeout(finish, wait);
@@ -4878,7 +4897,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const speakerResult = tuned?.matches == null || tuned.key !== tuneKey() ? ""
       : tuned.quiet ? "The music was nearly silent in this section."
       : tuned.matches ? "Reduced matching speaker music." : "No matching speaker music detected.";
-    const working = !tuning ? "" : take.speakerMix ? "Checking the mic track for speaker music…"
+    const working = tuning?.key !== tuneKey() ? "" : cleanSpeakers() ? "Checking the mic track for speaker music…"
       : choice.help ? "Helping your voice: the melody, the timing, a harmony…"
       : choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…";
     panel.innerHTML = `<h3>Your recording <span class="muted small" title="Kept only while this song is open: download it to keep it">${fmt(take.sung)} sung${take.first >= 1 ? ` · ${fmt(take.first)} – ${fmt(take.last)}` : ""}</span></h3>
@@ -4891,6 +4910,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         : speakerResult ? `<p class="muted small">${speakerResult}
           <span class="rec-echo-check" ${choice.what === "voice" ? "hidden" : ""}>Choose <b>My voice only</b> to check.</span></p>` : ""}
       <div class="rec-grid">
+        ${take.speakerMix?.some(Boolean) ? `<label class="rec-check rec-help"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>` : ""}
         <label class="rec-check rec-help" title="${esc(HELP_DESC)}"><input type="checkbox" data-rec="help" ${choice.help ? "checked" : ""}> ✨ Help me sing</label>
         <label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
         ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
@@ -4918,7 +4938,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (k === "echo") {
       choice.echo = e.target.checked;
       save(k, choice.echo ? "1" : "0");
-      panel.querySelector(".rec-echo-hint").textContent = speakerHint();
+      if (take) { setMine(); show(); }
+      else panel.querySelector(".rec-echo-hint").textContent = speakerHint();
     }
     if (k === "hear") { choice.hear = e.target.checked; hearing(); }
     if (k === "effect") {

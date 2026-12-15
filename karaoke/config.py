@@ -509,8 +509,8 @@ FIELDS: tuple[Field, ...] = (
           "How loud the recording is next to the music, when it plays and in the file.",
           min=0, max=200, group="Recording"),
     Field("record_echo_cancellation", "Reduce music picked up by the mic", False,
-          "bool", "Requests device echo cancellation. In the original key, Karaoke also "
-          "reduces matching speaker music in the mic track after recording. "
+          "bool", "Reduces matching speaker music after recording. You can switch it off "
+          "for the same take. With Key changed, requests device echo cancellation instead. "
           "Each browser remembers its own choice.",
           group="Recording"),
     Field("songs_after_end", "Go back to the songs when a song ends", True, "bool",
