@@ -196,6 +196,22 @@ def encode(audio: np.ndarray, sample_rate: int, out: Path, bitrate_kbps: int) ->
     tmp.replace(out)
 
 
+def transcode(src: Path, out: Path, bitrate_kbps: int, channels: int) -> None:
+    """Encode an audio file again as MP3, at another bitrate and number of channels."""
+    tmp = out.with_name(out.stem + ".part" + out.suffix)
+    proc = subprocess.run(
+        [ffmpeg_exe(), "-v", "error", "-nostdin", "-y", "-i", str(src), "-map", "0:a:0",
+         "-ac", str(channels), "-c:a", "libmp3lame", "-b:a", f"{bitrate_kbps}k",
+         "-map_metadata", "-1", str(tmp)],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(f"ffmpeg could not write {out.name}: "
+                         f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
+    tmp.replace(out)
+
+
 def has_picture(path: Path) -> bool:
     """True if the file has a video stream or embedded cover art (attached picture)."""
     code, info, _ = _inspect(path)

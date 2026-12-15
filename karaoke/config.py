@@ -584,6 +584,13 @@ FIELDS: tuple[Field, ...] = (
     Field("web_publish_timeout", "Publishing: wait for the website (seconds)", 120.0, "float",
           "How long to wait for the website to take one file before publishing stops with an "
           "error. A slow upload needs longer.", min=5.0, max=900.0, group="Web player"),
+    Field("web_music_kbps", "Web player: music quality (kbps)", 128, "int",
+          "The web player gets its own copy of each song's music, smaller than the one here "
+          "(Stem MP3 bitrate), so more songs fit in the website's storage. 0 = the same files "
+          "as here.", min=0, max=320, group="Web player"),
+    Field("web_voice_kbps", "Web player: singer's voice quality (kbps, one channel)", 96, "int",
+          "The same for the singer's voice, which plays quietly under the music: one channel "
+          "is enough. 0 = the same files as here.", min=0, max=320, group="Web player"),
     Field("web_auto_publish", "Publish new songs by itself", True, "bool",
           "When a song is ready, or one is changed or deleted here, the web player gets the "
           "change by itself, as Publish does. Only when the web player's address is set.",

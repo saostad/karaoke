@@ -559,7 +559,10 @@ may wait (when that many do, the website asks visitors to try later) and the lon
 message; these change when you next publish.
 
 The website is a Cloudflare Worker with an R2 bucket (`karaoke/cloudflare/`). Cloudflare R2's free
-tier holds 10 GB (about 600 songs) and doesn't charge for downloads (checked 2026-12-11). Every push
+tier holds 10 GB and doesn't charge for downloads (checked 2026-12-11). The website gets its own,
+smaller copy of each song's music: the music at 128 kbps and the singer's voice at 96 kbps in one
+channel (Settings → Web player; made once, kept next to the songs as `web-*.mp3`), about 8 MB a
+song, so about 1,200 songs fit in the free 10 GB. Every push
 to `main` deploys the pages from GitHub (the `web` job in `.github/workflows/ci.yml`, with Wrangler
 4.173.1). The songs go from the Karaoke computer straight to the website: it accepts them only with
 the key in `Karaoke/web-publish.key`, which Karaoke makes the first time and the Worker has as its

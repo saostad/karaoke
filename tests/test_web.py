@@ -696,3 +696,34 @@ def test_the_songs_page_lists_requests_adds_and_dismisses_them(library, monkeypa
         site.requests = unreachable
         res = c.get("/api/web/requests")
         assert res.status_code == 502 and "Can't check the song requests" in res.json()["error"]
+
+
+def test_the_web_player_gets_smaller_copies_of_the_music_made_once(library):
+    from karaoke import media
+
+    library.settings.update({"web_music_kbps": 64, "web_voice_kbps": 32})
+    files, catalog, _ = published(library)
+    d = library.song_dir("rose")
+    music, voice = files["media/rose/instrumental.mp3"], files["media/rose/vocals.mp3"]
+    assert (music.path, voice.path) == (d / "web-instrumental-64.mp3", d / "web-vocals-32m.mp3")
+    assert media.decode(voice.path, 44100, 2).shape[0] > 0  # a real MP3
+    probe = subprocess.run([media.ffmpeg_exe(), "-hide_banner", "-i", str(voice.path)],
+                           capture_output=True, text=True).stderr
+    assert "mono" in probe and "32 kb/s" in probe
+    assert (d / "instrumental.mp3").exists()  # this computer's own are kept as they are
+    rose = next(s for s in catalog["songs"] if s["id"] == "rose")
+    assert rose["md5"]["vocals.mp3"] == voice.md5  # what the Android app checks
+    made = voice.path.stat().st_mtime_ns
+    published(library)
+    assert voice.path.stat().st_mtime_ns == made  # not made again
+    os.utime(d / "vocals.mp3")  # processed again: newer music
+    time.sleep(0.01)
+    os.utime(d / "vocals.mp3")
+    published(library)
+    assert voice.path.stat().st_mtime_ns != made
+    mark = web.library_mark(library)
+    library.settings.update({"web_voice_kbps": 0})  # the same files as here
+    assert web.library_mark(library) != mark  # published again by itself
+    files, _, _ = published(library)
+    assert files["media/rose/vocals.mp3"].path == d / "vocals.mp3"
+    assert not list(d.glob("web-vocals-*"))  # ... and the copies are not kept

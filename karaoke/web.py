@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import secrets
 import shutil
@@ -27,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -108,10 +110,34 @@ def _json(key: str, value: Any) -> File:
                 json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
+def web_copy(src: Path, kbps: int, channels: int) -> Path:
+    """The web player's own, smaller copy of a song's music (web_music_kbps, web_voice_kbps),
+    made once and kept next to it: web-<name>-<kbps>[m].mp3. The file itself if kbps is 0, or if
+    the copy can't be made."""
+    from . import media
+
+    out = src.with_name(f"web-{src.stem}-{kbps}{'m' if channels == 1 else ''}.mp3")
+    if kbps and out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+        return out
+    for old in src.parent.glob(f"web-{src.stem}-*.mp3"):  # another quality, or made before
+        old.unlink(missing_ok=True)
+    if not kbps:
+        return src
+    try:
+        media.transcode(src, out, kbps, channels)
+    except (media.MediaError, OSError) as exc:
+        log.warning("the web player gets the music as it is here: a smaller copy can't be made",
+                    extra={"file": str(src), "fallback": True, "error": str(exc)})
+        return src
+    return out
+
+
+def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda *_: None
+                ) -> tuple[list[File], File, list[str]]:
     """What goes in the bucket for the songs that are ready: their files, then the song list
     (sent last, so it never lists a song whose files aren't there yet), and notices about what
-    was left out."""
+    was left out. The music goes as the web player's smaller copies (web_copy), made first
+    (progress: done, of total, what)."""
     from . import search
     from .config import WEB_BACKGROUNDS
     from .language import LANGUAGES
@@ -120,6 +146,7 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
     settings, notices = svc.settings, []
     default_back = settings["web_background"]
     ready = [s for s in svc.list_songs() if s["status"] == "ready"]
+    music = make_web_copies(svc, ready, progress)
     files: list[File] = []
     listed: list[dict[str, Any]] = []
     for song in ready:
@@ -132,7 +159,8 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
             notices.append(f"“{song['title']}” was left out: its music or lyrics are missing. "
                            "Process it again.")
             continue
-        song_files = [File(f"media/{sid}/{p.name}", "audio/mpeg", path=p) for p in stems]
+        song_files = [File(f"media/{sid}/{p.name}", "audio/mpeg", path=music.get(p, p))
+                      for p in stems]
         try:
             files.append(File(f"media/{sid}/levels", "application/octet-stream",
                               path=svc.levels(sid)))
@@ -194,6 +222,28 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
                      "check_seconds": settings["web_request_check_seconds"]},
     })
     return files, catalog, notices
+
+
+def make_web_copies(svc: Service, songs: list[dict[str, Any]],
+                    progress: Callable[[int, int, str], None]) -> dict[Path, Path]:
+    """Each song's music file → the web player's copy of it, several at once (only new or
+    changed songs take time)."""
+    s = svc.settings
+    jobs = [(p, kbps, channels) for song in songs
+            for p, kbps, channels in ((svc.song_dir(song["id"]) / "instrumental.mp3",
+                                       s["web_music_kbps"], 2),
+                                      (svc.song_dir(song["id"]) / "vocals.mp3",
+                                       s["web_voice_kbps"], 1))
+            if p.exists()]
+    done, out = 0, {}
+    with ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
+        for (p, *_), copy in zip(jobs, pool.map(lambda j: web_copy(*j), jobs), strict=True):
+            out[p] = copy
+            done += 1
+            if done % 20 == 0 or done == len(jobs):
+                progress(0, 0, "Making the web player's copies of the music: "
+                               f"{done} of {len(jobs)}")
+    return out
 
 
 def youtube_id(url: str | None) -> str | None:
@@ -288,7 +338,8 @@ def publish(svc: Service, site: Website,
             ) -> dict[str, Any]:
     """Make the bucket hold the songs that are ready: send what changed, then the song list,
     then remove what is no longer there. Returns what was done."""
-    files, catalog, notices = songs_files(svc)
+    files, catalog, notices = songs_files(svc, progress)
+    progress(0, 0, "Looking at what is on the website…")
     there = site.files()
     send = [f for f in files if there.get(f.key) != f.md5]
     if there.get(catalog.key) != catalog.md5:
@@ -313,7 +364,8 @@ def publish(svc: Service, site: Website,
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
 SITE_SETTINGS = (*PLAYER_SETTINGS, "web_background", "web_requests", "web_requests_max",
-                 "web_request_text_max", "web_request_check_seconds", "web_all_singer_pictures")
+                 "web_request_text_max", "web_request_check_seconds", "web_all_singer_pictures",
+                 "web_music_kbps", "web_voice_kbps")
 
 
 def library_mark(svc: Service) -> str:
