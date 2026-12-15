@@ -537,11 +537,17 @@ Press **■** or R to stop. Then:
 
 A recording stays in the browser only while that song is open, so download it to keep it.
 Karaoke asks before you leave a recording you haven't downloaded. Headphones give the cleanest
-recording, because the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the
-original voice isn't recorded too, and tick **The music comes from speakers** to have the browser
-take the music out (the voice gets a little less clear). If the microphone sends nothing but
-silence (another app, such as a call, is using it), Karaoke says so instead of keeping a silent
-recording.
+recording, because the microphone hears only you.
+
+With speakers, tick **Reduce music picked up by the mic** before recording.
+This requests device echo cancellation. In the original key, Karaoke also compares the mic
+track with the music it played and reduces matching sound before noise removal and tuning.
+It can miss distorted sound or room reflections. Turn **Singer** down to 0 for less spill.
+To check the result, select **Audio → My voice only** after recording. **Song + my voice**
+adds the full backing track to the mix for playback and download.
+
+If the microphone sends nothing but silence (another app, such as a call, is using it),
+Karaoke says so instead of keeping a silent recording.
 
 **Bluetooth earphones (AirPods and the like).** When music plays through Bluetooth, the
 **Android app** connects to the headset microphone. Look for **Recording · Bluetooth mic**.

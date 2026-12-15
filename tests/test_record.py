@@ -273,6 +273,26 @@ def test_mix_leaves_room_for_the_singer_and_rounds_only_peaks():
     assert 0.85 < peaks[5] < peaks[6] < 0.95
 
 
+@pytest.mark.parametrize(("rate", "delay"), [(44100, -1450), (48000, 2390)])
+def test_reduce_speaker_music_with_delay_singing_and_a_reflection(rate, delay):
+    got = run(speakers=dict(rate=rate, delay=delay, enabled=True, leak=0.4))["speakers"]
+    assert got["matches"] > 0
+    assert min(got["reduction"]) > 8  # less error against the known clean voice, in dB
+    assert got["outside"]  # leave the unrecorded intro and headphone retake alone
+
+
+@pytest.mark.parametrize(("enabled", "leak"), [(False, 0.4), (True, 0)])
+def test_disabled_speaker_cleanup_or_no_matching_music_preserves_the_mic(enabled, leak):
+    got = run(speakers=dict(rate=48000, delay=1000, enabled=enabled, leak=leak))["speakers"]
+    assert got["unchanged"]
+    assert not got.get("matches")
+
+
+def test_speaker_cleanup_reports_nearly_silent_backing_without_touching_the_voice():
+    got = run(speakers=dict(rate=48000, delay=0, enabled=True, leak=0, quiet=True))["speakers"]
+    assert got["quiet"] and got["unchanged"] and not got["matches"]
+
+
 def test_live_gain_ramps_only_new_audio_and_survives_auto_leveling_and_retakes():
     steps = [{"started": [0, 0]}, {"add": [0, 200, 0.05, 0]},
              {"add": [200, 4, 0.05, 0], "db": 20}, {"add": [204, 796, 0.05, 0]}]

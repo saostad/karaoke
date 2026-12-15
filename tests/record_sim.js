@@ -11,6 +11,46 @@ const job = JSON.parse(process.argv[3]);
 const out = {};
 
 (async () => {
+  if (job.speakers) {
+    const { rate, delay, enabled, leak } = job.speakers;
+    let seed = 71;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2147483648 - 1;
+    const music = Float32Array.from({ length: 4 * rate }, (_, i) =>
+      0.12 * random() + 0.1 * Math.sin(2 * Math.PI * 329 * i / rate));
+    const singer = Float32Array.from(music, () => 0.15 * random());
+    const buffer = (samples) => ({ sampleRate: rate, numberOfChannels: 1, getChannelData: () => samples });
+    const buffers = { instrumental: buffer(music), vocals: buffer(singer) };
+    const clean = Float32Array.from(music, (_, i) =>
+      0.16 * Math.sin(2 * Math.PI * 220 * i / rate) + 0.002 * random());
+    const take = new VoiceTake(4, rate);
+    const reference = (i) => (music[i] || 0) + (i >= 2 * rate ? 0.8 * (singer[i] || 0) : 0);
+    const mic = Float32Array.from(clean, (v, i) =>
+      v + leak * (reference(i - delay) + 0.2 * reference(i - delay - 170)));
+    // Record partway through, change Singer, then replace the end with a headphone take.
+    take.started(1, 0);
+    take.add(rate, mic.subarray(rate, 2 * rate), 0, 1, enabled ? 0 : null);
+    take.add(2 * rate, mic.subarray(2 * rate), 0, 1, enabled ? 0.8 : null);
+    take.stopped(4);
+    take.started(5, 2);
+    take.add(5 * rate, clean.subarray(3 * rate), 0);
+    const speakers = take.speakerReferences(buffers), original = take.data.slice();
+    if (job.speakers.quiet) speakers.forEach(({ samples }) => samples.fill(1));
+    const { voice, notes } = workVoice({ voice: take.data.slice(), rate, speakers, noise: "off", mode: "off" });
+    const error = (data, a, b) => {
+      let power = 0;
+      for (let i = a; i < b; i++) power += (data[i] - clean[i]) ** 2;
+      return power;
+    };
+    out.speakers = {
+      matches: notes.speakerMatches, quiet: notes.speakerQuiet, unchanged: original.every((v, i) => v === voice[i]),
+      outside: voice.every((v, i) => (i >= rate && i < 3 * rate) || v === original[i]),
+      reduction: [1, 2].map((t) => {
+        const a = Math.round((t + 0.15) * rate), b = Math.round((t + 0.85) * rate);
+        return 10 * Math.log10(error(original, a, b) / error(voice, a, b));
+      }),
+    };
+  }
+
   if (job.meter) {
     const state = {};
     const meter = new MicMeter({

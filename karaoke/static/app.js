@@ -3366,21 +3366,14 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode, harmony = false,
 //   the consonants just before and after are kept; the rest is turned down. Below 70 Hz (the
 //   thumps of handling the phone) is always taken out.
 // Light turns them down, so the voice stays natural; Strong takes them out entirely.
-// Runs in its own thread with tuneVoice, so it too uses nothing from outside itself.
+// Runs in the voice worker and shares voiceFFT with speaker cleanup.
 const NOISE_MODES = {
   off: { label: "Off" },
   light: { label: "Light", desc: "Turns down the room's steady noise and what is heard between your lines (scratches, bumps, other voices)." },
   strong: { label: "Strong", desc: "Takes them out: silence between your lines. A soft voice can sound a little thinner." },
 };
-// job: { voice: Float32Array, rate, mode: "light" | "strong", sensitivity: 0–100 (how quiet a
-// sung note may be and still be kept; 50 when not given) }. Returns { voice, notes } where voice
-// is the take without the noise (same length) and notes says what was found.
-function quietVoice({ voice, rate, mode, sensitivity = 50 }) {
-  const N = 2 ** Math.round(Math.log2(rate * 0.043)), H = N / 2, B = N / 2 + 1;  // ~43 ms, half overlapping
-  const over = mode === "strong" ? 4 : 2.5, floor = mode === "strong" ? 0.05 : 0.15;  // floor: −26 / −16 dB
-  const SMOOTH = 0.6, RELEASE = 0.4;  // a pitch's power, and a gain falling, from frame to frame
-  const GATE = mode === "strong" ? 0.003 : 0.1;  // between the lines: −50 / −20 dB
-  const keepDb = -12 - 0.38 * Math.max(0, Math.min(100, sensitivity));  // a note this far below the loudest is kept
+
+function voiceFFT(N) {
   // A radix-2 FFT in place on (re, im).
   const bits = Math.log2(N), rev = new Uint32Array(N), cos = new Float64Array(N / 2), sin = new Float64Array(N / 2);
   for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
@@ -3399,6 +3392,88 @@ function quietVoice({ voice, rate, mode, sensitivity = 50 }) {
       }
     }
   }
+  return fft;
+}
+
+// Match the speaker signal to the mic locally. Phone and browser latency reports
+// are approximate, and the two clocks can drift over the course of a song.
+function reduceSpeakers(voice, rate, { start, samples }) {
+  const N = 2 ** Math.round(Math.log2(rate * 0.7)), H = N / 2, fft = voiceFFT(N);
+  const limit = Math.min(H - 1, Math.round(rate * 0.22)), radius = Math.round(90 * N / rate);
+  const array = () => new Float64Array(N);
+  const x = array(), xi = array(), y = array(), yi = array(), re = array(), im = array();
+  const win = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * i / N));
+  const tail = new Float32Array(H);
+  // Taper the cut edges too. A shared abrupt start can otherwise look like an echo.
+  const edge = (i) => Math.max(0, Math.min(1, Math.min(i, samples.length - 1 - i) / (rate * 0.01)));
+  const read = (at, lag) => {
+    for (let i = 0; i < N; i++) x[i] = (samples[at + i - start - lag] || 0) * win[i] * edge(at + i - start - lag) / 16384;
+    xi.fill(0); fft(x, xi, false);
+  };
+  let matches = 0;
+  for (let at = start - H; at < start + samples.length; at += H) {
+    // Each half of a frame overlaps its neighbour. Only commit samples once
+    // both estimates are ready so the next match still sees the original mic.
+    for (let i = 0; i < N; i++) y[i] = (voice[at + i] || 0) * win[i] * edge(at + i - start);
+    yi.fill(0); fft(y, yi, false);
+    read(at, 0);
+    // Phase-only cross-correlation. Require agreement across many frequencies:
+    // a shared note or an unrelated sound must not trigger subtraction.
+    for (let k = 0; k < N; k++) {
+      const scale = 1 / (Math.sqrt((x[k] ** 2 + xi[k] ** 2) * (y[k] ** 2 + yi[k] ** 2)) + 0.01);
+      re[k] = (x[k] * y[k] + xi[k] * yi[k]) * scale;
+      im[k] = (x[k] * yi[k] - xi[k] * y[k]) * scale;
+    }
+    fft(re, im, true);
+    let lag = 0, peak = 0;
+    for (let d = -limit; d <= limit; d++) {
+      const v = Math.abs(re[d < 0 ? N + d : d]);
+      if (v > peak) { peak = v; lag = d; }
+    }
+    if (peak > 0.07 * N) {
+      matches++;
+      read(at, lag);
+      // Fit a complex gain across each band to allow for speaker coloration.
+      // Weight loud bins less so a strong sung harmonic cannot set the gain.
+      let xx = 0, yy = 0, xy = 0, cross = 0;
+      const add = (k, sign) => {
+        const a = x[k] ** 2 + xi[k] ** 2, b = y[k] ** 2 + yi[k] ** 2;
+        const w = sign / (a + 12 * b + 1e-6);
+        xx += a * w; yy += b * w;
+        xy += (x[k] * y[k] + xi[k] * yi[k]) * w;
+        cross += (x[k] * yi[k] - xi[k] * y[k]) * w;
+      };
+      for (let k = 0; k < radius; k++) add(k, 1);
+      for (let k = 0; k <= H; k++) {
+        if (k + radius <= H) add(k + radius, 1);
+        if (k > radius) add(k - radius - 1, -1);
+        const coherence = (xy * xy + cross * cross) / (xx * yy + 1e-8);
+        const gain = Math.max(0, Math.min(1, (coherence - 0.04) * 7)) / (xx + 1e-6);
+        re[k] = gain * (x[k] * xy - xi[k] * cross);
+        im[k] = gain * (xi[k] * xy + x[k] * cross);
+        if (k && k < H) { re[N - k] = re[k]; im[N - k] = -im[k]; }
+      }
+      fft(re, im, true);
+    } else re.fill(0);
+    for (let i = 0; i < H; i++) {
+      const j = at + i;
+      if (j >= start && j < start + samples.length && voice[j]) voice[j] -= tail[i] + re[i] * win[i] / N;
+      tail[i] = re[i + H] * win[i + H] / N;
+    }
+  }
+  return matches;
+}
+
+// job: { voice: Float32Array, rate, mode: "light" | "strong", sensitivity: 0–100 (how quiet a
+// sung note may be and still be kept; 50 when not given) }. Returns { voice, notes } where voice
+// is the take without the noise (same length) and notes says what was found.
+function quietVoice({ voice, rate, mode, sensitivity = 50 }) {
+  const N = 2 ** Math.round(Math.log2(rate * 0.043)), H = N / 2, B = N / 2 + 1;  // ~43 ms, half overlapping
+  const over = mode === "strong" ? 4 : 2.5, floor = mode === "strong" ? 0.05 : 0.15;  // floor: −26 / −16 dB
+  const SMOOTH = 0.6, RELEASE = 0.4;  // a pitch's power, and a gain falling, from frame to frame
+  const GATE = mode === "strong" ? 0.003 : 0.1;  // between the lines: −50 / −20 dB
+  const keepDb = -12 - 0.38 * Math.max(0, Math.min(100, sensitivity));  // a note this far below the loudest is kept
+  const fft = voiceFFT(N);
   const win = new Float64Array(N);  // √Hann both ways: at half overlap the two add up to exactly 1
   for (let i = 0; i < N; i++) win[i] = Math.sqrt(0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
   const count = Math.ceil((voice.length + N) / H), first = -N + H;  // every sample in two frames
@@ -3601,6 +3676,19 @@ const HARMONY_LEVEL = 0.3;  // the harmony's loudness under the voice (−10 dB)
 function workVoice(job) {
   let voice = job.voice;
   const notes = {};
+  if (job.speakers?.length) {
+    notes.speakerMatches = 0;
+    notes.speakerQuiet = true;
+    for (const part of job.speakers) {
+      // A vocals-only intro with Singer at zero can have almost no playback.
+      // Skip sections below -60 dBFS RMS and explain why there was no change.
+      let energy = 0;
+      for (const v of part.samples) energy += v * v;
+      if (energy < part.samples.length * (16384 * 0.001) ** 2) continue;
+      notes.speakerQuiet = false;
+      notes.speakerMatches += reduceSpeakers(voice, job.rate, part);
+    }
+  }
   if (job.noise && job.noise !== "off") {
     const r = quietVoice({ voice, rate: job.rate, mode: job.noise, sensitivity: job.sensitivity });
     voice = r.voice; notes.noise = r.notes;
@@ -3621,7 +3709,7 @@ function workVoice(job) {
 // a few on a phone). Where a page can't start one, it runs here.
 let workUrl = null;
 function voiceInBackground(job) {
-  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE}, HARMONY_LEVEL = ${HARMONY_LEVEL};\n${tuneVoice}\n${quietVoice}\n${timeVoice}\n${workVoice}\n`
+  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE}, HARMONY_LEVEL = ${HARMONY_LEVEL};\n${tuneVoice}\n${voiceFFT}\n${reduceSpeakers}\n${quietVoice}\n${timeVoice}\n${workVoice}\n`
     + "onmessage = (e) => { try { const r = workVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
   { type: "text/javascript" }));
   return new Promise((resolve, reject) => {
@@ -3633,7 +3721,8 @@ function voiceInBackground(job) {
     }
     w.onmessage = (e) => { w.terminate(); if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data); };
     w.onerror = (e) => { w.terminate(); reject(new Error(e.message || "the work on the voice stopped")); };
-    w.postMessage(job, [job.voice.buffer, ...(job.ref ? [job.ref.buffer] : [])]);
+    w.postMessage(job, [job.voice.buffer, ...(job.ref ? [job.ref.buffer] : []),
+      ...job.speakers.map((part) => part.samples.buffer)]);
   });
 }
 // The original singer's track, as tuneVoice listens to it: one channel at about TUNE_RATE.
@@ -3713,7 +3802,7 @@ class VoiceTake {
   stopped(at) { for (const r of this.runs) if (r.to === Infinity) r.to = at; }
   // Samples from the microphone, the first at context frame `frame`. The singer sang them
   // `late` seconds earlier: what the speakers and the microphone delay the sound by.
-  add(frame, samples, late, inputGain = 1) {
+  add(frame, samples, late, inputGain = 1, speakerSinger = null) {
     const t0 = frame / this.rate - late, t1 = t0 + samples.length / this.rate;
     for (const r of this.runs) {
       const a = Math.max(t0, r.from), b = Math.min(t1, r.to);
@@ -3724,16 +3813,54 @@ class VoiceTake {
       part = part.subarray(0, Math.max(0, this.data.length - at));
       if (!part.length) continue;
       this.data.set(part, at);
+      const win = levelWindow(this.rate);
+      // Remember what actually played, including changes to Singer and retakes
+      // with headphones. Zero means no cleanup, 1 means accompaniment only.
+      if (speakerSinger !== null || this.speakerMix) {
+        this.speakerMix ??= new Float32Array(Math.ceil(this.data.length / win));
+        this.speakerMix.fill(speakerSinger === null ? 0 : 1 + speakerSinger,
+          Math.round(at / win), Math.round((at + part.length) / win));
+      }
       // Keep one multiplier per analysis window, including replacement takes.
       // Unwritten windows and takes with no adjustment use unity.
       if (inputGain !== 1 || this.inputGains) {
-        const win = levelWindow(this.rate);
         this.inputGains ??= new Float32Array(Math.ceil(this.data.length / win));
         this.inputGains.fill(inputGain, Math.round(at / win), Math.round((at + part.length) / win));
       }
       this.version++;
       this.mark(at / this.rate, (at + part.length) / this.rate);
     }
+  }
+  // Downmix only the recorded sections, leaving the playback buffers intact.
+  // A compact 16-bit reference keeps a long song affordable on phones.
+  speakerReferences({ instrumental, vocals }) {
+    const parts = [], mix = this.speakerMix;
+    if (!mix || !instrumental) return parts;
+    const win = levelWindow(this.rate);
+    const mono = (buffer) => {
+      const left = buffer.getChannelData(0), right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
+      const ratio = buffer.sampleRate / this.rate;
+      return (i) => {
+        const p = i * ratio, j = Math.floor(p), f = p - j;
+        if (j >= left.length) return 0;
+        const v = left[j] + right[j];
+        return (j + 1 < left.length ? v + f * (left[j + 1] + right[j + 1] - v) : v) / 2;
+      };
+    };
+    const music = mono(instrumental), singer = vocals && mono(vocals);
+    for (let w = 0; w < mix.length;) {
+      if (!mix[w]) { w++; continue; }
+      const start = w * win;
+      while (mix[w]) w++;
+      const samples = new Int16Array(Math.min(this.data.length, w * win) - start);
+      for (let i = 0; i < samples.length; i++) {
+        const j = start + i, gain = mix[Math.floor(j / win)] - 1;
+        const value = music(j) + (gain && singer ? gain * singer(j) : 0);
+        samples[i] = Math.max(-32768, Math.min(32767, Math.round(value * 16384)));
+      }
+      parts.push({ start, samples });
+    }
+    return parts;
   }
   mark(a, b) {
     const all = [...this.spans, [a, b]].sort((x, y) => x[0] - y[0]), out = [];
@@ -4350,6 +4477,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   const soundOutput = () => {
     try { return nativeRec ? window.KaraokeTV.soundOutput?.() : null; } catch { return null; }
   };
+  let matchSpeakers = false;
   let phoneMic = false;  // explicit override for this song only
   const unsupported = nativeRec ? ""
     : !navigator.mediaDevices?.getUserMedia
@@ -4379,7 +4507,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help;
+  const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help && !take?.speakerMix;
   const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
   // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
@@ -4391,7 +4519,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const key = tuneKey(), source = take;
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
-    const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
+    const job = { voice: take.data.slice(), speakers: take.speakerReferences(player.buffers), rate: take.rate,
+      noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
       timing: choice.help, harmony: choice.help && choice.tune !== "off", lines: choice.help ? ctl.lines?.() || [] : [], key: (take.key || 0) * 100,
       ...(choice.tune === "off" && !choice.help ? {} : tuningReference(player.buffers?.vocals)) };
     const started = performance.now();
@@ -4399,7 +4528,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       console.info("[karaoke] voice worked on", { denoise: job.noise, tune: job.mode, ms: Math.round(performance.now() - started), ...notes });
       if (tuning?.promise === promise) tuning = null;
       if (closed || take !== source || recording || tuneKey() !== key) return voiceNow();
-      tuned = { key, data: voice };
+      tuned = { key, data: voice, matches: notes.speakerMatches, quiet: notes.speakerQuiet };
       setMine(); show();
       return voice;
     }, (e) => {
@@ -4481,8 +4610,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       report(e, "Playback failed");
     }
   }
+  const checkingSpeakers = () => take?.speakerMix && tuning?.key === tuneKey() && !preview.playing;
   function togglePreview() {
     if (panel.hidden || !take || recording || stopping) return false;
+    if (checkingSpeakers()) return true;
     if (preview.playing) pausePreview(); else startPreview();
     return true;
   }
@@ -4533,7 +4664,8 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (!take) return;
     const clipped = micGain.apply(samples, take.rate);
     if (recording && player.playing) meter.read(samples, performance.now(), clipped);
-    take.add(frame, samples, latency, micGain.target);  // also accept buffered samples after stop
+    // Also accept buffered samples after stop.
+    take.add(frame, samples, latency, micGain.target, matchSpeakers ? player.gainV.gain.value : null);
   }
 
   async function start() {
@@ -4609,6 +4741,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         node.port.onmessage = (e) => capture(e.data.frame, e.data.samples, late(m));
         track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       }
+      // The stored stems match normal playback. For a shifted key leave
+      // cancellation to the device rather than subtracting the wrong notes.
+      matchSpeakers = choice.echo && !headphones && !bluetoothMic && !player.key;
       micGain.current = micGain.target;
       recording = true; keep = false;
       player.taking = take;
@@ -4704,6 +4839,11 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     } catch (e) { report(e, "Could not make the sound file"); } finally { busy = false; show(); }
   }
 
+  function speakerHint() {
+    if (!choice.echo) return "The mic may pick up music from your speakers.";
+    if (player.key) return "With Key changed, only device echo cancellation is available.";
+    return "The song still plays. After recording, Karaoke checks the mic track for the same music and reduces it.";
+  }
   function show() {
     button.classList.toggle("live", recording);
     button.classList.toggle("on", !!take && !recording && !stopping);
@@ -4724,7 +4864,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (!take) {
       panel.innerHTML = `${head}
         <p class="muted small">Sing along: the microphone records you while the song plays. Headphones give the clearest recording.</p>
-        <label class="rec-check" title="With speakers, also turn 🎤 Singer down to 0 so the original voice isn't recorded"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Music from speakers: keep it out</label>
+        ${["bluetooth", "wired"].includes(soundOutput()) ? "" : `
+          <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>
+          <p class="muted small rec-echo-hint" aria-live="polite">${speakerHint()}</p>`}
         ${bluetoothNote()}
         <button class="primary" data-rec="start">${icon("record")} Start recording</button>`;
       return;
@@ -4733,15 +4875,21 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const pick = (key, label, modes, now, labelOf = (k, x) => x.label) => `<label title="${esc(modes[now]?.desc || "")}"><span>${label}</span>
       <select data-rec="${key}" aria-label="${label}">${Object.entries(modes).map(([k, x]) => option(k, labelOf(k, x), now, x.desc)).join("")}</select></label>`;
     const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
-    const working = !tuning ? "" : choice.help ? "Helping your voice: the melody, the timing, a harmony…"
+    const speakerResult = tuned?.matches == null || tuned.key !== tuneKey() ? ""
+      : tuned.quiet ? "The music was nearly silent in this section."
+      : tuned.matches ? "Reduced matching speaker music." : "No matching speaker music detected.";
+    const working = !tuning ? "" : take.speakerMix ? "Checking the mic track for speaker music…"
+      : choice.help ? "Helping your voice: the melody, the timing, a harmony…"
       : choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…";
     panel.innerHTML = `<h3>Your recording <span class="muted small" title="Kept only while this song is open: download it to keep it">${fmt(take.sung)} sung${take.first >= 1 ? ` · ${fmt(take.first)} – ${fmt(take.last)}` : ""}</span></h3>
       <div class="rec-player">
-        <button class="primary rec-play" data-rec="play" aria-label="${preview.playing ? "Pause your recording" : "Play your recording"}">${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}</button>
+        <button class="primary rec-play" data-rec="play" ${checkingSpeakers() ? "disabled" : ""} aria-label="${preview.playing ? "Pause your recording" : "Play your recording"}">${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}</button>
         <input type="range" class="rec-seek" data-rec="seek" min="0" max="1000" value="${Math.round(pct * 1000)}" style="--at:${(pct * 100).toFixed(1)}%" aria-label="Recording playback position">
         <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
       </div>
-      ${working ? `<p class="muted small">${working}</p>` : ""}
+      ${working ? `<p class="muted small">${working}</p>`
+        : speakerResult ? `<p class="muted small">${speakerResult}
+          <span class="rec-echo-check" ${choice.what === "voice" ? "hidden" : ""}>Choose <b>My voice only</b> to check.</span></p>` : ""}
       <div class="rec-grid">
         <label class="rec-check rec-help" title="${esc(HELP_DESC)}"><input type="checkbox" data-rec="help" ${choice.help ? "checked" : ""}> ✨ Help me sing</label>
         <label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
@@ -4767,7 +4915,12 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   panel.onchange = (e) => {
     const k = e.target.dataset.rec;
     if (k === "phoneMic") phoneMic = e.target.checked;
-    if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
+    if (k === "echo") {
+      choice.echo = e.target.checked;
+      save(k, choice.echo ? "1" : "0");
+      panel.querySelector(".rec-echo-hint").textContent = speakerHint();
+    }
+    if (k === "hear") { choice.hear = e.target.checked; hearing(); }
     if (k === "effect") {
       const wasRaw = choice.effect === "none";
       choice.effect = e.target.value; save(k, choice.effect);
@@ -4791,7 +4944,11 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       setMine(); show();
     }
     if (k === "sensitivity") { choice.sensitivity = Number(e.target.value); save(k, choice.sensitivity); setMine(); show(); }  // when let go
-    if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
+    if (k === "what") {
+      choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" });
+      const hint = panel.querySelector(".rec-echo-check");
+      if (hint) hint.hidden = choice.what === "voice";
+    }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
   };
   panel.oninput = (e) => {
