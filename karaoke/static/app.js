@@ -2657,6 +2657,14 @@ class VideoSync {
   }
 }
 
+// A panel that opens upwards from the player's controls gets the room above them, no more:
+// past it, the panel scrolls instead of going off the top of a phone's screen.
+function fitAbove(panel) {
+  if (getComputedStyle(panel).position !== "absolute") { panel.style.maxHeight = ""; return; }  // hung from the top
+  const room = panel.offsetParent?.getBoundingClientRect().top ?? innerHeight;
+  panel.style.maxHeight = `${Math.max(200, Math.floor(room - 8))}px`;
+}
+
 // The player's 🎧 button and panel: which output the singer's headphones and the audience
 // use, the headphones' volume and timing. Remembered in this browser, as outputs belong to
 // the computer it runs on. Returns { open(), close() }.
@@ -3878,12 +3886,12 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   }
   // Bluetooth earphones play in call sound while their microphone is on: the music sounds flat.
   function bluetoothNote() {
-    if (PHONE_APP) return `<p class="muted small">The app records with the phone's own microphone, also when you wear Bluetooth earphones (so the music in them stays clear). Hold the phone close to your mouth, as you would a microphone: the room is heard less.</p>`;
+    if (PHONE_APP) return `<p class="muted small">The phone's own microphone records (Bluetooth earphones stay clear): hold the phone near your mouth.</p>`;
     if (PHONE_BROWSER) {
-      return `<p class="muted small">With Bluetooth earphones (like AirPods), the browser uses their microphone and the phone plays them in call sound while you record: the music sounds flatter until you stop.${ANDROID_BROWSER
-        ? " The Karaoke app for Android records with the phone's own microphone instead, so the music stays clear." : ""}</p>`;
+      return `<p class="muted small">Bluetooth earphones (AirPods) switch to call sound while the browser records, so the music sounds flat until you stop.${ANDROID_BROWSER
+        ? " The Android app keeps it clear." : ""}</p>`;
     }
-    return bluetoothMic ? `<div class="notice">This recording used the microphone of your Bluetooth earphones (${esc(usedMic)}), so they played in call sound while you recorded. To keep the music clear, choose the computer's own microphone in its sound settings.</div>` : "";
+    return bluetoothMic ? `<div class="notice">Recorded with your Bluetooth earphones' microphone, so they played call sound. For clear music, choose the computer's microphone in its sound settings.</div>` : "";
   }
   function stop() {
     if (!recording) return;
@@ -3958,49 +3966,49 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     button.title = say; button.setAttribute("aria-label", say);
     badge.hidden = !recording;
     if (panel.hidden) return;
+    fitAbove(panel);
     const head = `<h3>${take && !recording && !stopping ? "Your recording" : "Record your singing"}</h3>`;
     if (unsupported) { panel.innerHTML = `${head}<p>${unsupported}</p>`; return; }
     if (recording) { panel.innerHTML = `${head}<p>Recording. Press ■ or R to stop.</p>`; return; }
     if (stopping) { panel.innerHTML = `${head}<p class="muted">Finishing your recording…</p>`; return; }
     if (!take) {
       panel.innerHTML = `${head}
-        <p class="muted small">Sing along while the song plays: the microphone records your voice. Then listen to it here, add a studio sound and download it.</p>
-        <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> The music comes from speakers: keep it out of the recording</label>
-        <p class="muted small">Headphones give the clearest recording, as the microphone hears only you. With speakers, turn 🎤 Singer down to 0 so the original voice isn't recorded too.</p>
+        <p class="muted small">Sing along: the microphone records you while the song plays. Headphones give the clearest recording.</p>
+        <label class="rec-check" title="With speakers, also turn 🎤 Singer down to 0 so the original voice isn't recorded"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Music from speakers: keep it out</label>
         ${bluetoothNote()}
         <button class="primary" data-rec="start">${icon("record")} Start recording</button>`;
       return;
     }
-    const option = (v, label, now) => `<option value="${v}" ${v === now ? "selected" : ""}>${esc(label)}</option>`;
+    const option = (v, label, now, desc = "") => `<option value="${v}" ${v === now ? "selected" : ""} ${desc ? `title="${esc(desc)}"` : ""}>${esc(label)}</option>`;
+    const pick = (key, label, modes, now, labelOf = (k, x) => x.label) => `<label title="${esc(modes[now]?.desc || "")}"><span>${label}</span>
+      <select data-rec="${key}" aria-label="${label}">${Object.entries(modes).map(([k, x]) => option(k, labelOf(k, x), now, x.desc)).join("")}</select></label>`;
     const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
-    const range = take.first >= 1 ? ` (${fmt(take.first)} – ${fmt(take.last)})` : "";
-    panel.innerHTML = `${head}
-      <p class="muted small">You sang ${fmt(take.sung)} of the song${range}. Listen to it here before downloading.${keep ? "" : " It's kept only while this song is open."}</p>
+    const working = tuning ? (choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…") : "";
+    panel.innerHTML = `<h3>Your recording <span class="muted small" title="Kept only while this song is open: download it to keep it">${fmt(take.sung)} sung${take.first >= 1 ? ` · ${fmt(take.first)} – ${fmt(take.last)}` : ""}</span></h3>
       <div class="rec-player">
         <button class="primary rec-play" data-rec="play" aria-label="${preview.playing ? "Pause your recording" : "Play your recording"}">${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}</button>
         <input type="range" class="rec-seek" data-rec="seek" min="0" max="1000" value="${Math.round(pct * 1000)}" style="--at:${(pct * 100).toFixed(1)}%" aria-label="Recording playback position">
         <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
       </div>
-      <label>Audio <select data-rec="what" aria-label="What to play and download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
-      <label>Voice pack <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
-      <p class="muted small rec-desc">${esc((VOICE_EFFECTS[choice.effect] || VOICE_EFFECTS.none).desc)}</p>
-      <label>Auto-tune <select data-rec="tune">${Object.entries(TUNE_MODES).map(([k, x]) => option(k, x.label, choice.tune)).join("")}</select></label>
-      ${choice.tune === "off" ? "" : `<p class="muted small rec-desc">${tuning ? "Tuning your voice to the song's notes…" : esc(TUNE_MODES[choice.tune].desc)}</p>`}
-      <label>Background noise <select data-rec="noise" aria-label="Take background noise out">${Object.entries(NOISE_MODES).map(([k, x]) => option(k, k === "off" ? "Keep" : `Take out: ${x.label}`, choice.noise)).join("")}</select></label>
-      ${choice.noise === "off" ? "" : `<p class="muted small rec-desc">${tuning && choice.tune === "off" ? "Taking the background noise out…" : esc(NOISE_MODES[choice.noise].desc)}</p>`}
-      ${choice.effect === "none" ? "" : `<label class="rec-room" title="How much room, echo and doubling the voice pack adds">Room &amp; echo <input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"><b class="rec-amount">${choice.amount}%</b></label>`}
-      <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
-      <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
-        <span><button data-shift="-10">Earlier</button> <b>${choice.shift} ms</b> <button data-shift="10">Later</button></span></div>
+      ${working ? `<p class="muted small">${working}</p>` : ""}
+      <div class="rec-grid">
+        <label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
+        ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
+        ${pick("tune", "Auto-tune", TUNE_MODES, choice.tune)}
+        ${pick("noise", "Background noise", NOISE_MODES, choice.noise, (k, x) => (k === "off" ? "Keep" : `Take out: ${x.label}`))}
+        ${choice.effect === "none" ? "" : `<label title="How much room, echo and doubling the voice pack adds"><span>Room &amp; echo <b class="rec-amount">${choice.amount}%</b></span><input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"></label>`}
+        <label><span>My voice</span><input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}" aria-label="My voice"></label>
+        <div class="rec-timing" title="If your voice is ahead of the music or behind it"><span>Timing</span>
+          <span><button data-shift="-10">Earlier</button><b>${choice.shift} ms</b><button data-shift="10">Later</button></span></div>
+        <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>
+      </div>
       ${bluetoothMic ? bluetoothNote() : ""}
-      ${guessed ? `<div class="notice">This browser doesn't tell how late its microphone is. If your voice is ahead of the music or behind it, move it with Timing.</div>` : ""}
-      <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear my recording with the song</label>
+      ${guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
       <div class="ex-row rec-actions">
         <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${icon("save")} ${busy ? "Making the file…" : "Download"}</button>
-        <button data-rec="start">${icon("record")} Record again</button>
-        <button data-rec="delete">Delete</button>
-      </div>
-      <p class="muted small">Record again sings over the song from where it is now: what you sing replaces that part.</p>`;
+        <button data-rec="start" title="Sings over the song from where it is now: what you sing replaces that part">${icon("record")} Record again</button>
+        <button class="rec-del" data-rec="delete" title="Delete this recording" aria-label="Delete this recording">${icon("trash")}</button>
+      </div>`;
   }
   panel.onchange = (e) => {
     const k = e.target.dataset.rec;
@@ -4377,6 +4385,7 @@ const ICON = {
   minus: "M19 13H5v-2h14v2z",
   record: "M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14z",
   stop: "M6 6h12v12H6z",
+  trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
   search: "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
   plus: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   sync: "M15 1H9v2h6V1zm-4 13h2V8h-2v6zm8.03-6.61l1.42-1.42c-.43-.51-.9-.99-1.41-1.41l-1.42 1.42C16.07 4.74 14.12 4 12 4c-4.97 0-9 4.03-9 9s4.02 9 9 9 9-4.03 9-9c0-2.12-.74-4.07-1.97-5.61zM12 20c-3.87 0-7-3.13-7-7s3.13-7 7-7 7 3.13 7 7-3.13 7-7 7z",
