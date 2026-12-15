@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicMeter, mixOutput, backingGain } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicMeter, mixOutput, backingGain };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicGain, MicMeter, mixOutput, backingGain } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, MicGain, MicMeter, mixOutput, backingGain };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -18,8 +18,14 @@ const out = {};
       style: { setProperty(k, v) { state[k] = parseFloat(v); } },
       classList: { toggle(k, v) { state[k] = v; } },
     });
-    out.meter = job.meter.map(([now, samples]) => {
-      if (samples) meter.read(Float32Array.from(samples), now); else meter.reset();
+    const gain = new MicGain();
+    out.meter = job.meter.map(([now, samples, db]) => {
+      if (samples) {
+        const chunk = Float32Array.from(samples);
+        if (db !== undefined) gain.set(db);
+        const clipped = gain.apply(chunk, 1000);
+        meter.read(chunk, now, clipped);
+      } else meter.reset();
       return { ...state };
     });
     meter.reset();
@@ -61,12 +67,16 @@ const out = {};
 
   if (job.take) {
     const take = new VoiceTake(job.take.seconds, job.take.rate);
+    const gain = new MicGain();
     for (const step of job.take.steps) {
       if (step.started) take.started(...step.started);
       if (step.stopped !== undefined) take.stopped(step.stopped);
       if (step.add) {
         const [frame, n, value, late] = step.add;
-        take.add(frame, Float32Array.from({ length: n }, () => value), late);
+        const samples = new Float32Array(n).fill(value);
+        if (step.db !== undefined) gain.set(step.db);
+        gain.apply(samples, job.take.rate);
+        take.add(frame, samples, late, gain.target);
       }
     }
     // What was written: [first index, last index + 1, value] for each run of equal samples.

@@ -473,9 +473,13 @@ Press **●** next to **🎤 Singer** (or the R key), then **Start recording**. 
 with headphones in (Bluetooth or wired), **●** starts recording once Android confirms the mic.
 The song plays and the microphone records your voice,
 with the lyrics as usual. A red **● Recording** stays on screen while it records.
-The small meter on the left shows your microphone level before effects. Aim for green
-with some yellow on louder notes. If the dot turns red, move the microphone a little
-farther away. Lowering **My voice** afterwards can't undo clipping at the microphone.
+While recording, tap **+** or **−** on the left meter to adjust **mic gain** in 1 dB
+steps from −12 to +12 dB. Tap the number to reset to 0 dB. Each change affects only
+what you sing from then on and carries through to playback and downloads.
+The meter shows the adjusted level before effects. Aim for green with some yellow on
+louder notes. If the dot turns red, lower the gain or move the microphone farther away.
+Digital gain can't fix distortion already captured by the microphone. The **Mic sensitivity**
+slider after recording controls how much quiet singing survives noise removal.
 Press **■** or R to stop. Then:
 
 - **Play** what you sang right in the recording panel (with a progress bar to jump around), either

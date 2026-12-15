@@ -3651,14 +3651,18 @@ function tuningReference(buffer) {
 }
 
 
+const levelWindow = (rate) => Math.max(1, Math.round(rate * 0.05));
+
 // Measure phrases, ignoring pauses and the quiet floor. Exclude windows more than
 // 24 dB below the loud passages so a long, noisy intro doesn't set the gain.
-function activeLevel(data, rate) {
-  const win = Math.max(1, Math.round(rate * 0.05)), levels = [];
+function activeLevel(data, rate, inputGains = null) {
+  const win = levelWindow(rate), levels = [];
   for (let i = 0; i + win <= data.length; i += win) {
     let sum = 0;
     for (let j = i; j < i + win; j++) sum += data[j] * data[j];
-    const rms = Math.sqrt(sum / win);
+    // Remove the manual gain from the measurement only. Otherwise auto-leveling
+    // would turn a singer's deliberate boost back down (or undo a cut).
+    const rms = Math.sqrt(sum / win) / (inputGains?.[i / win] || 1);
     if (rms > 0.006) levels.push(rms);
   }
   if (!levels.length) return 0;
@@ -3709,7 +3713,7 @@ class VoiceTake {
   stopped(at) { for (const r of this.runs) if (r.to === Infinity) r.to = at; }
   // Samples from the microphone, the first at context frame `frame`. The singer sang them
   // `late` seconds earlier: what the speakers and the microphone delay the sound by.
-  add(frame, samples, late) {
+  add(frame, samples, late, inputGain = 1) {
     const t0 = frame / this.rate - late, t1 = t0 + samples.length / this.rate;
     for (const r of this.runs) {
       const a = Math.max(t0, r.from), b = Math.min(t1, r.to);
@@ -3720,6 +3724,13 @@ class VoiceTake {
       part = part.subarray(0, Math.max(0, this.data.length - at));
       if (!part.length) continue;
       this.data.set(part, at);
+      // Keep one multiplier per analysis window, including replacement takes.
+      // Unwritten windows and takes with no adjustment use unity.
+      if (inputGain !== 1 || this.inputGains) {
+        const win = levelWindow(this.rate);
+        this.inputGains ??= new Float32Array(Math.ceil(this.data.length / win));
+        this.inputGains.fill(inputGain, Math.round(at / win), Math.round((at + part.length) / win));
+      }
       this.version++;
       this.mark(at / this.rate, (at + part.length) / this.rate);
     }
@@ -3747,7 +3758,7 @@ class VoiceTake {
   // Auto-leveling gain so quiet phone mics and loud close mics both hit the studio vocal chain
   // at the same sweet spot (~-17 dBFS active RMS). Ignores silent pauses between lines.
   levelGain(data = this.data) {
-    const active = activeLevel(data, this.rate);
+    const active = activeLevel(data, this.rate, this.inputGains);
     return active ? Math.max(0.25, Math.min(12, 0.14 / active)) : 1;
   }
   // Measure the voice after noise removal, tuning and harmony. Work on a copy
@@ -4240,7 +4251,32 @@ class TakePreview {
   }
 }
 
-// Read the same PCM we record, before cleanup or gain. Show peaks immediately
+// Both capture paths own their incoming Float32 chunks. Ramp changes over 10 ms
+// to avoid clicks. Keep floating-point headroom until the final mix.
+class MicGain {
+  constructor() { this.current = 1; this.set(0); }
+  set(db) {
+    this.db = Math.max(-12, Math.min(12, db));
+    this.target = 10 ** (this.db / 20);
+    this.remaining = 0;
+  }
+  apply(samples, rate) {
+    if (this.target === 1 && this.current === 1) return false;
+    if (this.current !== this.target && !this.remaining) this.remaining = Math.max(1, Math.round(rate * 0.01));
+    let clipped = false;
+    for (let i = 0; i < samples.length; i++) {
+      if (Math.abs(samples[i]) >= 0.98) clipped = true;
+      if (this.remaining) {
+        this.current += (this.target - this.current) / this.remaining;
+        this.remaining--;
+      }
+      samples[i] *= this.current;
+    }
+    return clipped;
+  }
+}
+
+// Read the same PCM we record, before cleanup. Show peaks immediately
 // and fall at 48 dB/s, independent of the phone/browser's chunk size.
 class MicMeter {
   constructor(el) {
@@ -4252,13 +4288,13 @@ class MicMeter {
     this.db = -54; this.last = 0; this.hotUntil = 0;
     this.draw(0);
   }
-  read(samples, now = performance.now()) {
+  read(samples, now = performance.now(), clipped = false) {
     let peak = 0;
     for (const v of samples) peak = Math.max(peak, Math.abs(v));
     const db = 20 * Math.log10(Math.max(peak, 1e-6));
     this.db = Math.min(0, Math.max(-54, db, this.db - 0.048 * (now - this.last)));
     this.last = now;
-    if (peak >= 0.98) this.hotUntil = now + 800;
+    if (clipped || peak >= 0.98) this.hotUntil = now + 800;
     this.draw(now);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.reset(), 350);  // stalled input
@@ -4278,7 +4314,22 @@ class MicMeter {
 // song is open. `ctl`: { play(), pause(), seek(t) } of the player.
 // Returns { isOpen(), hide(), toggle(), togglePreview(), pausePreview(), setSinger(v), ended(), unsaved(), close() }.
 function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
-  const meter = new MicMeter(meterEl);
+  const meter = new MicMeter(meterEl.querySelector("[role=meter]"));
+  const micGain = new MicGain();
+  const gainUp = meterEl.querySelector(".mic-up"), gainDown = meterEl.querySelector(".mic-down");
+  const gainReset = meterEl.querySelector(".mic-reset");
+  function setGain(db) {
+    micGain.set(db);
+    const value = `${micGain.db > 0 ? "+" : ""}${micGain.db}`;
+    gainReset.querySelector("b").textContent = value;
+    gainReset.setAttribute("aria-label", `Mic gain ${value} dB. Reset to 0 dB`);
+    gainUp.disabled = micGain.db === 12;
+    gainDown.disabled = micGain.db === -12;
+  }
+  gainUp.onclick = () => setGain(micGain.db + 1);
+  gainDown.onclick = () => setGain(micGain.db - 1);
+  gainReset.onclick = () => setGain(0);
+  setGain(0);
   const saved = (k, dflt) => localStorageGet(`record.${k}`, dflt);
   const save = (k, v) => localStorageSet(`record.${k}`, String(v));
   const choice = {
@@ -4479,8 +4530,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   window.addEventListener("beforeunload", beforeUnload);
 
   function capture(frame, samples, latency) {
-    if (recording && player.playing) meter.read(samples);
-    take?.add(frame, samples, latency);  // also accept the last buffered samples after stop
+    if (!take) return;
+    const clipped = micGain.apply(samples, take.rate);
+    if (recording && player.playing) meter.read(samples, performance.now(), clipped);
+    take.add(frame, samples, latency, micGain.target);  // also accept buffered samples after stop
   }
 
   async function start() {
@@ -4556,6 +4609,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         node.port.onmessage = (e) => capture(e.data.frame, e.data.samples, late(m));
         track.onended = () => { if (recording) { stop(); report(new Error("the microphone was disconnected"), "Recording stopped"); } };
       }
+      micGain.current = micGain.target;
       recording = true; keep = false;
       player.taking = take;
       hearing(); panel.hidden = true; show();
@@ -4785,7 +4839,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (act === "start") start();
     if (act === "save") download();
     if (act === "delete" && (keep || confirm("Delete your recording? It isn't downloaded."))) {
-      stopTick(); take = null; keep = true; setMine(); hearing(); show();
+      stopTick(); take = null; setGain(0); keep = true; setMine(); hearing(); show();
     }
   };
   button.onclick = () => {
@@ -6089,10 +6143,17 @@ async function viewPlayer(id) {
       <button class="btn" id="plAdd" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>
       ${WEB ? "" : `<a class="btn" href="#/edit/${id}">✎ Lyrics</a>`}
     </div>
-    <div class="mic-meter" id="micMeter" role="meter" aria-label="Microphone input level" aria-valuemin="-54" aria-valuemax="0" aria-valuenow="-54" hidden>
-      <span class="mic-track"></span>${icon("mic")}
+    <div class="singing-area">
+      <div class="mic-meter" id="micMeter" role="group" aria-label="Live microphone gain" hidden>
+        <button class="mic-up" aria-label="Increase mic gain by 1 dB" title="Increase mic gain">${icon("plus")}</button>
+        <div class="mic-level" role="meter" aria-label="Recording level" aria-valuemin="-54" aria-valuemax="0" aria-valuenow="-54">
+          <span class="mic-track"></span>${icon("mic")}
+        </div>
+        <button class="mic-down" aria-label="Decrease mic gain by 1 dB" title="Decrease mic gain">${icon("minus")}</button>
+        <button class="mic-reset" title="Reset mic gain to 0 dB"><b aria-live="polite">0</b>dB</button>
+      </div>
+      <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     </div>
-    <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     <div class="rec-badge" id="recBadge" hidden>${icon("record")} Recording</div>
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
@@ -6561,7 +6622,7 @@ async function viewPlayer(id) {
 
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
-  const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next");
+  const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next, .mic-meter");
   const panels = () => [headphones, saving, backgrounds, recorder, fsHelp].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
@@ -6727,6 +6788,7 @@ async function viewPlayer(id) {
     // Click: play or pause. Double-click: full screen, so a click waits for a second one.
     // Touch: a tap shows or hides the bars.
     stage.onclick = (e) => {
+      if (e.target.closest(".mic-meter")) return;
       if (onBars(e.target) || !e.target.isConnected) { wake(); return; }  // not connected: a redrawn panel
       if (panels().length) { panels().forEach((p) => p.hide()); return; }
       if (touch) {
@@ -6739,6 +6801,7 @@ async function viewPlayer(id) {
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   const onKey = (e) => {
+    if (e.target.closest?.(".mic-meter") && (e.code === "Space" || e.key === "Enter")) return;
     if (upNext && !tvPlOpen()) {  // "Next song": its buttons take the keys; OK or Enter presses the one in focus
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();

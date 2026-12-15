@@ -489,20 +489,36 @@ body.guest main { max-width: 560px; }
 .rec-badge[hidden] { display: none; }
 /* The live mic stays visible when the controls fade. Reserve its narrow gutter
    on both sides so the words stay centered, including right-to-left lyrics. */
+.singing-area { position: relative; flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 .mic-meter:not([hidden]) + .lyrics {
-  padding-inline: max(4vw, calc(env(safe-area-inset-left) + 28px), env(safe-area-inset-right)); }
-.mic-meter:not([hidden]) { position: absolute; top: 50%; left: calc(env(safe-area-inset-left) + 3px);
-  transform: translateY(-50%); z-index: 2; pointer-events: none;
-  display: flex; flex-direction: column; align-items: center; gap: 4px; width: 20px; padding: 7px 0 4px;
-  background: rgb(0 0 0 / .38); border-radius: 10px; color: white; font-size: 15px; }
-.mic-meter::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #29ed88; }
-.mic-meter.hot::before { background: #ff4057; box-shadow: 0 0 6px #ff4057; }
-.mic-track { width: 5px; height: clamp(54px, 13vh, 122px); border-radius: 4px; overflow: hidden;
+  padding-inline: max(4vw, calc(env(safe-area-inset-left) + 51px), env(safe-area-inset-right)); }
+.mic-meter:not([hidden]) { position: absolute; top: 50%; left: calc(env(safe-area-inset-left) + 4px);
+  transform: translateY(-50%); z-index: 2; display: flex; flex-direction: column; align-items: center;
+  background: rgb(10 7 20 / .72); border-radius: 22px; color: white; font-size: 16px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .14); }
+.mic-meter button { width: 42px; min-height: 42px; padding: 0; border: 0; border-radius: 50%;
+  background: none; color: white; font-size: 21px; touch-action: manipulation; }
+.mic-meter button:active, .mic-meter button:focus-visible { background: var(--accent-strong); }
+.mic-meter .mic-reset { flex-direction: column; gap: 1px; font-size: 10px; line-height: 1.1;
+  font-variant-numeric: tabular-nums; color: #e4d4ff; background: rgb(192 132 252 / .18); }
+.mic-reset b { font-size: 14px; }
+.mic-level { display: flex; flex-direction: column; gap: 5px; align-items: center; }
+.mic-level::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #29ed88; }
+.mic-level.hot::before { background: #ff4057; box-shadow: 0 0 6px #ff4057; }
+.mic-track { width: 6px; height: clamp(46px, 12vh, 112px); border-radius: 4px; overflow: hidden;
   background: rgb(255 255 255 / .26); }
 .mic-track::before { content: ""; display: block; height: 100%;
   background: linear-gradient(to top, #24ed85 0% 54%, #d8fb44 72%, #ffce44 85%, #ff4057 96%);
   clip-path: inset(var(--mic-empty, 100%) 0 0 round 4px); transition: clip-path 75ms linear; }
 @media (prefers-reduced-motion: reduce) { .mic-track::before { transition: none; } }
+@media (orientation: landscape) and (max-height: 560px) {
+  html:not(.tv) .singing-area:has(.mic-meter:not([hidden])) ~ .controls {
+    left: calc(env(safe-area-inset-left) + 50px); padding-left: 8px; }
+}
+@media (max-height: 680px) {
+  .mic-meter button { min-height: 34px; }
+  .mic-track { height: clamp(24px, 10vh, 54px); }
+}
 .hp-panel .rec-check { display: flex; gap: 8px; }
 .hp-panel .rec-check input { width: auto; }
 .rec-player { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px;

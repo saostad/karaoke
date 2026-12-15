@@ -273,6 +273,29 @@ def test_mix_leaves_room_for_the_singer_and_rounds_only_peaks():
     assert 0.85 < peaks[5] < peaks[6] < 0.95
 
 
+def test_live_gain_ramps_only_new_audio_and_survives_auto_leveling_and_retakes():
+    steps = [{"started": [0, 0]}, {"add": [0, 200, 0.05, 0]},
+             {"add": [200, 4, 0.05, 0], "db": 20}, {"add": [204, 796, 0.05, 0]}]
+    boosted = take(*steps)
+    runs = boosted["runs"]
+    assert runs[0] == pytest.approx([0, 200, 0.05])
+    peak = 0.05 * 10 ** (12 / 20)
+    assert runs[-1] == pytest.approx([209, 1000, peak])
+    assert [r[2] for r in runs] == pytest.approx([0.05 + (peak - 0.05) * i / 10 for i in range(11)])
+    assert boosted["levelGain"] == pytest.approx(0.14 / 0.05)
+    replaced = take(*steps, {"stopped": 1}, {"started": [2, 1.8]},
+                    {"add": [2000, 800, 0.05, 0], "db": 0})
+    assert replaced["runs"][-1] == pytest.approx([209, 1000, 0.05])
+    assert replaced["levelGain"] == pytest.approx(0.14 / 0.05)
+
+
+def test_meter_reflects_live_gain_and_warns_about_both_input_and_output_overload():
+    levels = run(meter=[[0, [0.1] * 10, 6], [100, [0.6] * 10], [200, None],
+                        [300, [0] * 10, -20], [400, [1]]])["meter"]
+    assert [s["aria-valuenow"] for s in levels] == [-14, 0, -54, -54, -12]
+    assert [s["hot"] for s in levels] == [False, True, False, False, True]
+
+
 def test_microphone_meter_shows_peaks_decays_holds_overload_and_resets():
     levels = run(meter=[[0, [0]], [100, [0, -0.1]], [200, [0, 1]], [300, [0]],
                         [1100, [0]], [1200, [-1]], [1300, None]])["meter"]
