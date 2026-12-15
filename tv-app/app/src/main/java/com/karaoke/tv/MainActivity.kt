@@ -994,7 +994,8 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun finishSaveRecording(id: String): String = try {
-            val (tempFile, safeName) = recordingSaver.finishToFile(id)
+            val (wav, wavName) = recordingSaver.finishToFile(id)
+            val (tempFile, safeName) = recordingSaver.shrink(wav, wavName)
             if (recordingSaver.saveToDownloads(this@MainActivity, tempFile, safeName)) {
                 "ok"
             } else {
@@ -1028,7 +1029,7 @@ class MainActivity : Activity() {
         pendingSaveFile = tempFile
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("audio/wav")
+            .setType(RecordingSaver.mimeType(filename))
             .putExtra(Intent.EXTRA_TITLE, filename)
         try {
             @Suppress("DEPRECATION")

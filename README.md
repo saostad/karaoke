@@ -372,8 +372,10 @@ song plays (computer, phone, the Android app, the TV and the web player) and is 
 each song in that browser or app. A recording keeps the key it was sung in: auto-tune and
 Follow the melody aim for the notes in that key, and the download has the music in it too. The
 key can't change while you record, and a recording can only be continued in its own key. The
-moved music comes out about 50–90 ms later, and the lyrics, your recorded voice and the singer's
-headphones wait as long, so they all stay together.
+moved music comes out about 50–90 ms later (about 150 ms in the Android app, whose pages come
+from the computer over plain http, where the browser's audio worklets aren't allowed: the page
+does the work itself, a bigger block at a time), and the lyrics, your recorded voice and the
+singer's headphones wait as long, so they all stay together.
 
 The player works like a video player. Click to play or pause; double-click, press **F** or use
 the button at the bottom right for full screen (Esc leaves it). Space plays/pauses, ← → jump
@@ -514,8 +516,10 @@ while it records. Press **■** or R to stop. Then:
   sing stays, as it is mixed into your voice.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
-- **Download** saves a WAV file: the song with your voice (and the original singer, as loud as
-  🎤 Singer), or only your voice.
+- **Download** saves an .m4a file (AAC, 128 kbps: about 3 MB for a 3-minute song, a tenth of a
+  WAV) that any phone or computer plays: the song with your voice (and the original singer, as
+  loud as 🎤 Singer), or only your voice. The browser makes it with its own encoder; the Android
+  app with the phone's. A browser without one saves a WAV instead.
 - **Record again** records from where the song is now. What you sing replaces that part, so you
   can redo one line without redoing the whole song.
 

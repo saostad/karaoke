@@ -53,11 +53,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function toast(msg, kind = "") {
+  // The same message again (a button pressed over and over): the one shown stays longer.
+  const shown = [...document.getElementById("toasts").children].find((t) => t.textContent === msg);
+  if (shown) { clearTimeout(shown.timer); shown.timer = setTimeout(() => shown.remove(), kind === "err" ? 8000 : 3500); return; }
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   document.getElementById("toasts").appendChild(el);
-  setTimeout(() => el.remove(), kind === "err" ? 8000 : 3500);
+  el.timer = setTimeout(() => el.remove(), kind === "err" ? 8000 : 3500);
 }
 
 async function api(path, opts = {}) {
@@ -3772,7 +3775,7 @@ class KeyShifter {
     this.Hs = Math.round(this.Ha * 2 ** (semitones / 12));
     this.step = this.Hs / this.Ha;  // stretched this much, then read back this much faster
     const { N } = this, B = N / 2 + 1, keep = 8 * N;
-    this.in = Array.from({ length: this.channels }, () => new Float32Array(N + 1024));
+    this.in = Array.from({ length: this.channels }, () => new Float32Array(N + 4096));  // blocks of up to 4096
     this.inLen = N - this.Ha;  // starts with N − Ha of silence: the first frame comes soon
     this.last = new Float64Array(B); this.syn = new Float64Array(B); this.first = true;
     this.st = Array.from({ length: this.channels }, () => new Float32Array(keep));
@@ -3898,7 +3901,20 @@ function addKeyShifter(ctx) {
   return keyReady.get(ctx);
 }
 // A node moving what goes through it `semitones` up or down (2 channels), and how late it is.
+const KEY_BLOCK = 2048;  // samples at a time where it runs on the page's own thread
 async function keyNode(ctx, semitones) {
+  if (!ctx.audioWorklet) {
+    // No AudioWorklet where the page is not secure (the phone app's pages come from the computer
+    // over http): the page's own thread does it, KEY_BLOCK samples at a time, which the browser
+    // plays two blocks later. 128 at a time to the shifter, as in the worklet: as late as it says.
+    const shift = new KeyShifter(ctx.sampleRate, 2), node = ctx.createScriptProcessor(KEY_BLOCK, 2, 2);
+    shift.setKey(semitones);
+    node.onaudioprocess = (e) => {
+      const a = [0, 1].map((c) => e.inputBuffer.getChannelData(c)), b = [0, 1].map((c) => e.outputBuffer.getChannelData(c));
+      for (let i = 0; i < KEY_BLOCK; i += 128) shift.process(a.map((x) => x.subarray(i, i + 128)), b.map((y) => y.subarray(i, i + 128)));
+    };
+    return { node, latency: shift.latency + (2 * KEY_BLOCK) / ctx.sampleRate };
+  }
   await addKeyShifter(ctx);
   const node = new AudioWorkletNode(ctx, "karaoke-key", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
     channelCount: 2, channelCountMode: "explicit", processorOptions: { semitones } });
@@ -3953,6 +3969,75 @@ function wavFile(buf) {
     }
   }
   return file;
+}
+
+// A small sound file anyone can play: AAC in an .m4a, made by the browser's own encoder
+// (WebCodecs), about a tenth of a WAV. null where the browser has none (then: wavFile).
+const M4A_BITRATE = 128000;
+async function m4aFile(buf) {
+  const channels = Math.min(2, buf.numberOfChannels), rate = buf.sampleRate;
+  const config = { codec: "mp4a.40.2", sampleRate: rate, numberOfChannels: channels, bitrate: M4A_BITRATE };
+  if (typeof AudioEncoder === "undefined" || AAC_RATES.indexOf(rate) < 0) return null;
+  try { if (!(await AudioEncoder.isConfigSupported(config)).supported) return null; } catch { return null; }
+  const frames = [];
+  let failed = null;
+  const enc = new AudioEncoder({
+    output: (chunk) => { const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); frames.push(b); },
+    error: (e) => { failed = e; },
+  });
+  enc.configure(config);
+  const STEP = 8192, chans = Array.from({ length: channels }, (_, c) => buf.getChannelData(c));
+  for (let at = 0; at < buf.length; at += STEP) {
+    const n = Math.min(STEP, buf.length - at), data = new Float32Array(n * channels);
+    for (let c = 0; c < channels; c++) data.set(chans[c].subarray(at, at + n), c * n);
+    const a = new AudioData({ format: "f32-planar", sampleRate: rate, numberOfFrames: n, numberOfChannels: channels,
+      timestamp: Math.round((at / rate) * 1e6), data });
+    enc.encode(a); a.close();
+    if (enc.encodeQueueSize > 32) await new Promise((r) => setTimeout(r, 0));
+  }
+  await enc.flush(); enc.close();
+  if (failed || !frames.length) return null;
+  return mp4Audio(frames, rate, channels);
+}
+const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+// AAC frames (1024 samples each) in an MP4 (.m4a) file: one track, all in one chunk.
+function mp4Audio(frames, rate, channels) {
+  const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], u16 = (n) => [(n >> 8) & 255, n & 255];
+  const text = (t) => [...t].map((c) => c.charCodeAt(0));
+  const box = (type, ...parts) => { const body = parts.flat(Infinity); return [...u32(8 + body.length), ...text(type), ...body]; };
+  const full = (type, version, flags, ...parts) => box(type, version, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255, ...parts);
+  const matrix = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(u32);
+  const samples = frames.length * 1024, fi = AAC_RATES.indexOf(rate);
+  const asc = [(2 << 3) | (fi >> 1), ((fi & 1) << 7) | (channels << 3)];  // AAC-LC, its rate, its channels
+  const desc = (tag, ...parts) => { const body = parts.flat(Infinity); return [tag, body.length, ...body]; };
+  const esds = full("esds", 0, 0, desc(3, u16(1), 0,
+    desc(4, 0x40, 0x15, 0, 0, 0, u32(M4A_BITRATE), u32(M4A_BITRATE), desc(5, asc)), desc(6, 2)));
+  const mp4a = box("mp4a", 0, 0, 0, 0, 0, 0, u16(1), u32(0), u32(0), u16(channels), u16(16), u16(0), u16(0), u32(rate < 65536 ? rate * 65536 : 0), esds);
+  const stbl = (offset) => box("stbl",
+    full("stsd", 0, 0, u32(1), mp4a),
+    full("stts", 0, 0, u32(1), u32(frames.length), u32(1024)),
+    full("stsc", 0, 0, u32(1), u32(1), u32(frames.length), u32(1)),
+    full("stsz", 0, 0, u32(0), u32(frames.length), frames.map((f) => u32(f.length))),
+    full("stco", 0, 0, u32(1), u32(offset)));
+  const moov = (offset) => box("moov",
+    full("mvhd", 0, 0, u32(0), u32(0), u32(rate), u32(samples), u32(0x10000), u16(0x100), u16(0), u32(0), u32(0), matrix,
+      Array(6).fill(u32(0)), u32(2)),
+    box("trak",
+      full("tkhd", 0, 3, u32(0), u32(0), u32(1), u32(0), u32(samples), u32(0), u32(0), u16(0), u16(0), u16(0x100), u16(0), matrix,
+        u32(0), u32(0)),
+      box("mdia",
+        full("mdhd", 0, 0, u32(0), u32(0), u32(rate), u32(samples), u16(0x55c4), u16(0)),
+        full("hdlr", 0, 0, u32(0), text("soun"), u32(0), u32(0), u32(0), text("SoundHandler"), 0),
+        box("minf", full("smhd", 0, 0, u16(0), u16(0)),
+          box("dinf", full("dref", 0, 0, u32(1), full("url ", 0, 1))), stbl(offset)))));
+  const ftyp = box("ftyp", text("M4A "), u32(0), text("M4A "), text("isom"), text("mp42"));
+  const data = frames.reduce((n, f) => n + f.length, 0), head = ftyp.length + moov(0).length;
+  const file = new Uint8Array(head + 8 + data);
+  file.set(ftyp, 0); file.set(moov(head + 8), ftyp.length);
+  file.set([...u32(8 + data), ...text("mdat")], head);
+  let at = head + 8;
+  for (const f of frames) { file.set(f, at); at += f.length; }
+  return file.buffer;
 }
 
 // Base64 helpers for the Android phone app's native microphone stream and chunked WAV saving.
@@ -4403,15 +4488,16 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       const data = await voiceTuned();
       const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
         voice: choice.voice / 100, singer: singerLevel(), music: choice.what === "song" });
-      const wav = wavFile(mixed);
-      const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
+      const name = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}`;
       if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
-        const res = await saveNativeRecording(filename, new Uint8Array(wav));
+        // The phone app makes it small itself (an .m4a) on the way to Downloads.
+        const res = await saveNativeRecording(`${name}.wav`, new Uint8Array(wavFile(mixed)));
         keep = true;
         if (res === "ok") toast("Your recording is in your Downloads.", "ok");
       } else {
+        const m4a = await m4aFile(mixed), filename = `${name}.${m4a ? "m4a" : "wav"}`;
         const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([wav], { type: "audio/wav" }));
+        a.href = URL.createObjectURL(new Blob([m4a || wavFile(mixed)], { type: m4a ? "audio/mp4" : "audio/wav" }));
         a.download = filename;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 60000);

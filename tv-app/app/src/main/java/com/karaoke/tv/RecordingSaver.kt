@@ -14,13 +14,16 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Receives a WAV recording in chunks from the WebView and saves it into the phone's Downloads
- * folder (Android 10+ via MediaStore, zero storage permissions needed; older Androids hand the
- * finished temp file to ACTION_CREATE_DOCUMENT).
+ * Receives a WAV recording in chunks from the WebView and saves it, made small (an .m4a, see
+ * M4aEncoder), into the phone's Downloads folder (Android 10+ via MediaStore, zero storage
+ * permissions needed; older Androids hand the finished temp file to ACTION_CREATE_DOCUMENT).
  */
 class RecordingSaver {
     companion object {
         private const val SUBDIR = "recordings"
+
+        fun mimeType(filename: String): String =
+            if (filename.endsWith(".m4a", ignoreCase = true)) "audio/mp4" else "audio/wav"
 
         /** Cleans a song-based filename for Android storage and ensures a .wav extension. */
         fun sanitizeFilename(name: String): String {
@@ -60,6 +63,24 @@ class RecordingSaver {
         synchronized(session) { session.out.write(bytes) }
     }
 
+    /**
+     * The finished WAV made small, as an .m4a (AAC) next to it: (that file, its name). If the
+     * phone can't, the WAV as it is.
+     */
+    fun shrink(wav: File, filename: String): Pair<File, String> {
+        if (!filename.endsWith(".wav", ignoreCase = true)) return Pair(wav, filename)
+        val m4a = File(wav.parentFile, wav.nameWithoutExtension + ".m4a")
+        return try {
+            M4aEncoder.encode(wav, m4a)
+            wav.delete()
+            Pair(m4a, filename.dropLast(4) + ".m4a")
+        } catch (e: Exception) {
+            android.util.Log.w("RecordingSaver", "could not make an m4a, keeping the WAV", e)
+            m4a.delete()
+            Pair(wav, filename)
+        }
+    }
+
     /** Closes the staging file and returns (tempFile, sanitizedFilename). */
     fun finishToFile(id: String): Pair<File, String> {
         val session = sessions.remove(id) ?: throw IllegalStateException("Unknown recording session")
@@ -87,7 +108,7 @@ class RecordingSaver {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, "audio/wav")
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType(filename))
             put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
