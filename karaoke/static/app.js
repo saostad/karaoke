@@ -4006,8 +4006,9 @@ async function viewTvLibrary() {
   const picker = document.getElementById("picker"), filterBtn = document.getElementById("tvFilter");
   const filter = songFilter("tv");
   let filters = null;
+  const filterText = document.getElementById("tvFilterText");  // kept: a song may be on the page
   function showFilterButton() {
-    document.getElementById("tvFilterText").textContent = filter.on ? filterName(filter, filters) : "All songs";
+    filterText.textContent = filter.on ? filterName(filter, filters) : "All songs";
     if (picking()) drawPicker();
   }
   // Filter: which songs to show, chosen with the remote. Languages are few: a row at the top.
@@ -4320,10 +4321,12 @@ async function viewTvLibrary() {
       const answer = await api(songsUrl("", filter), { since: listSeen });
       if (answer) ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: across } = answer);
       playlists = await playlistsSync();
+      if (!alive) return;  // a song was picked meanwhile: this screen is put away, as it is
       showFilterButton();
       if (across) { perRow = across; rows.style.setProperty("--per-row", perRow); picker.style.setProperty("--per-row", perRow); }
       if (seconds) listRefreshMs = seconds * 1000;  // not sent by an older server still running
     } catch (e) {
+      if (!alive) return;  // the song's page says if the server is away
       rows.innerHTML = `<div class="tvl-empty"><h2>Can't reach the Karaoke server</h2><p>${esc(e.message)} Trying again…</p></div>`;
       console.error("[karaoke] TV library refresh failed", e);
       // In the TV app: look for the server again (it may be back at another address).
