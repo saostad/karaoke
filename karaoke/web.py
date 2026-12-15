@@ -60,6 +60,7 @@ PLAYER_SETTINGS = (
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
     "record_autotune",
     "record_noise",
+    "record_mic_sensitivity",
 )
 
 

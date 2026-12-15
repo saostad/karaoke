@@ -77,6 +77,8 @@ def test_noise_choices_are_what_settings_offer():
     assert run()["noise_modes"] == list(config.NOISE_MODES)
     field = next(f for f in config.FIELDS if f.key == "record_noise")
     assert field.choices == config.NOISE_MODES and field.default == "light"
+    field = next(f for f in config.FIELDS if f.key == "record_mic_sensitivity")
+    assert (field.default, field.min, field.max) == (50, 0, 100)
 
 
 @pytest.mark.parametrize(("mode", "quieter", "cleaner"), [("light", 12, 2), ("strong", 18, 0)])
@@ -87,9 +89,24 @@ def test_the_rooms_noise_is_taken_out_and_the_voice_kept(mode, quieter, cleaner)
     assert got["same_length"] and got["silent_kept"]
 
 
-def test_a_take_without_a_pause_is_left_as_it_is():
+def test_a_take_without_a_pause_keeps_the_voice():
     got = run(noise={"rate": 48000, "mode": "strong", "level": 0.01, "pauses": False})["noise"]
-    assert got["unchanged"] and got["notes"]["no_pause"]
+    assert got["notes"]["no_pause"]  # the quietest moments are the voice: nothing learned as noise
+    assert got["voice_snr_after"] > got["voice_snr_before"] - 1
+
+
+@pytest.mark.parametrize(("mode", "quieter"), [("light", 18), ("strong", 35)])
+def test_scratches_between_the_lines_are_taken_out(mode, quieter):
+    got = run(noise={"rate": 48000, "mode": mode, "level": 0.003, "scratches": True})["noise"]
+    assert got["pauses_db"] <= -quieter
+    assert got["loud_line_db"] > -1  # the singing itself stays
+
+
+def test_mic_sensitivity_decides_whether_a_soft_line_is_kept():
+    soft = {"rate": 48000, "mode": "strong", "level": 0.003, "soft": 0.03}  # the line at −30 dB
+    low, high = (run(noise={**soft, "sensitivity": s})["noise"] for s in (10, 90))
+    assert low["soft_line_db"] < -30 and low["loud_line_db"] > -1
+    assert high["soft_line_db"] > -3
 
 
 def test_the_noise_is_taken_out_before_the_notes_are_tuned():

@@ -482,11 +482,17 @@ FIELDS: tuple[Field, ...] = (
           "song's quarter tones stay. Each browser remembers what was last picked in the ● "
           "panel.", choices=TUNE_MODES, group="Recording"),
     Field("record_noise", "Take background noise out of recordings", "light", "choice",
-          "Starting choice for the steady noise around the singer (a room's hum and hiss, a "
-          "fan, traffic): light = taken out, the voice stays natural; strong = nearly all of it "
-          "out, also between lines; off = kept. The noise is learned from the quiet moments of "
-          "each recording. Each browser remembers what was last picked in the ● panel.",
+          "Starting choice for what isn't the singer: the steady noise around them (a room's hum "
+          "and hiss, a fan, traffic) and whatever is heard between their lines (a scratch or "
+          "bump on the microphone, other voices). light = turned down, the voice stays natural; "
+          "strong = taken out, silence between lines; off = kept. Each browser remembers what "
+          "was last picked in the ● panel.",
           choices=NOISE_MODES, group="Recording"),
+    Field("record_mic_sensitivity", "Mic sensitivity for recordings (%)", 50, "int",
+          "With background noise taken out: how quiet a sung note may be and still be kept. "
+          "Lower keeps only clear singing and nothing between the lines (scratches, bumps, the "
+          "room); higher also keeps the softest notes. The ● panel changes it.",
+          min=0, max=100, group="Recording"),
     Field("record_effect_amount", "Effect amount (%)", 100, "int",
           "How much room and echo the effect adds at first; the ● panel's Room & echo "
           "changes it. 0 = only the clearer, even voice.",

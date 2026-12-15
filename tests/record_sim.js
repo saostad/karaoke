@@ -199,7 +199,7 @@ const out = {};
   if (job.noise) {
     // A voice that sings lines with pauses between them (a tone with harmonics, rising and
     // falling), in a room's steady noise: hiss, rumble and a 100 Hz hum.
-    const { rate, mode, level, pauses = true } = job.noise, n = rate * 12;
+    const { rate, mode, level, pauses = true, scratches = false, soft = 1, sensitivity } = job.noise, n = rate * 12;
     let seed = 7, rumble = 0;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647 * 2 - 1;
     const voice = new Float32Array(n), room = new Float32Array(n);
@@ -208,25 +208,38 @@ const out = {};
       const t = i / rate, sung = !pauses || t % 2 < 1.4;
       phase += (2 * Math.PI * 220 * 2 ** (Math.sin(t * 3) / 6)) / rate;
       const env = sung ? Math.min(1, (t % 2) * 20, (1.4 - (t % 2)) * 20) || 1 : 0;
-      voice[i] = 0.25 * env * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase));
+      const line = Math.floor(t / 2) === 3 ? soft : 1;  // the fourth line: as soft as `soft`
+      voice[i] = 0.25 * line * env * (Math.sin(phase) + 0.5 * Math.sin(2 * phase) + 0.25 * Math.sin(3 * phase));
       rumble = 0.98 * rumble + 0.02 * rnd();
       room[i] = level * (0.6 * rnd() + 4 * rumble + 0.3 * Math.sin((2 * Math.PI * 100 * i) / rate));
     }
+    // A scratch or bump on the microphone between each two lines: 80 ms, as loud as the voice.
+    for (let at = Math.round(1.66 * rate); scratches && at < n; at += 2 * rate) {
+      let lp = 0;
+      for (let j = 0, len = Math.round(0.08 * rate); j < len; j++) {
+        const env = Math.sin((Math.PI * j) / len);
+        lp = 0.7 * lp + 0.3 * rnd();
+        room[at + j] += 0.2 * env * (rnd() > 0.7 ? rnd() : lp) + 0.1 * env * Math.sin((2 * Math.PI * 40 * j) / rate);
+      }
+    }
+    const sung = (t) => t % 2 > 0.1 && t % 2 < 1.3;
     const lead = rate, mixed = new Float32Array(n + 2 * lead);  // not sung before and after: zeros
     for (let i = 0; i < n; i++) mixed[lead + i] = voice[i] + room[i];
     const started = Date.now(), got = (job.noise.through === "work" ? workVoice : quietVoice)(
-      job.noise.through === "work" ? { voice: mixed.slice(), rate, noise: mode, mode: "off" } : { voice: mixed.slice(), rate, mode });
+      job.noise.through === "work" ? { voice: mixed.slice(), rate, noise: mode, mode: "off", sensitivity } : { voice: mixed.slice(), rate, mode, sensitivity });
     const power = (x, keep) => { let s = 0, c = 0; for (let i = 0; i < n; i++) if (keep(i / rate)) { s += x[lead + i] ** 2; c++; } return s / Math.max(1, c); };
     const between = (t) => t % 2 > 1.5 && t % 2 < 1.9, within = (t) => t % 2 > 0.1 && t % 2 < 1.3;
     let err = 0, sig = 0, errIn = 0;
     for (let i = 0; i < n; i++) if (within(i / rate)) { sig += voice[i] ** 2; err += (got.voice[lead + i] - voice[i]) ** 2; errIn += room[i] ** 2; }
     const db = (x) => Math.round(10 * Math.log10(x + 1e-30) * 10) / 10;
+    const lineKept = (k) => db(power(got.voice, (t) => Math.floor(t / 2) === k && sung(t)) / power(mixed, (t) => Math.floor(t / 2) === k && sung(t)));
     out.noise = {
       pauses_db: pauses ? db(power(got.voice, between) / power(mixed, between)) : null,
       voice_snr_before: db(sig / errIn), voice_snr_after: db(sig / err),
       unchanged: got.voice.every((v, i) => v === mixed[i]),
       silent_kept: got.voice.subarray(0, lead).every((v) => v === 0) && got.voice.subarray(lead + n).every((v) => v === 0),
       same_length: got.voice.length === mixed.length, notes: got.notes.noise || got.notes, ms: Date.now() - started,
+      soft_line_db: lineKept(3), loud_line_db: lineKept(2),
     };
   }
 

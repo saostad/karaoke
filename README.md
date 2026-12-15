@@ -479,12 +479,20 @@ while it records. Press **■** or R to stop. Then:
   note, the robotic pop sound; **Off** leaves your voice as sung. It takes about a second a song
   on a computer and a few on a phone, after the recording, and is on what you hear back and
   download.
-- **Background noise**: **Take out: Light** (the setting to start with) takes out the steady noise
-  around you (a room's hum and hiss, a fan, traffic) and leaves your voice as it is; **Strong**
-  takes nearly all of it out, also between your lines, and can make a soft voice a little
-  thinner; **Keep** leaves it. The noise is learned from the quiet moments of the recording
-  (between your lines), so a recording sung without any pause is left as it is. It is done
-  before auto-tune, takes a fraction of a second, and is on what you hear back and download.
+- **Background noise** takes out what isn't you. **Take out: Light** (the setting to start with)
+  turns it down and keeps your voice natural; **Strong** takes it out entirely, so there is silence
+  between your lines; **Keep** leaves the recording as it is. Two kinds of noise go:
+  - the steady noise around you (a room's hum and hiss, a fan, traffic), learned from the quiet
+    moments of the recording;
+  - whatever is heard between your lines: a scratch or bump on the microphone, someone talking, a
+    door. Only moments with a sung note in them are kept, with the consonants just before and
+    after. The thumps of handling the phone (below 70 Hz) are always taken out.
+
+  **Mic sensitivity** sets how quiet a sung note may be and still be kept. Turn it down if
+  sounds around you still come through, and up if your softest notes go missing. A recording
+  with hardly any sung notes (speech, a whisper) is never silenced. It is done before auto-tune,
+  takes a fraction of a second, and is on what you hear back and download. A scratch *while* you
+  sing stays, as it is mixed into your voice.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
 - **Download** saves a WAV file: the song with your voice (and the original singer, as loud as
@@ -513,7 +521,7 @@ Browsers allow the microphone only on a secure page. That means the computer tha
 (**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android
 phone app** (which captures the microphone and saves WAV files to Downloads natively). It isn't
 available when opening the computer's plain HTTP address in another device's browser.
-Settings → Recording sets the effect, effect amount, auto-tune, background noise and voice volume a new recording
+Settings → Recording sets the effect, effect amount, auto-tune, background noise, mic sensitivity and voice volume a new recording
 starts with.
 Each browser remembers what you last chose.
 

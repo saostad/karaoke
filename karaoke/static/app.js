@@ -3193,22 +3193,30 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
   return { voice: out, notes: { sung: heard * HOP, notes, guided: guided * HOP, average_cents: heard ? moved / heard : 0, scale: whole } };
 }
 
-// Takes the steady noise around the singer out of a take: the hiss and hum of the room, a fan,
-// traffic. The noise is what the quietest moments of the take sound like (between lines, where
-// the microphone hears only the room); each moment keeps of each pitch only what stands above
-// it. Light leaves a little of the room, so the voice stays natural; Strong leaves almost none.
+// Takes what isn't the singer out of a take. Two kinds of noise:
+// - Steady noise around the singer (the hiss and hum of the room, a fan, traffic): learned from
+//   the quietest moments of the take, where the microphone hears only the room; each moment keeps
+//   of each pitch only what stands above it.
+// - Everything between the lines (a scratch or bump on the microphone, a door, someone talking):
+//   only moments with a sung note in them (a pitch, at least as loud as `sensitivity` allows) and
+//   the consonants just before and after are kept; the rest is turned down. Below 70 Hz (the
+//   thumps of handling the phone) is always taken out.
+// Light turns them down, so the voice stays natural; Strong takes them out entirely.
 // Runs in its own thread with tuneVoice, so it too uses nothing from outside itself.
 const NOISE_MODES = {
   off: { label: "Off" },
-  light: { label: "Light", desc: "Takes the steady noise of the room out (hum, hiss, a fan, traffic); your voice stays as it is." },
-  strong: { label: "Strong", desc: "Takes nearly all of it out, also between your lines. A soft voice can sound a little thinner." },
+  light: { label: "Light", desc: "Turns down the room's steady noise and what is heard between your lines (scratches, bumps, other voices)." },
+  strong: { label: "Strong", desc: "Takes them out: silence between your lines. A soft voice can sound a little thinner." },
 };
-// job: { voice: Float32Array, rate, mode: "light" | "strong" }. Returns { voice, notes } where
-// voice is the take without the noise (same length) and notes says how loud the noise was.
-function quietVoice({ voice, rate, mode }) {
+// job: { voice: Float32Array, rate, mode: "light" | "strong", sensitivity: 0–100 (how quiet a
+// sung note may be and still be kept; 50 when not given) }. Returns { voice, notes } where voice
+// is the take without the noise (same length) and notes says what was found.
+function quietVoice({ voice, rate, mode, sensitivity = 50 }) {
   const N = 2 ** Math.round(Math.log2(rate * 0.043)), H = N / 2, B = N / 2 + 1;  // ~43 ms, half overlapping
   const over = mode === "strong" ? 4 : 2.5, floor = mode === "strong" ? 0.05 : 0.15;  // floor: −26 / −16 dB
   const SMOOTH = 0.6, RELEASE = 0.4;  // a pitch's power, and a gain falling, from frame to frame
+  const GATE = mode === "strong" ? 0.003 : 0.1;  // between the lines: −50 / −20 dB
+  const keepDb = -12 - 0.38 * Math.max(0, Math.min(100, sensitivity));  // a note this far below the loudest is kept
   // A radix-2 FFT in place on (re, im).
   const bits = Math.log2(N), rev = new Uint32Array(N), cos = new Float64Array(N / 2), sin = new Float64Array(N / 2);
   for (let i = 0; i < N; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); rev[i] = r; }
@@ -3254,18 +3262,56 @@ function quietVoice({ voice, rate, mode }) {
   }
   const heard = [...energy].filter((e) => e >= 0).sort((a, b) => a - b);
   if (heard.length < 20) return { voice: voice.slice(), notes: { noise_db: null, frames: heard.length } };
-  const limit = heard[Math.max(1, Math.floor(heard.length * 0.1))];
-  // Sung without a pause: the quietest moments are the voice itself, not the room.
-  if (limit > heard[Math.floor(heard.length / 2)] * 0.1) return { voice: voice.slice(), notes: { noise_db: null, frames: 0, no_pause: true } };
+  const limit = heard[Math.max(1, Math.floor(heard.length * 0.1))], loud = heard[Math.floor(heard.length * 0.95)];
+  // Sung without a pause, the quietest moments are the voice itself, not the room: no steady
+  // noise is taken out then.
+  const steady = limit <= heard[Math.floor(heard.length / 2)] * 0.1;
   const noise = new Float64Array(B);
   let used = 0;
-  for (let f = 0; f < count; f++) {
+  for (let f = 0; steady && f < count; f++) {
     if (energy[f] < 0 || energy[f] > 2 * limit || !load(f)) continue;  // the noise's own ups and downs too
     fft(re, im, false);
     for (let k = 0; k < B; k++) noise[k] += re[k] * re[k] + im[k] * im[k];
     used++;
   }
-  for (let k = 0; k < B; k++) noise[k] = noise[k] / used + 1e-20;
+  for (let k = 0; k < B; k++) noise[k] = used ? noise[k] / used + 1e-20 : 0;
+  const bin = rate / N, low = new Float64Array(B);  // below 70 Hz out, from 50 Hz up to 90 Hz in
+  for (let k = 0; k < B; k++) low[k] = Math.max(0, Math.min(1, (k * bin - 50) / 40));
+
+  // Where a note is sung: the moment's sound (the steady noise and all below 150 Hz and above
+  // 4 kHz left out) repeats itself every period of a voice's pitch, 1–14 ms. Its autocorrelation,
+  // from the power spectrum, against the window's own.
+  const lag0 = Math.floor(rate / 1000), lag1 = Math.min(Math.floor(N / 3), Math.ceil(rate / 70));
+  const wac = new Float64Array(lag1 + 1);
+  for (let t = 0; t <= lag1; t++) { let q = 0; for (let i = 0; i + t < N; i++) q += win[i] * win[i] * win[i + t] * win[i + t]; wac[t] = q; }
+  const lo = Math.ceil(150 / bin), hi = Math.min(B - 1, Math.floor(4000 / bin)), quiet = loud * 10 ** (keepDb / 10);
+  const sung = new Uint8Array(count);
+  let notes = 0;
+  for (let f = 0; f < count; f++) {
+    if (energy[f] < quiet || (steady && energy[f] < 3 * limit) || !load(f)) continue;
+    fft(re, im, false);
+    for (let k = 0; k < B; k++) {
+      const p = k < lo || k > hi ? 0 : Math.max(0, re[k] * re[k] + im[k] * im[k] - 2 * noise[k]);
+      re[k] = p; im[k] = 0;
+      if (k > 0 && k < N / 2) { re[N - k] = p; im[N - k] = 0; }
+    }
+    fft(re, im, true);
+    if (re[0] <= 0) continue;
+    let best = 0;
+    for (let t = lag0; t <= lag1; t++) best = Math.max(best, (re[t] / re[0]) * (wac[0] / wac[t]));
+    if (best > 0.5) { sung[f] = 1; notes++; }
+  }
+  // Kept: from a little before a sung note (its first consonant) to a little after (its last),
+  // and all of it if hardly any note was found (speech, a whisper: better kept than lost).
+  const gate = new Float64Array(count).fill(1);
+  const voiced = notes / heard.length;
+  if (voiced >= 0.05) {
+    const before = Math.ceil((0.12 * rate) / H), after = Math.ceil((0.2 * rate) / H);
+    const open = new Uint8Array(count);
+    for (let f = 0; f < count; f++) if (sung[f]) open.fill(1, Math.max(0, f - before), Math.min(count, f + after + 1));
+    for (let f = 0; f < count; f++) gate[f] = open[f] ? 1 : Math.max(GATE, gate[f - 1] * 0.3 || GATE);  // closes over ~3 frames
+    for (let f = count - 2; f >= 0; f--) if (!open[f]) gate[f] = Math.max(gate[f], gate[f + 1] * 0.3);  // and opens so
+  }
   // Each frame: each pitch keeps what stands above the noise. A gain rises at once and falls
   // over a few frames, and is smoothed with its neighbours, so what is left doesn't warble.
   const out = new Float32Array(voice.length), gain = new Float64Array(B), was = new Float64Array(B).fill(1);
@@ -3280,7 +3326,7 @@ function quietVoice({ voice, rate, mode }) {
       gain[k] = g >= was[k] ? g : RELEASE * was[k] + (1 - RELEASE) * g;
     }
     for (let k = 0; k < B; k++) {
-      const g = (gain[Math.max(0, k - 1)] + 2 * gain[k] + gain[Math.min(B - 1, k + 1)]) / 4;
+      const g = ((gain[Math.max(0, k - 1)] + 2 * gain[k] + gain[Math.min(B - 1, k + 1)]) / 4) * low[k] * gate[f];
       was[k] = gain[k];
       re[k] *= g; im[k] *= g;
       if (k > 0 && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; }
@@ -3296,7 +3342,10 @@ function quietVoice({ voice, rate, mode }) {
     if (e - i >= 64) out.fill(0, i, e);
     i = e;
   }
-  return { voice: out, notes: { noise_db: 10 * Math.log10(limit / N + 1e-20), frames: used } };
+  let shut = 0;
+  for (let f = 0; f < count; f++) if (energy[f] >= 0 && gate[f] < 0.5) shut++;
+  return { voice: out, notes: { noise_db: steady ? 10 * Math.log10(limit / N + 1e-20) : null, frames: used, no_pause: !steady,
+    sung: voiced, between: shut / heard.length } };
 }
 
 // What a take goes through before it is heard: the noise taken out, then the notes tuned.
@@ -3305,7 +3354,7 @@ function workVoice(job) {
   let voice = job.voice;
   const notes = {};
   if (job.noise && job.noise !== "off") {
-    const r = quietVoice({ voice, rate: job.rate, mode: job.noise });
+    const r = quietVoice({ voice, rate: job.rate, mode: job.noise, sensitivity: job.sensitivity });
     voice = r.voice; notes.noise = r.notes;
   }
   if (job.mode && job.mode !== "off") {
@@ -3641,6 +3690,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     effect: VOICE_EFFECTS[saved("effect", "")] ? saved("effect", "") : cfg.record_effect,
     tune: TUNE_MODES[saved("tune", "")] ? saved("tune", "") : TUNE_MODES[cfg.record_autotune] ? cfg.record_autotune : "off",
     noise: NOISE_MODES[saved("noise", "")] ? saved("noise", "") : NOISE_MODES[cfg.record_noise] ? cfg.record_noise : "off",
+    sensitivity: Number(saved("sensitivity", cfg.record_mic_sensitivity ?? 50)),
     amount: Number(saved("amount", cfg.record_effect_amount)),
     voice: Number(saved("voice", cfg.record_voice_volume)),
     shift: Number(saved("shift", "0")),  // ms: + plays the voice later
@@ -3674,7 +3724,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
   const plain = () => choice.tune === "off" && choice.noise === "off";
-  const tuneKey = () => `${take.version}:${choice.noise}:${choice.tune}`;
+  const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}`;
   // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
     if (!take || plain()) return take?.data;
@@ -3685,7 +3735,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const key = tuneKey();
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
-    const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, mode: choice.tune,
+    const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
       ...(choice.tune === "off" ? {} : tuningReference(player.buffers?.vocals)) };
     const started = performance.now();
     const promise = voiceInBackground(job).then(({ voice, notes }) => {
@@ -3996,6 +4046,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
         ${pick("tune", "Auto-tune", TUNE_MODES, choice.tune)}
         ${pick("noise", "Background noise", NOISE_MODES, choice.noise, (k, x) => (k === "off" ? "Keep" : `Take out: ${x.label}`))}
+        ${choice.noise === "off" ? "" : `<label title="How quiet a sung note may be and still be kept. Lower: only your singing, and nothing between your lines. Higher: also your softest notes, and more of what is around you."><span>Mic sensitivity <b class="rec-sens">${choice.sensitivity}%</b></span><input type="range" data-rec="sensitivity" min="0" max="100" step="5" value="${choice.sensitivity}" aria-label="Mic sensitivity"></label>`}
         ${choice.effect === "none" ? "" : `<label title="How much room, echo and doubling the voice pack adds"><span>Room &amp; echo <b class="rec-amount">${choice.amount}%</b></span><input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"></label>`}
         <label><span>My voice</span><input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}" aria-label="My voice"></label>
         <div class="rec-timing" title="If your voice is ahead of the music or behind it"><span>Timing</span>
@@ -4015,6 +4066,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
     if (k === "tune" || k === "noise") { choice[k] = e.target.value; save(k, choice[k]); setMine(); show(); }
+    if (k === "sensitivity") { choice.sensitivity = Number(e.target.value); save(k, choice.sensitivity); setMine(); show(); }  // when let go
     if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
   };
@@ -4033,6 +4085,11 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
         playBtn.innerHTML = `${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}`;
         playBtn.setAttribute("aria-label", preview.playing ? "Pause your recording" : "Play your recording");
       }
+      return;
+    }
+    if (k === "sensitivity") {
+      const shown = panel.querySelector(".rec-sens");
+      if (shown) shown.textContent = `${e.target.value}%`;
       return;
     }
     if (k === "amount") {
