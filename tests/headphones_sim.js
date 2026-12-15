@@ -42,7 +42,7 @@ if (process.argv[3] === "pick") {
   const main = new Ctx(input.mainSpeed, input.mainLatency);
   const hp = new Ctx(input.hpSpeed, input.hpLatency);
   wall += 5000;
-  const player = { ctx: main, playing: true, buffers: { a: { duration: 1e4 } }, startedAt: main.currentTime + 0.05 - input.from };
+  const player = { ctx: main, playing: true, buffers: { instrumental: { duration: 1e4 } }, startedAt: main.currentTime + 0.05 - input.from };
   const mix = new HeadphoneMix(player, hp);
   mix.lead = input.lead;
   mix.start();

@@ -48,7 +48,9 @@ def test_a_play_does_not_publish_again_and_a_deleted_song_takes_its_plays(servic
 def test_the_player_counts_a_play_once_after_the_same_time_everywhere():
     js = APP.read_text(encoding="utf-8")
     assert re.search(r"const PLAY_COUNTS_AFTER = 30;", js)
-    devices = re.search(r'const PLAY_DEVICE = TV \? "tv" : PHONE_APP \? "phone" : BIG_SCREEN \? '
-                        r'"computer" : "browser";', js)
+    devices = re.search(r'const PLAY_DEVICE = WEB \? "web" : TV \? "tv" : PHONE_APP \? "phone" : '
+                        r'BIG_SCREEN \? "computer" : "browser";', js)
     from karaoke.service import Service
-    assert devices and Service.PLAY_DEVICES == ("tv", "phone", "computer", "browser")
+    # car: Android Auto, counted on the website like the web player (web.count_plays).
+    assert devices and Service.PLAY_DEVICES == ("tv", "phone", "computer", "browser", "web",
+                                                "car")

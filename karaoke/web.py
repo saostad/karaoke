@@ -58,6 +58,7 @@ PLAYER_SETTINGS = (
     "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
+    "record_autotune",
 )
 
 
@@ -321,6 +322,15 @@ class Website:
         """The song requests waiting: one for each time someone asked."""
         return self._call("GET", "/requests")["requests"]
 
+    def plays(self) -> list[dict[str, Any]]:
+        """The plays on the website and in Android Auto not counted yet: [{key, id, device,
+        at}]."""
+        return self._call("GET", "/plays")["plays"]
+
+    def drop_plays(self, keys: list[str]) -> None:
+        self._call("POST", "/plays/delete", json.dumps({"keys": keys}).encode(),
+                   {"Content-Type": "application/json"})
+
     def drop_requests(self, videos: list[str]) -> None:
         self._call("POST", "/requests/delete", json.dumps({"videos": videos}).encode(),
                    {"Content-Type": "application/json"})
@@ -331,6 +341,28 @@ def _error_of(exc: urllib.error.HTTPError) -> str:
         return str(json.loads(exc.read()).get("error") or "")
     except (ValueError, AttributeError, OSError):
         return ""
+
+
+# What visitors leave in the bucket for this computer; publishing never removes it.
+KEPT_THERE = ("requests/", "plays/")
+
+
+def count_plays(svc: Service, site: Website) -> int:
+    """Count the songs played on the website and in Android Auto (the Library's play counts),
+    then take them off the website. Returns how many were counted; a play of a song the library
+    no longer has is dropped."""
+    plays = site.plays()
+    if not plays:
+        return 0
+    have, counted = {s["id"] for s in svc.db.songs()}, 0
+    for p in plays:
+        if p.get("id") in have and p.get("device") in svc.PLAY_DEVICES:
+            svc.db.add_play(p["id"], p["device"], float(p["at"]))
+            counted += 1
+    site.drop_plays([p["key"] for p in plays])
+    log.info("counted the plays on the web player",
+             extra={"host": site.host, "counted": counted, "dropped": len(plays) - counted})
+    return counted
 
 
 def publish(svc: Service, site: Website,
@@ -349,7 +381,8 @@ def publish(svc: Service, site: Website,
         progress(done, total, f.key)
         site.put(f)
         done += f.size
-    gone = sorted(there.keys() - {f.key for f in [*files, catalog]})
+    gone = sorted(k for k in there.keys() - {f.key for f in [*files, catalog]}
+                  if not k.startswith(KEPT_THERE))
     if gone:
         progress(done, total, "removing songs no longer published")
         site.delete(gone)
@@ -455,6 +488,7 @@ class AutoPublisher:
         self.web, self.svc, self.clock = web, web.svc, clock
         self.seen: str | None = None  # the mark the last look found
         self.failed_at: float | None = None
+        self.plays_at: float | None = None  # when the website's plays were last counted
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -484,6 +518,22 @@ class AutoPublisher:
                                "retry_seconds": s["web_auto_publish_retry_seconds"]})
         return ok
 
+    def count_plays(self) -> int | None:
+        """Every web_plays_check_seconds, while the web player has an address: counts its plays
+        (see count_plays). None when it wasn't time, or the website couldn't be asked."""
+        s = self.svc.settings
+        if not s["web_url"] or (self.plays_at is not None and
+                                self.clock() - self.plays_at < s["web_plays_check_seconds"]):
+            return None
+        self.plays_at = self.clock()
+        try:
+            return count_plays(self.svc, Website(s["web_url"], publish_key(self.svc.root),
+                                                 s["web_publish_timeout"], self.web.version))
+        except WebError as exc:
+            log.warning("the web player's plays are counted later",
+                        extra={"fallback": True, "error": str(exc)})
+            return None
+
     def start(self) -> None:
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="web-auto-publish", daemon=True)
@@ -494,6 +544,10 @@ class AutoPublisher:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.svc.settings["web_auto_publish_check_seconds"]):
+            try:
+                self.count_plays()
+            except Exception as exc:  # e.g. the database is busy; the next look tries again
+                log.exception("could not count the web player's plays", extra={"error": str(exc)})
             try:
                 self.tick()
             except Exception as exc:  # e.g. the library can't be read; shown like a failure

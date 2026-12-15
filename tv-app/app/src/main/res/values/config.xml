@@ -25,6 +25,9 @@
          open (a "not modified" answer when they didn't), and never more often than the second. -->
     <integer name="car_refresh_seconds">120</integer>
     <integer name="car_refresh_min_seconds">20</integer>
+    <!-- A song played in the car counts in the Library's play counts once it has played this
+         long, as on every other device (PLAY_COUNTS_AFTER in app.js). -->
+    <integer name="car_play_counts_after_seconds">30</integer>
     <!-- Songs played in the car are kept on the phone up to this size; past it, the ones
          played longest ago go first (Songs for the car can clear it all). -->
     <integer name="car_cache_max_mb">6000</integer>

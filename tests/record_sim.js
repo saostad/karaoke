@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -148,6 +148,55 @@ const out = {};
     out.preview = events;
   }
 
+  if (job.tune) {  // auto-tune: a voice-like tone singing notes [[seconds, cents from A4]]
+    const { rate, notes, ref, mode, vibrato = 0 } = job.tune;
+    const tone = (list, vib) => {
+      const x = new Float32Array(Math.round(list.reduce((s, [d]) => s + d, 0) * rate));
+      let i = 0, ph = 0;
+      for (const [d, c] of list) {
+        const m = Math.round(d * rate);
+        for (let j = 0; j < m; j++, i++) {
+          ph += (2 * Math.PI * 440 * 2 ** ((c + vib * Math.sin(2 * Math.PI * 5.5 * (i / rate))) / 1200)) / rate;
+          let s = 0;
+          for (let h = 1; h <= 8; h++) s += Math.sin(h * ph) / h;
+          x[i] = 0.2 * s * Math.min(1, j / 960, (m - j) / 960);
+        }
+      }
+      return x;
+    };
+    const down = Math.round(rate / TUNE_RATE), low = (x) => Float32Array.from({ length: Math.floor(x.length / down) }, (_, i) => {
+      let s = 0;
+      for (let j = 0; j < down; j++) s += x[i * down + j];
+      return s / down;
+    });
+    // The pitch (cents from A4) of a stretch of sound: YIN.
+    const pitch = (x, a) => {
+      const seg = x.subarray(a), W = 2400, d = new Float64Array(800);
+      for (let t = 1; t < 800; t++) { let q = 0; for (let j = 0; j < W; j++) { const v = seg[j] - seg[j + t]; q += v * v; } d[t] = q; }
+      let sum = 0, bt = 40;
+      for (let t = 1; t < 800; t++) { sum += d[t]; d[t] = (d[t] * t) / sum; }
+      for (let t = 40; t < 799; t++) if (d[t] < 0.1) { while (d[t + 1] < d[t]) t++; bt = t; break; }
+      const p = d[bt - 1], q = d[bt], r = d[bt + 1];
+      return Math.round(1200 * Math.log2(rate / (bt + (0.5 * (p - r)) / (p - 2 * q + r)) / 440));
+    };
+    const voice = tone(notes, vibrato), started = Date.now();
+    const got = tuneVoice({ voice: voice.slice(), rate, ref: ref ? low(tone(ref, 0)) : null, ref_rate: rate / down, mode });
+    let t = 0;
+    const middles = notes.map(([d]) => { const a = Math.round((t + d * 0.45) * rate); t += d; return a; });
+    // Through a note: how far the pitch swings (vibrato).
+    const swing = (x) => {
+      const p = [];
+      for (let a = 0.4 * rate; a < 1.1 * rate; a += 0.02 * rate) p.push(pitch(x, Math.round(a)));
+      return Math.max(...p) - Math.min(...p);
+    };
+    out.tune = {
+      before: middles.map((a) => pitch(voice, a)), after: middles.map((a) => pitch(got.voice, a)),
+      scale: got.notes.scale, same_length: got.voice.length === voice.length, ms: Date.now() - started,
+      ...(vibrato && { swing_before: swing(voice), swing_after: swing(got.voice) }),
+    };
+  }
+
   out.effects = Object.keys(VOICE_EFFECTS);
+  out.tune_modes = Object.keys(TUNE_MODES);
   console.log(JSON.stringify(out));
 })();

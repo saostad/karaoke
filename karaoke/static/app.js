@@ -241,7 +241,7 @@ window.addEventListener("hashchange", route);
 const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
 let playNow = null;  // the song a phone asked for: start it when its player opens
 const PLAY_COUNTS_AFTER = 30;  // seconds of a song played before it counts as played (viewPlayer)
-const PLAY_DEVICE = TV ? "tv" : PHONE_APP ? "phone" : BIG_SCREEN ? "computer" : "browser";
+const PLAY_DEVICE = WEB ? "web" : TV ? "tv" : PHONE_APP ? "phone" : BIG_SCREEN ? "computer" : "browser";
 function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
 const SCREEN_ID = (() => {
   let sid = sessionGet("screenId");
@@ -687,6 +687,7 @@ function wireSongListActions(container, warningsOpen, onRefresh) {
         if (!confirm("Remove this song from the library? (Your original file in the inbox is kept.)")) return;
         const res = await api(`/api/songs/${id}`, { method: "DELETE" });
         if (res.warning) toast(res.warning, "err");
+        forgetInPlaylists(id);
       }
       onRefresh();
     } catch (e) { report(e, "Action failed"); }
@@ -1642,7 +1643,7 @@ async function viewLibrary(qs = "") {
       countEl.textContent = list.length ? `${list.length}` : "";
       const note = document.getElementById("playsNote");
       note.hidden = !["most", "least"].includes(sortMode) || isMix || !!res.found;
-      note.textContent = `A song counts as played after ${PLAY_COUNTS_AFTER} seconds of it, on this computer, the phone app or the TV (not the web player). `
+      note.textContent = `A song counts as played after ${PLAY_COUNTS_AFTER} seconds of it, on any device: this computer, the phone app, the TV, the web player and Android Auto. The web player's and the car's plays come in within a few minutes. `
         + (res.plays_since ? `Counted since ${new Date(res.plays_since * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "None counted yet.");
       renderBanner(lastList);
       keepPlayOrder(lastList.filter((x) => x.status === "ready"));
@@ -1994,6 +1995,10 @@ class HeadphoneMix {
   start() {
     this.stop();
     if (!this.player.playing) return;
+    if (!this.player.buffers.instrumental) {  // the song's start is playing while the rest comes
+      this.player.whole?.then(() => { if (this.player.playing && !this.sources.length) this.start(); }, () => {});
+      return;
+    }
     const now = performance.now(), begin = this.ctx.currentTime + 0.1;
     const pos = this.target(now) + begin - heardTime(this.ctx, now);  // when `begin` is heard
     const wait = Math.max(0, -pos);
@@ -2127,6 +2132,7 @@ class StemPlayer {
     this.gainI.connect(this.gainAll); this.gainV.connect(this.gainAll);
     this.fadeIn = 0;  // seconds: the next start comes up from silence (once)
     this.buffers = {}; this.sources = []; this.playing = false; this.offset = 0; this.startedAt = 0;
+    this.tracks = {}; this.head = null; this.whole = null; this.headTimer = 0; this.waiting = 0;
     this.onended = null;
     this.onerror = null;  // the sound stopped by itself (see TvStemPlayer)
     this.headphones = null;  // a HeadphoneMix while the singer uses headphones
@@ -2134,34 +2140,48 @@ class StemPlayer {
     this.mine = null;  // the singer's recording, played with the song: { buffer, shift (s), input }
   }
   setLag(s) { this.lag = Math.max(0, Math.min(10, s)); this.lagNode.delayTime.value = this.lag; }
-  async download(urls, tell) {  // { track: its MP3 file }; tell(track, bytes so far, all bytes)
-    const keys = Object.keys(urls);
-    const raw = await Promise.all(keys.map(async (k) => {
-      const res = await fetch(urls[k]);
-      if (!res.ok) throw new Error(`Could not load the ${k} track (${res.status})`);
-      const total = Number(res.headers.get("content-length")) || 0;
-      tell(k, 0, total);
-      if (!res.body || !total) return res.arrayBuffer();
-      const reader = res.body.getReader(), parts = [];
-      let got = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        parts.push(value); got += value.length; tell(k, got, total);
+  // Downloads the tracks ({ track: its MP3 file }; tell(track, bytes so far, all bytes)) and
+  // resolves once the song can start at `from` seconds: when the first HEAD seconds from there
+  // are here, decoded, and the rest comes fast enough to be decoded whole before they are over
+  // (see startsEarly). Else, and for files it can't read as they come, once all of it is
+  // decoded. this.whole: all of it decoded, in this.buffers.
+  async load(urls, tell = () => {}, from = 0) {
+    this.tracks = Object.fromEntries(Object.entries(urls).map(([k, url]) => [k, new Mp3Stream(url, k, (got, all) => tell(k, got, all))]));
+    const tracks = Object.values(this.tracks), names = Object.keys(this.tracks);
+    this.whole = (async () => {
+      await Promise.all(tracks.map((t) => t.finished));
+      // A track's bytes go to the decoder whole (it may keep them); the pieces were copies.
+      // A copy: the decoder may keep what it is given, and the start may still be read from it.
+      this.buffers = Object.fromEntries(await Promise.all(Object.entries(this.tracks).map(async ([k, t]) =>
+        [k, await this.ctx.decodeAudioData(t.bytes.slice(0, t.got).buffer)])));
+      this.duration = Math.max(...Object.values(this.buffers).map((x) => x.duration));
+      this.tracks = {};
+      this.toWhole();
+    })();
+    this.whole.catch(() => {});  // whoever waits for it shows the error
+    const head = (async () => {
+      try { await Promise.all(tracks.map((t) => t.head)); } catch (e) {
+        console.warn("[karaoke] the song starts once all of it is loaded", { fallback: true, why: e.message });
+        return this.whole;
       }
-      const buf = new Uint8Array(got);
-      let at = 0;
-      for (const part of parts) { buf.set(part, at); at += part.length; }
-      return buf.buffer;
-    }));
-    return Object.fromEntries(keys.map((k, i) => [k, raw[i]]));
+      this.duration = Math.max(...tracks.map((t) => t.samples / t.rate));
+      const until = Math.min(this.duration, from + HEAD), want = tracks.map((t) => t.frameAt(until) + 1);
+      await Promise.all(tracks.map((t, i) => t.ready(want[i])));
+      if (this.buffers.instrumental) return;  // all of it came first
+      // The rest must be here and decoded before the start runs out (unless it plays to the end).
+      const decode = 1 + this.duration / 100;
+      await startsEarly(tracks, until >= this.duration - 0.01 ? this.duration - from - START_EARLY_MARGIN
+        : until - from - decode - START_EARLY_MARGIN);
+      const pieces = await Promise.all(tracks.map((t) => {
+        const a = Math.max(0, t.frameAt(from) - 4), b = Math.min(t.frames, t.frameAt(until) + 1);
+        return this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer).then((buffer) => ({ buffer, from: (a * MP3_FRAME - t.skip) / t.rate, until }));
+      }));
+      if (!this.buffers.instrumental) this.head = Object.fromEntries(names.map((k, i) => [k, pieces[i]]));
+    })();
+    await Promise.race([this.whole, head]);
   }
-  async load(urls, tell = () => {}) {
-    const raw = await this.download(urls, tell);
-    this.buffers = Object.fromEntries(await Promise.all(Object.entries(raw).map(async ([k, buf]) =>
-      [k, await this.ctx.decodeAudioData(buf)])));
-    this.duration = Math.max(...Object.values(this.buffers).map((b) => b.duration));
-  }
+  // Can play from `t` with what is decoded now.
+  playable(t) { return !!this.buffers.instrumental || (!!this.head && t >= this.head.instrumental.from && t < this.head.instrumental.until - 1); }
   get time() {
     return Math.max(0, this.playing ? this.ctx.currentTime - this.startedAt : this.offset);
   }
@@ -2181,15 +2201,24 @@ class StemPlayer {
     if (this.playing) return;  // started meanwhile (the sound was waiting for a click)
     const offset = Math.max(0, this.offset);
     this.offset = offset;
+    if (!this.playable(offset)) {  // moved past what is here yet: plays once all of it is
+      const wait = ++this.waiting;
+      await this.whole;
+      if (wait === this.waiting && !this.playing) await this.play();
+      return;
+    }
     const at = this.ctx.currentTime + 0.05;
     this.rampUp(at);
-    this.sources = [["instrumental", this.gainI], ["vocals", this.gainV]].map(([k, g]) => {
-      const s = this.ctx.createBufferSource(); s.buffer = this.buffers[k]; s.connect(g);
-      s.start(at, Math.max(0, Math.min(offset, s.buffer.duration))); return s;
-    });
-    this.sources[0].onended = () => {
-      if (this.playing && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
-    };
+    this.sources = this.tracksAt(at, offset);
+    if (!this.buffers.instrumental) {  // the start of the song: all of it takes over (toWhole) before it is over
+      clearTimeout(this.headTimer);
+      this.headTimer = setTimeout(() => {
+        if (!this.playing || this.buffers.instrumental) return;
+        console.warn("[karaoke] the rest of the song came late; it waits for it", { fallback: true });
+        this.pause();
+        this.play().catch((e) => this.onerror?.(e));
+      }, (this.head.instrumental.until - offset - 0.5) * 1000);
+    }
     const from = offset - (this.mine?.shift || 0);
     if (this.mine && from < this.mine.buffer.duration) {
       const s = this.ctx.createBufferSource(); s.buffer = this.mine.buffer; s.connect(this.mine.input);
@@ -2202,8 +2231,43 @@ class StemPlayer {
       this.headphones.start();
     }
   }
-  stopSources() { this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
+  // The two tracks from song time `offset`, heard from `at` (audio clock): all of the song, or
+  // its start (this.head), each through a fade so one can take over from the other.
+  tracksAt(at, offset, fadeIn = 0) {
+    const tracks = [["instrumental", this.gainI], ["vocals", this.gainV]].map(([k, g]) => {
+      const whole = this.buffers[k], part = whole ? null : this.head[k], s = this.ctx.createBufferSource(), fade = this.ctx.createGain();
+      s.buffer = whole || part.buffer; s.connect(fade); fade.connect(g); s.fade = fade;
+      if (fadeIn) { fade.gain.setValueAtTime(0, at); fade.gain.linearRampToValueAtTime(1, at + fadeIn); }
+      s.start(at, Math.max(0, Math.min(offset - (part ? part.from : 0), s.buffer.duration))); return s;
+    });
+    tracks[0].onended = () => {
+      if (this.playing && this.buffers.instrumental && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
+    };
+    return tracks;
+  }
+  // All of the song is decoded while its start plays: it takes over, without a sound.
+  toWhole() {
+    const head = this.head;
+    this.head = null;
+    clearTimeout(this.headTimer);
+    if (!head) return;
+    // Browsers differ in the silence they leave in front of a piece (Safari takes the decoder's
+    // out): all of the song goes on from what is heard, and the clock follows it.
+    const at = this.ctx.currentTime + 0.1, lag = headLag(head.instrumental, this.buffers.instrumental, this.playing ? at - this.startedAt : this.offset);
+    if (lag) console.info("[karaoke] the song's start was decoded a little apart; all of it goes on from what is heard", { ms: Math.round(lag * 1000) });
+    this.startedAt += lag; this.offset = Math.max(0, this.offset - lag);
+    if (!this.playing) return;
+    const FADE = 0.02, [i, v, ...rest] = this.sources;
+    for (const s of [i, v]) {
+      s.onended = null;
+      s.fade.gain.setValueAtTime(1, at); s.fade.gain.linearRampToValueAtTime(0, at + FADE);
+      try { s.stop(at + FADE + 0.01); } catch {}
+    }
+    this.sources = [...this.tracksAt(at, at - this.startedAt, FADE), ...rest];
+  }
+  stopSources() { clearTimeout(this.headTimer); this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
   pause({ keepBridge = false } = {}) {
+    this.waiting++;
     if (!this.playing) return;
     this.offset = Math.max(0, this.time); this.stopSources(); this.playing = false;
     if (this.bridge && !keepBridge) this.bridge.pause();
@@ -2214,6 +2278,8 @@ class StemPlayer {
     if (was) this.play();
   }
   close({ keepBridge = false } = {}) {
+    this.waiting++;
+    for (const t of Object.values(this.tracks)) t.stop.abort();  // what is still coming isn't needed
     this.stopSources(); this.headphones?.close(); this.headphones = null;
     if (this.bridge) {
       try { this.gainAll.disconnect(); this.lagNode.disconnect(); } catch {}
@@ -2224,29 +2290,159 @@ class StemPlayer {
   }
 }
 
-// Where the frames of an MP3 file (as Karaoke writes them) start, and what to leave out: the
-// encoder and the decoder put `skip` samples of silence in front of the song.
+// A song's MP3 file (as Karaoke writes them: MPEG-1 layer III, a LAME "Info" frame first) as it
+// downloads: where its frames start (at) is known as they come, so the song can start before all
+// of it is here. skip: the encoder's and the decoder's silence in front of the song, in samples.
 const MP3_FRAME = 1152, MP3_DECODER_DELAY = 529;  // samples
-function mp3Frames(b) {
-  const KBPS = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], HZ = [44100, 48000, 32000];
-  let p = b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33 ? 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]) : 0;
-  const at = [];
-  let rate = 0;
-  while (p + 4 <= b.length && b[p] === 0xff && (b[p + 1] & 0xfe) === 0xfa) {  // MPEG-1 layer III
-    const kbps = KBPS[b[p + 2] >> 4], hz = HZ[(b[p + 2] >> 2) & 3];
-    if (!kbps || !hz) break;
-    const size = Math.floor((144000 * kbps) / hz) + ((b[p + 2] >> 1) & 1);
-    if (p + size > b.length) break;  // cut off
-    at.push(p); p += size; rate = hz;
+const MP3_KBPS = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320], MP3_HZ = [44100, 48000, 32000];
+const UNREADABLE = "This song's sound can't be read. Process the song again on the computer.";
+class Mp3Stream {
+  // Fetches url now (name: the track, for errors; tell(bytes so far, all bytes)), or reads `bytes`.
+  constructor(url, name, tell = () => {}, bytes = null) {
+    this.at = []; this.pos = null; this.got = 0; this.total = 0; this.bytes = bytes; this.firstByte = 0;
+    this.rate = 0; this.frames = 0; this.skip = 0; this.samples = 0; this.done = false; this.error = null;
+    this.waiters = []; this.stop = new AbortController();
+    this.head = new Promise((ok, no) => { this.known = { ok, no }; });  // its Info frame is read
+    this.head.catch(() => {});
+    if (bytes) {
+      this.got = this.total = bytes.length;
+      this.parse(); this.end();
+      this.finished = this.error ? Promise.reject(this.error) : Promise.resolve();
+    } else this.finished = this.fetch(url, name, tell);
+    this.finished.catch(() => {});  // whoever waits for it shows the error
   }
-  // The first frame describes the file: "Info" or "Xing", then the encoder's silence.
-  const mono = at.length && (b[at[0] + 3] >> 6) === 3, tag = at[0] + (mono ? 21 : 36);
-  const name = at.length ? String.fromCharCode(...b.subarray(tag, tag + 4)) : "";
-  if (at.length < 2 || !["Info", "Xing"].includes(name)) throw new Error("This song's sound can't be read. Process the song again on the computer.");
-  const d = tag + 141, delay = (b[d] << 4) | (b[d + 1] >> 4), padding = ((b[d + 1] & 15) << 8) | b[d + 2];
-  at.shift(); at.push(p);  // the end of the last frame
-  return { at, rate, skip: delay + MP3_DECODER_DELAY, samples: (at.length - 1) * MP3_FRAME - delay - padding };
+  async fetch(url, name, tell) {
+    try {
+      const res = await fetch(url, { signal: this.stop.signal });
+      if (!res.ok) throw new Error(`Could not load the ${name} track (${res.status})`);
+      this.total = Number(res.headers.get("content-length")) || 0;
+      tell(0, this.total);
+      if (!res.body || !this.total) {
+        this.bytes = new Uint8Array(await res.arrayBuffer());
+        this.got = this.total = this.bytes.length; this.firstByte = performance.now();
+      } else {
+        this.bytes = new Uint8Array(this.total);
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          this.firstByte ||= performance.now();
+          if (this.got + value.length > this.bytes.length) {  // more than it said
+            const more = new Uint8Array(Math.max(this.bytes.length * 2, this.got + value.length));
+            more.set(this.bytes.subarray(0, this.got)); this.bytes = more;
+          }
+          this.bytes.set(value, this.got); this.got += value.length;
+          this.parse(); this.wake();
+          try { tell(this.got, Math.max(this.total, this.got)); } catch (e) { console.error("[karaoke] the download's progress can't be shown", e); }
+        }
+        this.total = this.got;
+      }
+      this.parse(); this.end();
+      if (this.error) throw this.error;
+    } catch (e) {
+      this.fail(e);
+      throw e;
+    }
+  }
+  // Reads the frames that have come in full.
+  parse() {
+    const b = this.bytes, got = this.got;
+    if (this.pos === null) {  // after the ID3 tag
+      if (got < 10) return;
+      this.pos = b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33 ? 10 + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]) : 0;
+    }
+    while (!this.ended && !this.error && this.pos + 4 <= got) {
+      const p = this.pos, kbps = MP3_KBPS[b[p + 2] >> 4], hz = MP3_HZ[(b[p + 2] >> 2) & 3];
+      if (b[p] !== 0xff || (b[p + 1] & 0xfe) !== 0xfa || !kbps || !hz) { this.ended = true; break; }  // past the song (a tag)
+      const size = Math.floor((144000 * kbps) / hz) + ((b[p + 2] >> 1) & 1);
+      if (p + size > got) return;
+      if (this.rate) this.at.push(p);
+      else this.info(p, hz);
+      this.pos = p + size;
+    }
+  }
+  // The first frame describes the file: "Info" or "Xing", how many frames, then the encoder's silence.
+  info(p, hz) {
+    const b = this.bytes, tag = p + ((b[p + 3] >> 6) === 3 ? 21 : 36), d = tag + 141;
+    const u32 = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+    if (!["Info", "Xing"].includes(String.fromCharCode(...b.subarray(tag, tag + 4))) || !(u32(tag + 4) & 1)) {
+      this.fail(new Error(UNREADABLE));
+      return;
+    }
+    this.rate = hz; this.frames = u32(tag + 8);
+    this.delay = (b[d] << 4) | (b[d + 1] >> 4); this.padding = ((b[d + 1] & 15) << 8) | b[d + 2];
+    this.skip = this.delay + MP3_DECODER_DELAY;
+    this.samples = this.frames * MP3_FRAME - this.delay - this.padding;
+    this.known.ok();
+  }
+  end() {
+    if (this.error) return;
+    if (!this.rate || this.at.length < 1) { this.fail(new Error(UNREADABLE)); return; }
+    this.at.push(this.pos);  // the end of the last frame
+    this.frames = this.at.length - 1;  // as it is, if it was cut off
+    this.samples = this.frames * MP3_FRAME - this.delay - this.padding;
+    this.done = true; this.wake();
+  }
+  fail(e) {
+    if (this.error) return;
+    this.error = e; this.known.no(e); this.wake();
+  }
+  wake() {
+    this.waiters = this.waiters.filter((w) => {
+      if (this.error) w.no(this.error);
+      else if (this.at.length > w.i || this.done) w.ok();
+      else return true;
+      return false;
+    });
+  }
+  // Resolves once at[i] is known: all of frame i − 1 is here.
+  ready(i) {
+    if (this.error) return Promise.reject(this.error);
+    if (this.at.length > i || this.done) return Promise.resolve();
+    return new Promise((ok, no) => this.waiters.push({ i, ok, no }));
+  }
+  // The frame song time t (seconds) is in.
+  frameAt(t) { return Math.max(0, Math.min(this.frames, Math.floor((Math.round(t * this.rate) + this.skip) / MP3_FRAME))); }
 }
+// The frames of a whole MP3 file (tests).
+function mp3Frames(bytes) {
+  const t = new Mp3Stream(null, "", () => {}, bytes);
+  if (t.error) throw t.error;
+  return { at: t.at, rate: t.rate, skip: t.skip, samples: t.samples };
+}
+
+// How much later (seconds) the song's start decoded on its own ({ buffer, from }) is than all of
+// it (an AudioBuffer), around song time t: 0 if that can't be told (silence there).
+function headLag(part, whole, t) {
+  const rate = whole.sampleRate, W = whole.getChannelData(0), H = part.buffer.getChannelData(0), N = 4096, MOST = 1500;
+  const w0 = Math.round(t * rate), h0 = Math.round((t - part.from) * rate);
+  if (w0 < 0 || w0 + N > W.length || h0 - MOST < 0 || h0 + MOST + N > H.length) return 0;
+  const match = (lag) => {
+    let s = 0, e1 = 0, e2 = 0;
+    for (let j = 0; j < N; j++) { const x = W[w0 + j], y = H[h0 + lag + j]; s += x * y; e1 += x * x; e2 += y * y; }
+    return e1 > 1e-6 && e2 > 1e-6 ? s / Math.sqrt(e1 * e2) : 0;
+  };
+  let best = 0, at = 0;
+  for (let lag = -MOST; lag <= MOST; lag += 4) { const c = match(lag); if (c > best) { best = c; at = lag; } }
+  for (let lag = at - 3; lag <= at + 3; lag++) { const c = match(lag); if (c > best) { best = c; at = lag; } }
+  return best > 0.9 ? at / rate : 0;
+}
+
+// Resolves with true once the rest of these downloads (Mp3Stream) will be here within `seconds`
+// at the speed they come; at once when they are all here.
+const START_EARLY_MARGIN = 5;  // seconds the rest must be here before it is needed
+async function startsEarly(tracks, seconds) {
+  for (;;) {
+    const err = tracks.find((t) => t.error)?.error;
+    if (err) throw err;
+    const got = tracks.reduce((n, t) => n + t.got, 0), left = tracks.reduce((n, t) => n + Math.max(0, t.total - t.got), 0);
+    if (!left || tracks.every((t) => t.done)) return true;
+    const took = (performance.now() - Math.min(...tracks.map((t) => t.firstByte || Infinity))) / 1000;
+    if (took >= 0.25 && left / (got / took) <= seconds) return true;  // after a quarter of a second, to know the speed
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+const HEAD = 30;  // seconds of a song decoded first, to start it while the rest comes (StemPlayer)
 
 // For the TV: decodes a song piece by piece while it plays. Decoded at once, a song takes
 // 46 MB per minute, and a TV's browser runs out of memory on a long one and crashes. The
@@ -2259,16 +2455,17 @@ class TvStemPlayer extends StemPlayer {
     super({ sampleRate: STEM_RATE });
     this.tracks = {}; this.pieces = new Map(); this.run = 0; this.starting = false; this.next = 0;
   }
-  async load(urls, tell = () => {}) {
-    const raw = await this.download(urls, tell);
-    for (const [k, buf] of Object.entries(raw)) {
-      const bytes = new Uint8Array(buf);
-      this.tracks[k] = { bytes, ...mp3Frames(bytes) };
-      if (this.tracks[k].rate !== STEM_RATE) throw new Error("This song's sound can't be read. Process the song again on the computer.");
-    }
-    this.samples = Math.max(...Object.values(this.tracks).map((t) => t.samples));
+  // Resolves once the piece the song starts with (at `from` seconds) is decoded and the rest
+  // of the song comes fast enough to be here before it is played (else once all of it is here).
+  async load(urls, tell = () => {}, from = 0) {
+    this.tracks = Object.fromEntries(Object.entries(urls).map(([k, url]) => [k, new Mp3Stream(url, k, (got, all) => tell(k, got, all))]));
+    const tracks = Object.values(this.tracks);
+    await Promise.all(tracks.map((t) => t.head));
+    if (tracks.some((t) => t.rate !== STEM_RATE)) throw new Error(UNREADABLE);
+    this.samples = Math.max(...tracks.map((t) => t.samples));
     this.duration = this.samples / STEM_RATE;
-    await this.piece(0);
+    await this.piece(Math.floor(Math.round(from * STEM_RATE) / PIECE));
+    await startsEarly(tracks, this.duration - from - START_EARLY_MARGIN);
   }
   // Piece n of every track: { track: { buffer, from } }, from = the song's sample it starts at.
   piece(n) {
@@ -2276,8 +2473,9 @@ class TvStemPlayer extends StemPlayer {
       const decode = async ([k, t]) => {
         // MP3 frames build on the ones before them: start a few early.
         const a = Math.max(0, Math.floor((n * PIECE + t.skip) / MP3_FRAME) - 4);
-        const b = Math.min(t.at.length - 1, Math.ceil(((n + 1) * PIECE + FADE + t.skip) / MP3_FRAME) + 1);
+        const b = Math.min(t.frames, Math.ceil(((n + 1) * PIECE + FADE + t.skip) / MP3_FRAME) + 1);
         if (a >= b) return [k, null];  // this track is shorter
+        await t.ready(b);  // still coming: the song waits for it (fill)
         const buffer = await this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer);
         return [k, { buffer, from: a * MP3_FRAME - t.skip }];
       };
@@ -2813,6 +3011,208 @@ function voiceChain(ctx, name, amount = 1, level = 1) {
   return { input, output, dispose };
 }
 
+// ---------- auto-tune ----------
+// Pulls each note of the recorded voice onto the nearest note of the song: the notes the original
+// singer sings (their own track), so a song in a Persian mode keeps its quarter tones. Where the
+// original sings near what was sung, the note they sing is the one aimed for. Natural moves each
+// note as a whole and keeps the singer's own vibrato and slides; Strong holds every moment on the
+// note, the robotic pop sound. Runs in its own thread (tuneVoice is sent to a Worker, so it uses
+// nothing from outside itself).
+const TUNE_MODES = {
+  off: { label: "Off" },
+  natural: { label: "Natural", desc: "Each note lands on the song's note; your vibrato and slides stay." },
+  strong: { label: "Strong", desc: "Every moment held exactly on the note: the robotic pop sound." },
+};
+const TUNE_RATE = 12000;  // the voices are listened to at about this rate for their notes
+// job: { voice: Float32Array (the take, rate), rate, ref: Float32Array (the original singer, mono,
+// ref_rate ≈ TUNE_RATE), ref_rate, mode: "natural" | "strong" }. Returns { voice, notes } where
+// voice is the tuned take (same length) and notes says what it did.
+function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
+  const HOP = 0.01, FMIN = 70, FMAX = 1000;
+  const cents = (f) => 1200 * Math.log2(f / 440);
+  // Each HOP's pitch in cents from A4, NaN where there is none (silence, breath, consonants): YIN.
+  function pitches(x, sr, hop) {
+    const W = Math.round(0.025 * sr), tMin = Math.floor(sr / FMAX), tMax = Math.ceil(sr / FMIN);
+    const n = Math.max(0, Math.floor((x.length - W - tMax - 2) / hop) + 1), out = new Float32Array(n).fill(NaN);
+    const rms = new Float32Array(n);
+    for (let f = 0; f < n; f++) {
+      let s = 0;
+      for (let j = f * hop, e = j + W; j < e; j++) s += x[j] * x[j];
+      rms[f] = Math.sqrt(s / W);
+    }
+    const loud = Float32Array.from(rms).sort()[Math.floor(n * 0.95)] || 0, gate = Math.max(0.002, loud * 0.06);
+    const d = new Float64Array(tMax + 2);
+    for (let f = 0; f < n; f++) {
+      if (rms[f] < gate) continue;
+      const a = f * hop;
+      for (let t = 1; t <= tMax + 1; t++) {
+        let s = 0;
+        for (let j = a, e = a + W; j < e; j++) { const v = x[j] - x[j + t]; s += v * v; }
+        d[t] = s;
+      }
+      let sum = 0, best = -1;
+      for (let t = 1; t <= tMax + 1; t++) { sum += d[t]; d[t] = sum > 0 ? (d[t] * t) / sum : 1; }
+      for (let t = tMin; t <= tMax; t++) {
+        if (d[t] < 0.15) { while (t + 1 <= tMax && d[t + 1] < d[t]) t++; best = t; break; }
+      }
+      if (best < 0) continue;
+      const p = d[best - 1], q = d[best], r = d[best + 1], div = p - 2 * q + r;
+      const tau = best + (div > 0 ? (0.5 * (p - r)) / div : 0);
+      out[f] = cents(sr / tau);
+    }
+    // One odd frame (an octave slip) is taken out: the middle of each three.
+    const med = Float32Array.from(out);
+    for (let f = 1; f + 1 < n; f++) {
+      const v = [out[f - 1], out[f], out[f + 1]];
+      if (v.some(Number.isNaN)) continue;
+      v.sort((u, w) => u - w); med[f] = v[1];
+    }
+    return med;
+  }
+  const down = Math.max(1, Math.round(rate / TUNE_RATE)), lowRate = rate / down;
+  const low = new Float32Array(Math.floor(voice.length / down));
+  for (let i = 0; i < low.length; i++) { let s = 0; for (let j = 0; j < down; j++) s += voice[i * down + j]; low[i] = s / down; }
+  const hop = Math.round(HOP * lowRate), sung = pitches(low, lowRate, hop);
+  const refHop = Math.round(HOP * refRate), orig = ref ? pitches(ref, refRate, refHop) : new Float32Array(0);
+  const origAt = (t) => orig[Math.round(t / HOP)];
+
+  // The song's notes near each moment: where the original singer's pitch most often sits, in 10
+  // cent steps of the octave, over ±15 s (a song may change key), and over the whole song.
+  const BINS = 120, BLOCK = 5, SPAN = 3, blocks = Math.ceil((orig.length * HOP) / BLOCK) + 1;
+  const hist = Array.from({ length: blocks }, () => new Float32Array(BINS)), all = new Float32Array(BINS);
+  let voiced = 0;
+  orig.forEach((c, f) => {
+    if (Number.isNaN(c)) return;
+    const b = Math.round((((c % 1200) + 1200) % 1200) / 10) % BINS;
+    hist[Math.floor((f * HOP) / BLOCK)][b]++; all[b]++; voiced++;
+  });
+  const CHROMATIC = Array.from({ length: 12 }, (_, i) => i * 100);
+  function peaks(h) {
+    const sm = new Float32Array(BINS), K = [1, 2, 3, 2, 1];
+    for (let b = 0; b < BINS; b++) for (let k = -2; k <= 2; k++) sm[b] += K[k + 2] * h[(b + k + BINS) % BINS];
+    const top = Math.max(...sm), found = [];
+    for (let b = 0; b < BINS; b++) {
+      const v = sm[b];
+      if (v >= top * 0.12 && v >= sm[(b + 1) % BINS] && v > sm[(b - 1 + BINS) % BINS]) found.push({ c: b * 10, v });
+    }
+    found.sort((u, w) => w.v - u.v);
+    const kept = [];
+    for (const p of found) if (kept.every((k) => Math.min(Math.abs(k - p.c), 1200 - Math.abs(k - p.c)) >= 60)) kept.push(p.c);
+    return kept.sort((u, w) => u - w);
+  }
+  const whole = voiced >= 200 ? peaks(all) : CHROMATIC;
+  const scales = hist.map((_, i) => {
+    const h = new Float32Array(BINS);
+    let n = 0;
+    for (let j = Math.max(0, i - SPAN); j <= Math.min(blocks - 1, i + SPAN); j++) for (let b = 0; b < BINS; b++) { h[b] += hist[j][b]; n += hist[j][b]; }
+    if (n < 150) return whole;
+    for (let b = 0; b < BINS; b++) h[b] += (all[b] * n * 0.25) / Math.max(1, voiced);
+    return peaks(h);
+  });
+  const nearest = (c, scale) => {
+    const k = Math.floor(c / 1200) * 1200;
+    let best = Infinity;
+    for (const s of scale) for (const o of [k - 1200, k, k + 1200]) if (Math.abs(o + s - c) < Math.abs(best - c)) best = o + s;
+    return best;
+  };
+
+  // Where each moment is moved to, in cents (0 where nothing is sung).
+  const n = sung.length, shift = new Float32Array(n), target = new Float32Array(n).fill(NaN);
+  let prev = NaN, guided = 0, notes = 0;
+  for (let f = 0; f < n; f++) {
+    if (Number.isNaN(sung[f])) { prev = NaN; continue; }
+    const near = [];  // what is sung around now (±40 ms): a glide into a note doesn't decide it
+    for (let g = Math.max(0, f - 4); g <= Math.min(n - 1, f + 4); g++) if (!Number.isNaN(sung[g])) near.push(sung[g]);
+    near.sort((a, b) => a - b);
+    const u = near[near.length >> 1];
+    const t = f * HOP, scale = scales[Math.min(scales.length - 1, Math.floor(t / BLOCK))] || whole;
+    let aim = u;
+    for (let dt = 0; dt <= 0.15; dt += HOP) {  // the original singer's note, if they sing near this
+      const m = [origAt(t - dt), origAt(t + dt)].find((x) => x !== undefined && !Number.isNaN(x));
+      if (m === undefined) continue;
+      const o = m + 1200 * Math.round((u - m) / 1200);
+      if (Math.abs(o - u) <= 250) { aim = o; guided++; }
+      break;
+    }
+    let goal = nearest(aim, scale);
+    if (!Number.isNaN(prev) && Math.abs(u - prev) < Math.min(50, Math.abs(u - goal) + 15)) goal = prev;  // hold the note
+    if (goal !== prev) notes++;
+    target[f] = prev = goal;
+  }
+  // Natural: the note's middle (its pitch over 150 ms) is moved, so vibrato stays. Strong: each moment.
+  const half = mode === "strong" ? 0 : 7;
+  for (let f = 0; f < n; f++) {
+    if (Number.isNaN(target[f])) continue;
+    let s = 0, k = 0;
+    for (let g = f - half; g <= f + half; g++) if (g >= 0 && g < n && !Number.isNaN(sung[g])) { s += sung[g]; k++; }
+    shift[f] = Math.max(-300, Math.min(300, target[f] - s / k));
+  }
+  // Smoothly: Natural glides onto a note in about 50 ms, Strong in about 10; from and to 0 at the
+  // edges of what is sung.
+  const keep = mode === "strong" ? 0.3 : 0.8;
+  for (let f = 1; f < n; f++) shift[f] = keep * shift[f - 1] + (1 - keep) * shift[f];
+  for (let f = n - 2; f >= 0; f--) shift[f] = keep * shift[f + 1] + (1 - keep) * shift[f];
+
+  // TD-PSOLA: the voice cut into grains two periods long, laid back closer together (higher) or
+  // further apart (lower), each where it was in time.
+  const mid = Math.round(0.0125 * lowRate);  // a frame's pitch is that of its middle
+  const frames = (i) => Math.min(n - 1, Math.max(0, Math.round((i / down - mid) / hop)));
+  const period = (i) => { const c = sung[frames(i)]; return Number.isNaN(c) ? Math.round(rate * 0.005) : Math.round(rate / (440 * 2 ** (c / 1200))); };
+  const ratio = (i) => 2 ** (shift[frames(i)] / 1200);
+  const marks = [], periods = [];
+  for (let a = 0; a < voice.length;) { const p = Math.max(16, period(a)); marks.push(a); periods.push(p); a += p; }
+  const out = new Float32Array(voice.length), wsum = new Float32Array(voice.length), hann = new Map();
+  let k = 0;
+  for (let ts = 0; ts < voice.length;) {
+    while (k + 1 < marks.length && Math.abs(marks[k + 1] - ts) <= Math.abs(marks[k] - ts)) k++;
+    const a = marks[k], p = periods[k];
+    let w = hann.get(p);
+    if (!w) { w = new Float32Array(2 * p + 1); for (let j = -p; j <= p; j++) w[j + p] = 0.5 * (1 + Math.cos((Math.PI * j) / p)); hann.set(p, w); }
+    const from = Math.max(-p, -a, -Math.round(ts)), to = Math.min(p, voice.length - 1 - a, voice.length - 1 - Math.round(ts));
+    const at = Math.round(ts);
+    for (let j = from; j <= to; j++) { out[at + j] += voice[a + j] * w[j + p]; wsum[at + j] += w[j + p]; }
+    ts += Math.max(1, p / ratio(a));
+  }
+  for (let i = 0; i < out.length; i++) out[i] = wsum[i] > 0.3 ? out[i] / wsum[i] : out[i] / 0.3;
+  let moved = 0, heard = 0;
+  for (let f = 0; f < n; f++) if (!Number.isNaN(sung[f])) { heard++; moved += Math.abs(shift[f]); }
+  return { voice: out, notes: { sung: heard * HOP, notes, guided: guided * HOP, average_cents: heard ? moved / heard : 0, scale: whole } };
+}
+
+// Runs tuneVoice in its own thread, so the page keeps moving (about a second a song on a computer,
+// a few on a phone). Where a page can't start one, it runs here.
+let tuneUrl = null;
+function tuneInBackground(job) {
+  tuneUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE};\n${tuneVoice}\n`
+    + "onmessage = (e) => { try { const r = tuneVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
+  { type: "text/javascript" }));
+  return new Promise((resolve, reject) => {
+    let w;
+    try { w = new Worker(tuneUrl); } catch (e) {
+      console.warn("[karaoke] auto-tune runs in the page: this browser can't start a thread for it", { fallback: true, error: String(e) });
+      try { resolve(tuneVoice(job)); } catch (err) { reject(err); }
+      return;
+    }
+    w.onmessage = (e) => { w.terminate(); if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data); };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || "the tuning stopped")); };
+    w.postMessage(job, [job.voice.buffer, ...(job.ref ? [job.ref.buffer] : [])]);
+  });
+}
+// The original singer's track, as tuneVoice listens to it: one channel at about TUNE_RATE.
+function tuningReference(buffer) {
+  if (!buffer) return { ref: null, ref_rate: TUNE_RATE };
+  const d = Math.max(1, Math.round(buffer.sampleRate / TUNE_RATE));
+  const chans = Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c));
+  const out = new Float32Array(Math.floor(buffer.length / d)), k = 1 / (d * chans.length);
+  for (let i = 0; i < out.length; i++) {
+    let s = 0;
+    for (const ch of chans) for (let j = i * d, e = j + d; j < e; j++) s += ch[j];
+    out[i] = s * k;
+  }
+  return { ref: out, ref_rate: buffer.sampleRate / d };
+}
+
+
 // The singer's voice, recorded while the song plays: a sample for each moment of the song. A
 // part that is sung again replaces what was there.
 class VoiceTake {
@@ -2820,6 +3220,7 @@ class VoiceTake {
     this.rate = rate; this.data = new Float32Array(Math.ceil(seconds * rate));
     this.runs = [];  // { from, to, startedAt }: from `from` to `to` (context time), song time = context time − startedAt
     this.spans = [];  // [from, to] of the song, in seconds: what was sung
+    this.version = 0;  // changes with what was sung (auto-tune keeps its work for one version)
   }
   started(from, startedAt) { this.runs.push({ from, to: Infinity, startedAt }); }
   stopped(at) { for (const r of this.runs) if (r.to === Infinity) r.to = at; }
@@ -2836,6 +3237,7 @@ class VoiceTake {
       part = part.subarray(0, Math.max(0, this.data.length - at));
       if (!part.length) continue;
       this.data.set(part, at);
+      this.version++;
       this.mark(at / this.rate, (at + part.length) / this.rate);
     }
   }
@@ -2871,9 +3273,9 @@ class VoiceTake {
     const active = rmsList[Math.floor(rmsList.length * 0.7)];
     return Math.max(0.5, Math.min(4, 0.14 / active));
   }
-  toBuffer(ctx) {
-    const b = ctx.createBuffer(1, this.data.length, this.rate);
-    b.copyToChannel(this.data, 0);
+  toBuffer(ctx, data = this.data) {  // data: the voice auto-tuned, else as sung
+    const b = ctx.createBuffer(1, data.length, this.rate);
+    b.copyToChannel(data, 0);
     return b;
   }
 }
@@ -2908,7 +3310,7 @@ function addTaker(ctx) {
 
 // The recording as heard: the music (and the original singer, as loud as 🎤 Singer) with the
 // voice through its effect, or the voice alone. Made faster than it plays.
-async function mixTake({ buffers, take, shift, effect, amount, voice, singer, music }) {
+async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music }) {
   const rate = take.rate, ctx = new OfflineAudioContext(2, take.data.length, rate);
   const limit = ctx.createDynamicsCompressor();  // no clipping where it all comes together
   limit.threshold.value = -2; limit.knee.value = 0; limit.ratio.value = 20; limit.attack.value = 0.002; limit.release.value = 0.1;
@@ -2925,7 +3327,7 @@ async function mixTake({ buffers, take, shift, effect, amount, voice, singer, mu
   const chain = voiceChain(ctx, effect, amount, take.levelGain()), out = ctx.createGain();
   out.gain.value = voice; chain.output.connect(out); out.connect(limit);
   const s = ctx.createBufferSource();
-  s.buffer = take.toBuffer(ctx); s.connect(chain.input); s.start(Math.max(0, shift), Math.max(0, -shift));
+  s.buffer = take.toBuffer(ctx, data); s.connect(chain.input); s.start(Math.max(0, shift), Math.max(0, -shift));
   const mixed = await ctx.startRendering();
   // The limiter lets the odd peak through: then all of it a little quieter, so nothing clips.
   const chans = Array.from({ length: mixed.numberOfChannels }, (_, c) => mixed.getChannelData(c));
@@ -3092,6 +3494,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const save = (k, v) => localStorageSet(`record.${k}`, String(v));
   const choice = {
     effect: VOICE_EFFECTS[saved("effect", "")] ? saved("effect", "") : cfg.record_effect,
+    tune: TUNE_MODES[saved("tune", "")] ? saved("tune", "") : TUNE_MODES[cfg.record_autotune] ? cfg.record_autotune : "off",
     amount: Number(saved("amount", cfg.record_effect_amount)),
     voice: Number(saved("voice", cfg.record_voice_volume)),
     shift: Number(saved("shift", "0")),  // ms: + plays the voice later
@@ -3120,14 +3523,50 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   const hearing = () => { mineOut.gain.value = !recording && (preview.playing || choice.hear) ? choice.voice / 100 : 0; };
   effect(); hearing();
   function again() { if (player.playing) ctl.seek(player.time); }  // the sound starts again with the change
+  // Auto-tune: the take as tuned, kept for the take as it is and the mode ({ key, data }), and
+  // the tuning under way ({ key, promise }).
+  let tuned = null, tuning = null;
+  const tuneKey = () => `${take.version}:${choice.tune}`;
+  // The voice as it plays and downloads: tuned once that is ready.
+  function voiceNow() {
+    if (!take || choice.tune === "off") return take?.data;
+    return tuned?.key === tuneKey() ? tuned.data : take.data;
+  }
+  function voiceTuned() {  // resolves with the voice to download, tuned if asked for
+    if (!take || choice.tune === "off") return Promise.resolve(take?.data);
+    const key = tuneKey();
+    if (tuned?.key === key) return Promise.resolve(tuned.data);
+    if (tuning?.key === key) return tuning.promise;
+    const job = { voice: take.data.slice(), rate: take.rate, mode: choice.tune, ...tuningReference(player.buffers?.vocals) };
+    const started = performance.now();
+    const promise = tuneInBackground(job).then(({ voice, notes }) => {
+      console.info("[karaoke] auto-tune", { mode: job.mode, ms: Math.round(performance.now() - started), ...notes });
+      if (tuning?.key === key) tuning = null;
+      if (closed || !take || tuneKey() !== key) return voiceNow();
+      tuned = { key, data: voice };
+      setMine(); show();
+      return voice;
+    }, (e) => {
+      if (tuning?.key === key) tuning = null;
+      report(e, "Auto-tune didn't work; your voice is as you sang it");
+      if (!closed && take && tuneKey() === key) { choice.tune = "off"; show(); }
+      return take?.data;
+    });
+    tuning = { key, promise };
+    show();
+    return promise;
+  }
   function setMine() {
-    const buffer = take ? take.toBuffer(player.ctx) : null;
+    if (take && choice.tune !== "off") voiceTuned();  // plays as sung until the tuned voice is ready
+    const was = preview.playing, at = preview.time;
+    const data = voiceNow(), buffer = data ? take.toBuffer(player.ctx, data) : null;
     player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
     preview.setTake(take, player.buffers, {
       buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
     });
     effect();
     again();
+    if (was && buffer) { preview.offset = at; startPreview(); }  // tuned while listening: goes on
   }
   function stopTick() { cancelAnimationFrame(previewRaf); previewRaf = 0; }
   function syncPreviewUi() {
@@ -3231,6 +3670,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     starting = true;
     let stream = null;
     try {
+      await player.whole;  // the recording is heard with all of the song (it is soon after it starts)
+      if (closed) return;
       if (nativeRec) {
         if (player.ctx.state === "suspended") await player.ctx.resume();
         const { rate, latencyMs } = await new Promise((resolve, reject) => {
@@ -3327,7 +3768,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   async function download() {
     busy = true; show();
     try {
-      const mixed = await mixTake({ buffers: player.buffers, take, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
+      const data = await voiceTuned();
+      const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
         voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
       const wav = wavFile(mixed);
       const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
@@ -3382,6 +3824,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       <label>Audio <select data-rec="what" aria-label="What to play and download">${option("song", "Song with my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
       <label>Voice pack <select data-rec="effect">${Object.entries(VOICE_EFFECTS).map(([k, x]) => option(k, x.label, choice.effect)).join("")}</select></label>
       <p class="muted small rec-desc">${esc((VOICE_EFFECTS[choice.effect] || VOICE_EFFECTS.none).desc)}</p>
+      <label>Auto-tune <select data-rec="tune">${Object.entries(TUNE_MODES).map(([k, x]) => option(k, x.label, choice.tune)).join("")}</select></label>
+      ${choice.tune === "off" ? "" : `<p class="muted small rec-desc">${tuning ? "Tuning your voice to the song's notes…" : esc(TUNE_MODES[choice.tune].desc)}</p>`}
       ${choice.effect === "none" ? "" : `<label class="rec-room" title="How much room, echo and doubling the voice pack adds">Room &amp; echo <input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"><b class="rec-amount">${choice.amount}%</b></label>`}
       <label>My voice <input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}"></label>
       <div class="hp-lead" title="If your voice is ahead of the music or behind it">Timing
@@ -3399,6 +3843,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const k = e.target.dataset.rec;
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
+    if (k === "tune") { choice.tune = e.target.value; save(k, choice.tune); setMine(); show(); }
     if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
   };
@@ -4776,6 +5221,7 @@ async function viewPlayer(id) {
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
   const clearAt = lineClearTimes(lines, cfg.lyrics_clear_gap, cfg.lyrics_clear_after);
   let barTimer = null, clickTimer = null, alive = true, headphones = null, saving = null, backgrounds = null, recorder = null;
+  let upNext = null;  // the next song's notice (autoplay); here, as leaving while the song loads stops it
   let handingOff = false, wakeLock = null, fsHelp = null;
   player.setVocals(savedVocals);
 
@@ -4903,7 +5349,8 @@ async function viewPlayer(id) {
 
   try {
     const tell = tally(["instrumental", "vocals", ...(backdrop.usesVideo(song.background_now) ? ["video"] : [])], (p) => {
-      if (!alive) return;
+      // The rest of the song still comes after it starts, when this is gone.
+      if (!alive || !$("loadText") || $("loading")?.classList.contains("done")) return;
       $("loadText").textContent = p < 1 ? `Loading song… ${Math.round(p * 100)}%` : "Getting the music ready…";
       if (!TV) return;
       $("loading").classList.toggle("decoding", p === 1);
@@ -4911,7 +5358,9 @@ async function viewPlayer(id) {
     });
     const behind = backdrop.show(song.background_now, tell);
     if (TV) $("backBtn").dataset.label = `Background: ${song.background_now.label}`;
-    await Promise.all([player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell), behind]);
+    // From where it starts (Skip the music before the singing): it plays once that part is here.
+    const from = introSkip(lines, offsetMs, cfg.skip_intro, cfg.skip_intro_seconds);
+    await Promise.all([player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell, from), behind]);
   } catch (e) {
     if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
     else lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -4997,7 +5446,7 @@ async function viewPlayer(id) {
   // a song opened and left at once doesn't count. Time playing, not where in the song: seeking
   // doesn't count, and it goes on while the phone app plays in the background.
   let heard = 0, heardAt = performance.now();
-  playCounter = WEB ? 0 : setInterval(() => {
+  playCounter = setInterval(() => {
     const now = performance.now(), dt = Math.min(now - heardAt, 65_000);  // a hidden page ticks once a minute
     heardAt = now;
     if (!player.playing) return;
@@ -5022,7 +5471,7 @@ async function viewPlayer(id) {
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
   }
   // Autoplay: on this screen, as chosen here with its button, else as in Settings → Display.
-  let autoNext = localStorageGet("autoplay", cfg.autoplay_next ? "1" : "0") === "1", upNext = null;
+  let autoNext = localStorageGet("autoplay", cfg.autoplay_next ? "1" : "0") === "1";
   function showAuto() {
     const b = $("auto"), say = `Autoplay ${autoNext ? "on" : "off"}`;
     b.setAttribute("aria-pressed", autoNext);

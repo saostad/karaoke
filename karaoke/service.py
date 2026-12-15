@@ -242,7 +242,8 @@ class Service:
             out.append(s)
         return out
 
-    PLAY_DEVICES = ("tv", "phone", "computer", "browser")
+    # web: the web player (karaoke/cloudflare), car: Android Auto, which plays from it.
+    PLAY_DEVICES = ("tv", "phone", "computer", "browser", "web", "car")
 
     def record_play(self, song_id: str, device: str) -> dict[str, Any]:
         """A song was sung (app.js counts it once it has played 30 s, or to its end)."""
@@ -483,8 +484,8 @@ class Service:
         lists = self.db.playlists()
         for p in lists:
             p["songs"] = [{"id": r["id"], "title": songs[r["id"]]["title"],
-                           "artist": songs[r["id"]]["artist"] or ""} if r["id"] in songs else r
-                          for r in p["songs"]]
+                           "artist": songs[r["id"]]["artist"] or ""}
+                          for r in p["songs"] if r["id"] in songs]
         return {"playlists": lists, "deleted": self.db.deleted_playlists()}
 
     def save_playlist(self, playlist_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -497,10 +498,13 @@ class Service:
             raise ServiceError("'name' is required")
         if not isinstance(songs, list) or len(songs) > MAX_PLAYLIST_SONGS:
             raise ServiceError(f"'songs' is a list of up to {MAX_PLAYLIST_SONGS} songs")
+        # A song that isn't in the library (any more) is left out: one deleted on any device
+        # leaves every playlist, and a device that was away doesn't bring it back.
+        have = {s["id"] for s in self.db.songs()}
         refs, seen = [], set()
         for r in songs:
             sid = r.get("id") if isinstance(r, dict) else None
-            if not isinstance(sid, str) or not sid or sid in seen:
+            if not isinstance(sid, str) or sid not in have or sid in seen:
                 continue
             seen.add(sid)
             refs.append({"id": sid[:40], "title": str(r.get("title") or "")[:200],
@@ -954,6 +958,10 @@ class Service:
                                    "or in another tab). Close the player and try again.",
                                    409) from exc
         self.db.delete_song(song_id)
+        for p in self.db.playlists():  # out of every playlist too, on every device
+            if any(r["id"] == song_id for r in p["songs"]):
+                self.db.save_playlist(p["id"], p["name"],
+                                      [r for r in p["songs"] if r["id"] != song_id])
         left: list[str] = []
         if trash.exists():
             shutil.rmtree(trash, onexc=lambda _fn, path, _exc: left.append(path))

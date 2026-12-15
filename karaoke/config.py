@@ -41,6 +41,7 @@ WEB_BACKGROUNDS = ("aurora", "glow", "pulse", "stars")
 RESTYLED = {"waves": "aurora", "bars": "glow", "ring": "pulse"}
 # The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
 VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "none")
+TUNE_MODES = ("off", "natural", "strong")  # auto-tune: static/app.js TUNE_MODES
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
                 "genius.com", "lyricstranslate.com", "navahang.com")
@@ -473,6 +474,12 @@ FIELDS: tuple[Field, ...] = (
           "hall = Concert Hall; echo = Dreamy Echo; vintage = Warm Vintage; none = raw voice. "
           "Each browser remembers what was last picked in the ● panel.",
           choices=VOICE_EFFECTS, group="Recording"),
+    Field("record_autotune", "Auto-tune for recordings", "off", "choice",
+          "Starting auto-tune for recordings: natural = each note lands on the song's note and "
+          "the singer's vibrato stays; strong = every moment is held on the note (the robotic "
+          "pop sound); off = as sung. The notes are the ones the original singer sings, so a "
+          "song's quarter tones stay. Each browser remembers what was last picked in the ● "
+          "panel.", choices=TUNE_MODES, group="Recording"),
     Field("record_effect_amount", "Effect amount (%)", 100, "int",
           "How much room and echo the effect adds at first; the ● panel's Room & echo "
           "changes it. 0 = only the clearer, even voice.",
@@ -602,6 +609,10 @@ FIELDS: tuple[Field, ...] = (
     Field("web_auto_publish_retry_seconds", "Publishing by itself: after a failure, try again "
           "after (seconds)", 600.0, "float", "For example while there is no internet. Publish "
           "tries at once.", min=30.0, max=86400.0, group="Web player"),
+    Field("web_plays_check_seconds", "Plays on the web player and in Android Auto: count them "
+          "every (seconds)", 300.0, "float", "Songs played there are kept on the website until "
+          "this computer counts them in the Library's play counts.", min=30.0, max=86400.0,
+          group="Web player"),
     Field("web_all_singer_pictures", "Singers' pictures: publish all of them", False, "bool",
           "Off: the web player gets only the pictures that anyone may share (from Wikimedia "
           "Commons) and your own; the others are from Wikipedia or Deezer under their "

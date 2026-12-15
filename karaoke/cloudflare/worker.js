@@ -3,7 +3,8 @@
 // lyrics, music and picture, at the same paths. Karaoke on the computer publishes them
 // (karaoke/web.py) with the key only it and this Worker know. No song is made or changed here.
 // Visitors may ask for a song by its YouTube link (POST /requests); the requests wait in the
-// bucket, unseen by other visitors, until the computer adds or dismisses them.
+// bucket, unseen by other visitors, until the computer adds or dismisses them. Each song played
+// here or in Android Auto (POST /played) waits there too, until the computer counts it.
 //
 // Bindings (wrangler.jsonc): BUCKET (R2); PUBLISH_KEY (secret).
 
@@ -18,6 +19,7 @@ export default {
     try {
       if (url.pathname === PUBLISH || url.pathname.startsWith(`${PUBLISH}/`)) return await publish(request, env, url);
       if (url.pathname === "/requests") return await ask(request, env);
+      if (url.pathname === "/played") return await played(request, env);
       if (request.method !== "GET" && request.method !== "HEAD") return problem(405, "This website only plays the songs.");
       return await serve(request, env, url);
     } catch (e) {
@@ -91,7 +93,7 @@ async function publish(request, env, url) {
     let cursor;
     do {
       const page = await env.BUCKET.list({ cursor, limit: LIST_PAGE, include: ["customMetadata"] });
-      for (const o of page.objects) if (!o.key.startsWith(REQUESTS)) files[o.key] = o.customMetadata?.md5 ?? null;
+      for (const o of page.objects) if (!o.key.startsWith(REQUESTS) && !o.key.startsWith(PLAYS)) files[o.key] = o.customMetadata?.md5 ?? null;
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     return Response.json({ files }, { headers: { "Cache-Control": "no-store" } });
@@ -111,6 +113,20 @@ async function publish(request, env, url) {
     if (!Array.isArray(videos) || !videos.every((v) => typeof v === "string" && YOUTUBE_ID.test(v))) return problem(400, "Send {videos: [YouTube video ids]}");
     const keys = [];
     for (const v of videos) keys.push(...(await listed(env, `${REQUESTS}${v}/`, Infinity)).map((o) => o.key));
+    for (let i = 0; i < keys.length; i += LIST_PAGE) await env.BUCKET.delete(keys.slice(i, i + LIST_PAGE));
+    return Response.json({ deleted: keys.length });
+  }
+  if (url.pathname === `${PUBLISH}/plays` && request.method === "GET") {
+    const plays = [];
+    for (const o of await listed(env, PLAYS, PLAYS_LISTED)) {
+      const [at, , device, id] = o.key.slice(PLAYS.length).split("-");
+      plays.push({ key: o.key, id, device, at: Number(at) / 1000 });
+    }
+    return Response.json({ plays }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname === `${PUBLISH}/plays/delete` && request.method === "POST") {
+    const { keys } = await request.json().catch(() => ({}));
+    if (!Array.isArray(keys) || keys.some((k) => typeof k !== "string" || !k.startsWith(PLAYS))) return problem(400, "Send {keys: [plays/...]}");
     for (let i = 0; i < keys.length; i += LIST_PAGE) await env.BUCKET.delete(keys.slice(i, i + LIST_PAGE));
     return Response.json({ deleted: keys.length });
   }
@@ -136,7 +152,7 @@ async function publish(request, env, url) {
     }
     return Response.json({ key: saved.key, size: saved.size });
   }
-  return problem(405, "GET /_publish, PUT /_publish/<path>, POST /_publish/delete, GET /_publish/requests or POST /_publish/requests/delete");
+  return problem(405, "GET /_publish, PUT /_publish/<path>, POST /_publish/delete, GET /_publish/requests, POST /_publish/requests/delete, GET /_publish/plays or POST /_publish/plays/delete");
 }
 
 // ---------- song requests ----------
@@ -225,4 +241,27 @@ async function ask(request, env) {
   });
   console.log(JSON.stringify({ level: "info", message: "song requested", video }));
   return Response.json({ video, title: found.title, already: null }, { status: 201 });
+}
+
+// ---------- plays ----------
+// plays/<ms>-<random>-<device>-<song id>, empty: one for each song played on this website or in
+// Android Auto, until the computer counts it (GET /_publish/plays) and removes it.
+const PLAYS = "plays/";
+const PLAYS_LISTED = 5000;  // the computer collects every few minutes, so this many is plenty
+const PLAY_DEVICES = ["web", "car"];
+const DAY = 86400_000;
+
+// POST /played {id, device, at?}: the player counts a song once it has played 30 s. at (ms):
+// when, for a play the car kept while it was offline; at most 30 days ago.
+async function played(request, env) {
+  if (request.method !== "POST") return problem(405, "Send a play with POST.");
+  if (Number(request.headers.get("Content-Length") || 0) > 512) return problem(413, "That is too long.");
+  const body = await request.json().catch(() => null);
+  const id = body?.id, device = body?.device;
+  if (typeof id !== "string" || !/^\w{4,40}$/.test(id) || !PLAY_DEVICES.includes(device)) return problem(400, `Send {id, device}: device is ${PLAY_DEVICES.join(" or ")}.`);
+  if ((await env.BUCKET.head(`songs/${id}.json`)) === null) return problem(404, "This song is not on this website any more.");
+  const now = Date.now(), asked = Number(body.at);
+  const at = Number.isFinite(asked) && asked <= now && asked > now - 30 * DAY ? Math.round(asked) : now;
+  await env.BUCKET.put(`${PLAYS}${at}-${crypto.randomUUID().slice(0, 8)}-${device}-${id}`, "");
+  return Response.json({ counted: true }, { status: 201 });
 }

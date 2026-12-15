@@ -21,18 +21,36 @@ def test_a_playlist_made_on_one_device_is_on_the_others(service, tone_mp3):
         got = tv.get("/api/playlists").json()
     (p,) = got["playlists"]
     assert (p["id"], p["name"]) == ("ab12cd34", "Party")
-    # The server's title for its songs; one it doesn't have keeps what was sent. Once each.
-    assert p["songs"] == [{"id": song["id"], "title": song["title"], "artist": song["artist"]},
-                          {"id": "gone123", "title": "A song", "artist": "X"}]
+    # The server's title for its songs, once each; one it doesn't have is left out.
+    assert p["songs"] == [{"id": song["id"], "title": song["title"], "artist": song["artist"]}]
+
+
+def test_a_song_deleted_from_the_library_leaves_every_playlist(service, tone_mp3, tmp_path):
+    keep = service.add_file(tone_mp3, enqueue=False)
+    other = tmp_path / "other.mp3"
+    other.write_bytes(tone_mp3.read_bytes())
+    gone = service.add_file(other, enqueue=False)
+    both = [{"id": keep["id"]}, {"id": gone["id"]}]
+    with client(service) as c:
+        c.put("/api/playlists/party99", json={"name": "Party", "songs": both})
+        c.put("/api/playlists/quiet99", json={"name": "Quiet", "songs": both[1:]})
+        assert c.delete(f"/api/songs/{gone['id']}").status_code == 200
+        lists = {p["name"]: [r["id"] for r in p["songs"]]
+                 for p in c.get("/api/playlists").json()["playlists"]}
+        assert lists == {"Party": [keep["id"]], "Quiet": []}
+        # A device that was away sends its old copy: the deleted song stays out.
+        c.put("/api/playlists/party99", json={"name": "Party", "songs": both})
+        (party, _) = c.get("/api/playlists").json()["playlists"]
+    assert [r["id"] for r in party["songs"]] == [keep["id"]]
 
 
 def test_changes_and_order(service):
     with client(service) as c:
         c.put("/api/playlists/first1", json={"name": "One", "songs": []})
         c.put("/api/playlists/second2", json={"name": "Two", "songs": []})
-        c.put("/api/playlists/first1", json={"name": "Uno", "songs": [{"id": "s1"}]})
+        c.put("/api/playlists/first1", json={"name": "Uno", "songs": []})
         lists = c.get("/api/playlists").json()["playlists"]
-    assert [(p["name"], len(p["songs"])) for p in lists] == [("Uno", 1), ("Two", 0)]
+    assert [p["name"] for p in lists] == ["Uno", "Two"]
 
 
 def test_a_deleted_playlist_is_not_brought_back_by_a_device_that_was_away(service):

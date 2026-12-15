@@ -186,6 +186,13 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
       keep("backgrounds", chosen);
       return backgrounds(song);
     }
+    // A song was played (app.js counts it): kept on the website until the computer collects it
+    // (cloudflare/worker.js POST /played), so the Library's play counts include the website.
+    if ((m = url.pathname.match(/^\/api\/songs\/(\w+)\/played$/)) && method === "POST") {
+      const res = await get("/played", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: m[1], device: "web" }) });
+      if (!res.ok) throw Object.assign(new Error(`The play was not counted (error ${res.status})`), { status: res.status });
+      return {};
+    }
     // Song requests: kept on the website for the owner (cloudflare/worker.js POST /requests).
     if (url.pathname === "/api/requests" && method === "GET") return catalog.requests ?? { on: false };
     if (url.pathname === "/api/requests" && method === "POST") {

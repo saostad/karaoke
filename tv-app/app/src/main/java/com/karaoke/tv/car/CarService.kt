@@ -54,6 +54,32 @@ class CarService : MediaLibraryService() {
     private val main = Handler(Looper.getMainLooper())
     private val asking = Executors.newSingleThreadExecutor() // the website's song list
     private var askedAt = 0L
+    // Plays, for the Library's play counts on the computer (Plays.kt).
+    private val counter by lazy { PlayCounter(resources.getInteger(R.integer.car_play_counts_after_seconds) * 1000L) }
+    private val outbox by lazy {
+        PlaysOutbox({ prefs.getString(PREF_PLAYS, null) }, { prefs.edit().putString(PREF_PLAYS, it).apply() })
+    }
+    private val playSender by lazy {
+        HttpPlaySender(resources.getInteger(R.integer.car_connect_timeout_ms),
+            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android")
+    }
+    private var heardAt = 0L
+    private val playTick = object : Runnable {
+        override fun run() { if (heard()) main.postDelayed(this, 1000L) }
+    }
+
+    /** What played since the last look may make the song count. True while it plays. */
+    private fun heard(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val p = stems.player
+        val counted = counter.tick(p.currentMediaItem?.mediaId, p.isPlaying, now - heardAt, p.duration)
+        heardAt = now
+        if (counted != null) {
+            outbox.add(counted, System.currentTimeMillis())
+            sendPlays()
+        }
+        return p.isPlaying
+    }
     private val refreshTick = object : Runnable {
         override fun run() {
             refresh(force = true)
@@ -75,9 +101,15 @@ class CarService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem != null) savePlayback(mediaItem.mediaId, 0L, recordHistory = true)
+                counter.restart(mediaItem?.mediaId)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                main.removeCallbacks(playTick)
+                if (isPlaying) {
+                    heardAt = SystemClock.elapsedRealtime()
+                    main.postDelayed(playTick, 1000L)
+                } else heard() // what played up to now
                 if (!isPlaying) {
                     savePlayback(stems.player.currentMediaItem?.mediaId,
                         stems.player.currentPosition.coerceAtLeast(0L), recordHistory = false)
@@ -99,6 +131,7 @@ class CarService : MediaLibraryService() {
      */
     private fun refresh(force: Boolean = false) {
         val site = store.site
+        if (force) sendPlays()
         if (site.isEmpty() || asking.isShutdown) return
         val now = SystemClock.elapsedRealtime()
         if (!force && now - askedAt < resources.getInteger(R.integer.car_refresh_min_seconds) * 1000L) return
@@ -124,6 +157,16 @@ class CarService : MediaLibraryService() {
         }
     }
 
+    /** The plays kept on the phone go to the website, if it can be reached now. */
+    private fun sendPlays() {
+        val site = store.site
+        if (site.isEmpty() || asking.isShutdown) return
+        asking.execute {
+            val took = outbox.send(site, playSender)
+            if (took > 0) Log.i(LOG, "plays sent to the web player for the play counts (plays=$took)")
+        }
+    }
+
     private fun libraryChanged() {
         val s = session ?: return
         val songs = playableSongs()
@@ -140,6 +183,8 @@ class CarService : MediaLibraryService() {
 
     override fun onDestroy() {
         main.removeCallbacks(refreshTick)
+        main.removeCallbacks(playTick)
+        heard() // a song played up to here may count
         asking.shutdown()
         savePlayback(stems.player.currentMediaItem?.mediaId,
             stems.player.currentPosition.coerceAtLeast(0L), recordHistory = false)
@@ -411,6 +456,7 @@ class CarService : MediaLibraryService() {
         const val LOG = "KaraokeCar"
         const val EXTRA_CONTENT_STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED"
         const val PREF_RECENTS = "recent_ids"
+        const val PREF_PLAYS = "plays_waiting" // PlaysOutbox
         const val PREF_LAST_SONG = "last_song"
         const val PREF_LAST_POS_MS = "last_pos_ms"
         // MediaDescriptionCompat.EXTRA_DOWNLOAD_STATUS / STATUS_DOWNLOADED: the car shows a "downloaded" mark.

@@ -8,7 +8,7 @@ const grab = (start, end) => {
   return src.slice(at, src.indexOf(end, at) + end.length);
 };
 const input = JSON.parse(process.argv[4]);
-const mp3 = grab("const MP3_FRAME", ";") + grab("function mp3Frames(", "\n}\n");
+const mp3 = grab("const MP3_FRAME", ";") + grab("const MP3_KBPS", ";") + grab("const UNREADABLE", ";") + grab("class Mp3Stream {", "\n}\n") + grab("function mp3Frames(", "\n}\n");
 
 function frames() {
   const { at, ...rest } = new Function(mp3 + "return mp3Frames;")()(new Uint8Array(fs.readFileSync(input.file)));
@@ -54,7 +54,7 @@ async function song() {
     { AudioContext: Ctx }, later, (id) => timers.delete(id), { warn() {} });
   const p = new Player();
   const count = Math.ceil((SAMPLES + 1920) / 1152);
-  const track = () => ({ at: Array.from({ length: count + 1 }, (_, i) => i), skip: SKIP, samples: SAMPLES, bytes: { slice: (a, b) => ({ buffer: { a, b } }) } });
+  const track = () => ({ at: Array.from({ length: count + 1 }, (_, i) => i), frames: count, ready: async () => {}, skip: SKIP, samples: SAMPLES, bytes: { slice: (a, b) => ({ buffer: { a, b } }) }, stop: { abort() {} } });
   p.tracks = { instrumental: track(), vocals: track() };
   p.samples = SAMPLES; p.duration = SAMPLES / 44100;
   p.onended = () => { log.ended = true; }; p.onerror = (e) => log.errors.push(e.message);

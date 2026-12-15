@@ -397,11 +397,20 @@ filters included), and after the last one the first. Its name shows for a few se
 Settings → Display sets how it starts and how long to wait. It works on the web player and in
 the phone app too.
 
+**A song starts as soon as its first part is here:** the music from where it starts (after the
+skipped intro) plays while the rest downloads, if the rest comes fast enough to be there before
+it is needed. On a slow connection it waits as long as that takes, so the song never stops
+halfway.
+
 **How often each song is sung:** a song counts as played once 30 seconds of it have played (or
-all of it, if it is shorter), on the computer, the phone app or the TV, so one opened by mistake
-doesn't count. Library → **Most played** lists the favourites first; **Least played** lists the
-songs never played first, the oldest first, for a cleanup. Each song shows how often it was
-played and when last. The web player's visitors aren't counted. Deleting a song deletes its count.
+all of it, if it is shorter), on every device: the computer, the phone app, the TV, the web
+player and Android Auto, so one opened by mistake doesn't count. Library → **Most played** lists
+the favourites first; **Least played** lists the songs never played first, the oldest first, for
+a cleanup. Each song shows how often it was played and when last. A song played on the web
+player or in the car is kept on your website until the computer collects it (every 5 minutes,
+Settings → Web player); the car keeps the plays it makes without internet until it has a
+connection again. Only which song was played and when is sent, nothing about who. Deleting a song
+deletes its count.
 
 **Playlists** (in the menu) are your own lists of songs. The Karaoke server keeps them, so the
 computer, the phone app and the TV app all have the same ones: a song added on the phone is in
@@ -413,8 +422,8 @@ button in the player's controls does the same with the remote (▲ ▼ and OK), 
 a row of its songs on the TV's home screen. A playlist plays from the top or shuffled,
 and autoplay goes on down it; its songs can be moved up and down, and the playlist renamed or
 deleted. **✕** next to a song asks: take it out of this playlist only (it stays in the library),
-or delete it from the library, which also takes it out of every playlist. A song deleted
-elsewhere stays in the list as not available.
+or delete it from the library. A song deleted from the library, wherever it is deleted (the
+Library, a playlist, the hold menu, the TV), leaves every playlist on every device.
 
 **Touch and hold a song** (on the phone; right-click with a mouse) for its menu: sing it, play it
 on the TV (while the TV app is open), add it to a playlist, or delete it from the library (asked
@@ -461,6 +470,13 @@ while it records. Press **■** or R to stop. Then:
   the pack as made, up to 200%); the compression and EQ stay. **My voice** sets how loud you sit
   next to the music. The effects are on what you hear back and download, not in your headphones
   while you sing.
+- **Auto-tune** puts each note you sing on the song's note. The notes are the ones the original
+  singer sings (from their own track), so a song in a Persian mode keeps its quarter tones, and
+  where the original sings near what you sang, their note is the one aimed for. **Natural** moves
+  each note as a whole and keeps your vibrato and slides; **Strong** holds every moment on the
+  note, the robotic pop sound; **Off** leaves your voice as sung. It takes about a second a song
+  on a computer and a few on a phone, after the recording, and is on what you hear back and
+  download.
 - **Timing** moves your voice earlier or later if it isn't quite with the music. Karaoke already
   allows for the delay of the speakers and the microphone where the browser reports it.
 - **Download** saves a WAV file: the song with your voice (and the original singer, as loud as
@@ -478,7 +494,8 @@ Browsers allow the microphone only on a secure page. That means the computer tha
 (**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android
 phone app** (which captures the microphone and saves WAV files to Downloads natively). It isn't
 available when opening the computer's plain HTTP address in another device's browser.
-Settings → Recording sets the effect, effect amount and voice volume a new recording starts with.
+Settings → Recording sets the effect, effect amount, auto-tune and voice volume a new recording
+starts with.
 Each browser remembers what you last chose.
 
 ### Background

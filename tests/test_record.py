@@ -67,6 +67,46 @@ def test_the_effects_are_the_ones_settings_offer():
     assert field.choices == config.VOICE_EFFECTS and field.default in config.VOICE_EFFECTS
 
 
+def test_auto_tune_is_what_settings_offer():
+    assert run()["tune_modes"] == list(config.TUNE_MODES)
+    field = next(f for f in config.FIELDS if f.key == "record_autotune")
+    assert field.choices == config.TUNE_MODES and field.default == "off"
+
+
+SONG = [[0.5, -1200], [0.6, -1000], [0.5, -900], [0.7, -700], [0.6, -500]]  # A3 B3 C4 D4 E4
+OUT_OF_TUNE = [[0.5, -1160], [0.6, -1035], [0.5, -875], [0.7, -745], [0.6, -470]]
+
+
+@pytest.mark.parametrize("mode", ["natural", "strong"])
+def test_auto_tune_puts_each_note_on_the_songs_note(mode):
+    got = run(tune={"rate": 48000, "notes": OUT_OF_TUNE, "ref": SONG, "mode": mode})["tune"]
+    assert got["before"] == [c for _, c in OUT_OF_TUNE]
+    assert all(abs(a - c) <= 3 for a, (_, c) in zip(got["after"], SONG, strict=True))
+    assert got["scale"] == [0, 200, 300, 500, 700] and got["same_length"]
+
+
+def test_auto_tune_keeps_a_songs_quarter_tones():
+    koron = [[0.6, -1200], [0.6, -1050], [0.6, -900], [0.6, -1050]]  # a Persian mode's koron
+    got = run(tune={"rate": 48000, "notes": [[d, c + 30] for d, c in koron], "ref": koron,
+                    "mode": "natural"})["tune"]
+    assert all(abs(a - c) <= 3 for a, (_, c) in zip(got["after"], koron, strict=True))
+    assert got["scale"] == [0, 150, 300]
+
+
+def test_without_the_original_singer_auto_tune_uses_the_semitones():
+    got = run(tune={"rate": 48000, "notes": OUT_OF_TUNE, "ref": None, "mode": "strong"})["tune"]
+    assert all(abs(a - round(c / 100) * 100) <= 3
+               for a, (_, c) in zip(got["after"], OUT_OF_TUNE, strict=True))
+
+
+def test_natural_keeps_the_vibrato_and_strong_holds_the_note():
+    note = [[1.5, -860]]
+    natural, strong = (run(tune={"rate": 48000, "notes": note, "ref": [[1.5, -900]],
+                                 "mode": m, "vibrato": 50})["tune"] for m in ("natural", "strong"))
+    assert natural["swing_after"] > natural["swing_before"] * 0.8
+    assert strong["swing_after"] < strong["swing_before"] * 0.25
+
+
 def paths(got, a, b, seen=()):
     """Every route through the graph from node a to node b (cycles taken once)."""
     if a == b:

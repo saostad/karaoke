@@ -727,3 +727,81 @@ def test_the_web_player_gets_smaller_copies_of_the_music_made_once(library):
     files, _, _ = published(library)
     assert files["media/rose/vocals.mp3"].path == d / "vocals.mp3"
     assert not list(d.glob("web-vocals-*"))  # ... and the copies are not kept
+
+
+# ---------- plays on the web player and in Android Auto ----------
+def played(song, device, **more):
+    return {"path": "/played", "method": "POST", "headers": {"Content-Type": "application/json"},
+            "body": json.dumps({"id": song, "device": device, **more})}
+
+
+def test_the_website_keeps_each_play_until_the_computer_counts_it():
+    import time as clock
+
+    now = clock.time() * 1000
+    got = worker(key="sekret", objects={"songs/rose.json": "{}", "catalog.json": "{}"}, requests=[
+        played("rose", "web"),
+        played("rose", "car", at=now - 3600_000),  # kept in the car while it was offline
+        played("rose", "car", at=now + 3600_000),  # in the future: now instead
+        played("gone12", "web"), played("rose", "tv"), played("../x", "web"),
+        {"path": "/played"},
+        {"path": "/_publish", "headers": AUTH},
+        {"path": "/_publish/plays"},
+        {"path": "/_publish/plays", "headers": AUTH},
+        {"path": "/_publish/plays/delete", "method": "POST", "headers": AUTH,
+         "body": json.dumps({"keys": ["catalog.json"]})},
+    ])
+    out = got["out"]
+    assert [r["status"] for r in out] == [201, 201, 201, 404, 400, 400, 405, 200, 401, 200, 400]
+    assert not any(k.startswith("plays/") for k in json.loads(out[7]["body"])["files"])
+    plays = sorted(json.loads(out[9]["body"])["plays"], key=lambda p: (p["device"], p["at"]))
+    assert [(p["id"], p["device"]) for p in plays] == [("rose", "car"), ("rose", "car"),
+                                                       ("rose", "web")]
+    assert abs(plays[0]["at"] - (now / 1000 - 3600)) < 1
+    assert all(abs(p["at"] - now / 1000) < 60 for p in plays[1:])
+    assert "catalog.json" in got["keys"]
+    taken = worker(key="sekret", objects={"songs/rose.json": "{}"}, requests=[
+        played("rose", "web"), {"path": "/_publish/plays", "headers": AUTH}])
+    key = json.loads(taken["out"][1]["body"])["plays"][0]["key"]
+    gone = worker(key="sekret", objects={key: ""}, requests=[
+        {"path": "/_publish/plays/delete", "method": "POST", "headers": AUTH,
+         "body": json.dumps({"keys": [key]})}])
+    assert json.loads(gone["out"][0]["body"]) == {"deleted": 1} and gone["keys"] == []
+
+
+class PlaysSite(FakeWebsite):
+    def __init__(self, plays, files=None):
+        super().__init__(files)
+        self.waiting = plays
+
+    def plays(self):
+        return list(self.waiting)
+
+    def drop_plays(self, keys):
+        self.calls.append(("drop_plays", sorted(keys)))
+        self.waiting = [p for p in self.waiting if p["key"] not in keys]
+
+
+def test_the_computer_counts_the_websites_plays_and_takes_them_off(library):
+    site = PlaysSite([
+        {"key": "plays/1-a-web-rose", "id": "rose", "device": "web", "at": 1000.0},
+        {"key": "plays/2-b-car-rose", "id": "rose", "device": "car", "at": 2000.0},
+        {"key": "plays/3-c-car-ocean", "id": "ocean", "device": "car", "at": 1500.0},
+        {"key": "plays/4-d-web-deleted", "id": "deleted", "device": "web", "at": 1600.0},
+    ], files={"plays/1-a-web-rose": None, "requests/x/1.json": None})
+    assert web.count_plays(library, site) == 3
+    assert library.db.plays()["rose"] == (2, 2000.0)
+    assert library.db.plays()["ocean"] == (1, 1500.0)
+    assert site.waiting == [] and web.count_plays(library, site) == 0
+    # Publishing leaves what visitors left there for this computer.
+    web.publish(library, site)
+    assert {"plays/1-a-web-rose", "requests/x/1.json"} <= site.there.keys()
+
+
+def test_the_web_page_counts_a_play_on_the_website(library):
+    files = {"/catalog.json": json.loads(web.songs_files(library)[1].data)}
+    got = node("answer", STATIC / "web.js", files=files, posted=[201, {"counted": True}],
+               calls=[["/api/songs/rose/played", {"json": {"device": "web"}}]])
+    assert got["out"] == [{"ok": {}}]
+    assert got["sent"] == [{"path": "/played", "type": "application/json",
+                            "body": {"id": "rose", "device": "web"}}]
