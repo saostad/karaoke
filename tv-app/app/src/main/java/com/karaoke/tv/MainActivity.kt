@@ -109,6 +109,9 @@ class MainActivity : Activity() {
     private enum class Mode { BUSY, HELP, ADDRESS, BLOCKED }
     private val main = Handler(Looper.getMainLooper())
     private lateinit var web: WebView
+    /** The TV's home screen, drawn here rather than by the page (TvHome); null on a phone. */
+    private var home: TvHome? = null
+    private val homeShown get() = home?.view?.visibility == View.VISIBLE
     private lateinit var webContainer: FrameLayout
     private lateinit var panel: FrameLayout
     private lateinit var panelScroll: ScrollView
@@ -328,6 +331,10 @@ class MainActivity : Activity() {
             if (mode == Mode.ADDRESS) showHelp() else finish()
             return
         }
+        if (homeShown) {
+            if (home?.back() != true) finish()
+            return
+        }
         web.evaluateJavascript("window.karaokeBack ? window.karaokeBack() : false") { handled ->
             if (handled != "true") {
                 if (web.canGoBack()) web.goBack() else finish()
@@ -346,6 +353,7 @@ class MainActivity : Activity() {
         pendingSaveFile = null
         unwatchNetworks()
         stopDiscovery()
+        home?.stop()
         web.destroy()
         super.onDestroy()
     }
@@ -424,8 +432,12 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false // songs start from the remote
+            // Given the focus back (from the TV's home screen), the page keeps its own: not the
+            // first button of the page, as WebView does by itself.
+            if (isTv) settings.setNeedInitialFocus(false)
             setBackgroundColor(color(R.color.bg))
             addJavascriptInterface(PageBridge(), "KaraokeTV")
+            if (isTv) addJavascriptInterface(HomeBridge(), "KaraokeHome")
             webChromeClient = object : WebChromeClient() { // also shows the page's "are you sure?" boxes
                 override fun onShowFileChooser(v: WebView, callback: ValueCallback<Array<Uri>>,
                                                params: FileChooserParams): Boolean {
@@ -635,13 +647,13 @@ class MainActivity : Activity() {
             clipChildren = false
             addView(panelScroll, FrameLayout.LayoutParams(-1, -1))
         }
-        webContainer = FrameLayout(this).apply {
-            setBackgroundColor(color(R.color.bg))
+        webContainer = FrameLayout(this).apply { // on the window's colour: nothing drawn twice
             addView(web, FrameLayout.LayoutParams(-1, -1))
         }
+        if (isTv) home = TvHome(this, homeActions).apply { view.visibility = View.GONE }
         setContentView(FrameLayout(this).apply {
-            setBackgroundColor(color(R.color.bg))
             addView(webContainer, FrameLayout.LayoutParams(-1, -1))
+            home?.let { addView(it.view, FrameLayout.LayoutParams(-1, -1)) }
             addView(panel, FrameLayout.LayoutParams(-1, -1))
             if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 // Keep the violet panel full-bleed behind system bars; inset only the WebView
@@ -846,10 +858,62 @@ class MainActivity : Activity() {
 
     /** The karaoke page has loaded under the panel: fade the panel away. */
     private fun revealPage() {
-        web.requestFocus()
+        if (!homeShown) web.requestFocus()
         panel.animate().alpha(0f).setDuration(resources.getInteger(R.integer.reveal_fade_ms).toLong())
             .withEndAction { panel.visibility = View.GONE } // not run if cancelled by showPanel
             .start()
+    }
+
+    /** The TV's home screen asks the page (window.karaokeHome in karaoke/static/app.js). */
+    private val homeActions = object : TvHome.Actions {
+        override fun play(song: TvHome.Song) = page("play(${JSONObject.quote(song.id)}, ${JSONObject.quote(song.playlist)})")
+        override fun find() = page("find()")
+        override fun filter() = page("filter()")
+        override fun add() = page("add()")
+        private fun page(call: String) = web.evaluateJavascript("window.karaokeHome && window.karaokeHome.$call", null)
+    }
+
+    /** The home screen instead of the page (the page is still there, under it, unseen). */
+    private fun showHome(focus: String) {
+        val h = home ?: return
+        h.server = server
+        h.focus(focus)
+        if (!homeShown) {
+            h.view.visibility = View.VISIBLE
+            h.start()
+        }
+        web.visibility = View.INVISIBLE // not drawn under the home screen
+        web.clearFocus()
+    }
+
+    /** The page instead of the home screen: a song, Search, Filter, Add a new song. */
+    private fun showWeb() {
+        val h = home ?: return
+        if (!homeShown) return
+        web.visibility = View.VISIBLE
+        web.requestFocus()
+        h.view.visibility = View.GONE
+        h.stop()
+    }
+
+    /** The page's TV home screen hands its drawing to this app (karaoke/static/app.js,
+     *  viewTvLibrary): what is on it, and when it shows. Only on a TV. */
+    private inner class HomeBridge {
+        @JavascriptInterface
+        fun home(json: String) {
+            main.post {
+                val h = home ?: return@post
+                h.server = server
+                try { h.setData(json) } catch (e: JSONException) { Log.e(LOG, "the page sent a home screen this app can't read", e) }
+            }
+        }
+
+        /** focus: a song's id, ":first", ":add", ":find", ":filter", or "" (where it was). */
+        @JavascriptInterface
+        fun showHome(focus: String) { main.post { if (connected) this@MainActivity.showHome(focus) } }
+
+        @JavascriptInterface
+        fun showWeb() { main.post { this@MainActivity.showWeb() } }
     }
 
     /** What the page tells this app (window.KaraokeTV in karaoke/static/app.js). */
@@ -1332,7 +1396,9 @@ class MainActivity : Activity() {
         if (!isTv) learnWebPlayer(base)
         pageFailed = false
         setStatus("Opening Karaoke", "Connected to $name", Mode.BUSY, pillText = "Loading songs…")
-        web.visibility = View.VISIBLE // loads and draws under the panel; revealPage() fades it in
+        // Loads and draws under the panel; revealPage() fades it in. Under the home screen it stays
+        // unseen (the page shows it again: KaraokeHome.showHome).
+        if (!homeShown) web.visibility = View.VISIBLE
         server = base
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(address.windowToken, 0) // after typing the address
@@ -1493,6 +1559,7 @@ class MainActivity : Activity() {
             return true
         }
         if (!connected) return super.dispatchKeyEvent(event)
+        if (homeShown && home?.onKey(event) == true) return true
         val key = when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> "MediaPlayPause"
             KeyEvent.KEYCODE_MEDIA_PLAY -> "MediaPlay"

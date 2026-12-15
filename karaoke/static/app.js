@@ -202,6 +202,7 @@ async function route() {
     fsExit().catch((e) => report(e, "Could not leave full screen"));
   }
   window.karaokeBack = () => false;
+  if (navBase !== "#/") window.KaraokeHome?.showWeb?.();  // the TV app's own home screen steps aside
   if (TV && (hash === "#/" || hash === "#")) {
     try { await viewTvLibrary(); } catch (e) {
       $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -3743,7 +3744,11 @@ async function viewTvLibrary() {
   const clock = document.getElementById("tvClock"), scroller = document.getElementById("scroller");
   const backs = [document.getElementById("back0"), document.getElementById("back1")];
   let alive = true, timer = null, lastKey = "", songs = [], playlists = [], backLayer = 0, heroId = null;
-  let perRow = 4, backTimer = null, lastMove = 0;
+  let perRow = 4, backTimer = null, lastMove = 0, order = [], firstShow = true;
+  // The Android TV app draws this screen itself, as smoothly as the TV's own home screen
+  // (tv-app TvHome.kt): this page works out what is on it and sends it there, and does Search,
+  // Filter, Add a new song and the songs. Browsers, and older apps, draw it here.
+  const NATIVE = typeof window.KaraokeHome?.home === "function";
   const listSeen = { text: "" };  // the song list as last read: unchanged, it isn't read again
   const last = sessionGet("lastSung");
   songEnded = false;
@@ -3809,6 +3814,7 @@ async function viewTvLibrary() {
   // "Add a new song": a QR code for the guests' page (viewGuest), and what they add.
   const adding = () => !adder.hidden;
   async function openAdder() {
+    if (NATIVE) window.KaraokeHome.showWeb();
     knownIds = new Set(songs.map((x) => x.id));
     adder.innerHTML = `<div class="tva-qr" id="tvaQr"><div class="tv-spinner"></div></div>
       <div class="tva-side"><h1>Add a new song</h1>
@@ -3836,6 +3842,7 @@ async function viewTvLibrary() {
   }
   function closeAdder() {
     adder.hidden = true; adder.innerHTML = "";
+    if (NATIVE) { window.KaraokeHome.showHome(":add"); return; }
     pick(cardOf(ADD_CARD.id) || firstCard(), "auto");
   }
   function showNews(problem = "") {
@@ -3899,6 +3906,7 @@ async function viewTvLibrary() {
     if (focusKey !== null) (list.querySelector(`[data-singer="${CSS.escape(focusKey)}"]`) || list.querySelector(".tvf-singer") || pickKeyEl || picker.querySelector(".tvk:not(.tvf-chip)"))?.focus({ preventScroll: true });
   }
   function openPicker() {
+    if (NATIVE) window.KaraokeHome.showWeb();
     picker.innerHTML = `<div class="tvs-side"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><span class="tvf-btns"><button class="tva-done" id="tvfClear">Clear</button><button class="tva-done" id="tvfDone">Done</button></span></div>
         <div class="tvf-chips" id="tvfLangs"></div>
         <div class="tvs-query" id="tvfQuery"></div><div id="tvfKeys"></div></div>
@@ -3909,7 +3917,11 @@ async function viewTvLibrary() {
     drawPicker();
     (picker.querySelector(".tvf-singer[aria-pressed=true]") || picker.querySelector(".tvf-chip[aria-pressed=true]")).focus({ preventScroll: true });
   }
-  function closePicker() { picker.hidden = true; picker.innerHTML = ""; filterBtn.focus({ preventScroll: true }); }
+  function closePicker(then = ":filter") {
+    picker.hidden = true; picker.innerHTML = "";
+    if (NATIVE) window.KaraokeHome.showHome(then);
+    else filterBtn.focus({ preventScroll: true });
+  }
   function setPickQuery(text) {
     pickQuery = text; pickFound = null;
     drawSingers();
@@ -3937,8 +3949,8 @@ async function viewTvLibrary() {
       if (pickQuery) setPickQuery(pickQuery);
     } else if (singer) {  // their songs
       filter.set(filter.language, singer.dataset.singer);
-      closePicker();
       await load();
+      closePicker(":first");
       pick(firstCard(), "auto");
     } else if (k?.dataset.k) setPickQuery(pickQuery + k.dataset.k);
     else if (k?.dataset.do === "space") { if (pickQuery && !pickQuery.endsWith(" ")) setPickQuery(`${pickQuery} `); }
@@ -4005,6 +4017,7 @@ async function viewTvLibrary() {
     document.getElementById("tvsKeys").innerHTML = tvKeyboard(lang);
   }
   function openFinder() {
+    if (NATIVE) window.KaraokeHome.showWeb();
     finder.innerHTML = `<div class="tvs-side"><h1>${icon("search")}Find a song</h1><div class="tvs-query" id="tvsQuery"></div><div id="tvsKeys"></div></div>
       <div class="tvs-found" id="tvsFound"></div>`;
     finder.hidden = false;
@@ -4013,7 +4026,11 @@ async function viewTvLibrary() {
     lastKeyEl = null;
     refocus();
   }
-  function closeFinder() { ask.stop(); finder.hidden = true; finder.innerHTML = ""; findBtn.focus({ preventScroll: true }); }
+  function closeFinder() {
+    ask.stop(); finder.hidden = true; finder.innerHTML = "";
+    if (NATIVE) window.KaraokeHome.showHome(":find");
+    else findBtn.focus({ preventScroll: true });
+  }
   findBtn.onclick = openFinder;
   finder.onclick = (e) => {
     const k = e.target.closest(".tvk"), c = e.target.closest(".tvc");
@@ -4173,6 +4190,7 @@ async function viewTvLibrary() {
     showNews();
     const inOrder = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
     keepPlayOrder(inOrder);
+    order = inOrder;
     const ready = lastFirst(inOrder, last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     // Each playlist is a row of its songs (the ones ready here), in its order; above all songs.
@@ -4187,10 +4205,30 @@ async function viewTvLibrary() {
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
     const all = [...(WEB ? [] : [ADD_CARD]), ...ready];
+    const songsOf = (p) => `${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}`;
+    const mainTitle = filter.on ? filterName(filter, filters) : ready.length ? "Ready to sing" : "No songs to sing yet";
+    const mainCount = filter.on && !ready.length ? "None ready. Choose another in Filter" : count;
+    if (NATIVE) {
+      const item = (x, playlist = "") => (x === ADD_CARD ? { id: ADD_CARD.id } : {
+        id: x.id, title: x.title, artist: x.artist || "", duration: x.duration ? fmt(x.duration) : "",
+        ready: x.status === "ready", video: !!x.has_video, prep: x.status === "ready" ? null : preparing(x),
+        hue: artHue(x.id + x.title), thumb: `/media/${x.id}/thumb.jpg`, alt: x.singer_picture || "", playlist });
+      window.KaraokeHome.home(JSON.stringify({
+        perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
+        groups: [
+          ...lists.map((p) => ({ title: p.name, count: songsOf(p), playlist: true, songs: p.ready.map((x) => item(x, p.id)) })),
+          { title: mainTitle, count: mainCount, songs: all.map((x) => item(x)) },
+          ...(busy.length ? [{ title: "Being prepared", count: "", songs: busy.map((x) => item(x)) }] : []),
+        ],
+      }));
+      if (firstShow && !adding() && !finding() && !picking()) window.KaraokeHome.showHome(last || ":first");
+      firstShow = false;
+      return;
+    }
     const groups = [
-      ...lists.map((p) => ({ head: `<h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}</span></h2>`,
+      ...lists.map((p) => ({ head: `<h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${songsOf(p)}</span></h2>`,
         cards: p.ready.map((x) => card(x, null, p.id)), ids: p.ready.map((x) => x.id) })),
-      { head: `<h2>${filter.on ? esc(filterName(filter, filters)) : ready.length ? "Ready to sing" : "No songs to sing yet"}<span>${filter.on && !ready.length ? "None ready. Choose another in Filter" : count}</span></h2>`,
+      { head: `<h2>${esc(mainTitle)}<span>${mainCount}</span></h2>`,
         cards: all.map((x) => (x === ADD_CARD ? addCard : card(x))), ids: all.map((x) => x.id) },
       ...(busy.length ? [{ head: "<h2>Being prepared</h2>", cards: busy.map((x) => card(x)), ids: busy.map((x) => x.id) }] : []),
     ];
@@ -4286,11 +4324,28 @@ async function viewTvLibrary() {
     window.karaokeBack = back;
     cleanup = pause;
   }
+  // What the TV app's home screen asks for (NATIVE).
+  if (NATIVE) window.karaokeHome = {
+    play(id, playlist) {
+      const list = playlist && playlists.find((p) => p.id === playlist);
+      keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);  // autoplay goes on down that list
+      sing(byId(id));
+    },
+    find: () => openFinder(),
+    filter: () => openPicker(),
+    add: () => openAdder(),
+  };
   tvHome = {
     resume() {
       songEnded = false;
       $app.replaceChildren(screen);
       listen();
+      if (NATIVE) {  // back from a song: on it, or in Search if it was found there
+        if (adding() || finding() || picking()) window.KaraokeHome.showWeb();
+        else window.KaraokeHome.showHome(sessionGet("lastSung") || "");
+        timer = setTimeout(loop, 400);
+        return;
+      }
       const sung = sessionGet("lastSung"), card = sung && cardOf(sung);
       if (card && !adding() && !finding() && !picking()) {
         pick(card, "auto"); showHero(byId(sung));

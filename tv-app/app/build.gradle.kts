@@ -31,6 +31,10 @@ android {
     }
 
     buildTypes {
+        // A build made here installs next to the real app (and its songs and settings), not over it.
+        debug {
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")

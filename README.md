@@ -646,6 +646,13 @@ notifications; without them the song still goes on, but the buttons don't show. 
 this way stays there for 10 minutes. While you record your singing, leaving the app stops the
 recording and pauses the song (the microphone stops).
 
+On the TV the song list is drawn by the app itself, not by the web page, so moving through it
+is as smooth as the TV's own home screen: the song's name stays at the top over its picture, the
+lists slide one line at a time under it, and a frame glides to the song. The page still decides
+what is in the lists (playlists, the filter, the songs being prepared) and does Search, Filter,
+Add a new song and the player (`tv-app/.../TvHome.kt`, and `viewTvLibrary` in `app.js`; a
+browser, or an older TV app, gets the page's own list).
+
 On the TV, leaving the app (Home, another app, the screen going off) pauses the song, and
 nothing plays in the background or starts until you're back; press OK to go on. A song also
 pauses while the app has lost the server. If the TV is ever too busy to
@@ -679,8 +686,8 @@ find it, and why.
 the TV, open it with a file manager or the Downloader app and allow *Install unknown apps*
 for that app when asked; or from a computer (TV in Developer options with network debugging
 on): `adb connect <tv-ip>:5555`, then `adb install -r Karaoke-Android-<version>.apk`. Later
-releases install over it. A TV that has a build you made yourself (signed with your debug
-key) needs that one uninstalled first.
+releases install over it. A build you make yourself is a separate app (`com.karaoke.tv.debug`,
+next to the real one, with its own settings), so it can be tried without touching the one you use.
 
 Build and install it yourself (TV in Developer options with network debugging on):
 
