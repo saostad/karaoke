@@ -52,8 +52,11 @@ const out = {};
       0.16 * Math.sin(2 * Math.PI * 220 * i / rate) + 0.002 * random());
     const take = new VoiceTake(4, rate);
     const reference = (i) => (music[i] || 0) + (i >= 2 * rate ? 0.8 * (singer[i] || 0) : 0);
-    const mic = Float32Array.from(clean, (v, i) =>
-      v + leak * (reference(i - delay) + 0.2 * reference(i - delay - 170)));
+    const mic = Float32Array.from(clean, (v, i) => {
+      const t = i - (job.speakers.jump && i >= 2 * rate ? -delay : delay);
+      const room = job.speakers.room ? 0.32 * reference(t - 441) - 0.24 * reference(t - 815) : 0;
+      return v + leak * (reference(t) + 0.2 * reference(t - 170) + room);
+    });
     // Record partway through, change Singer, then replace the end with a headphone take.
     take.started(1, 0);
     take.add(rate, mic.subarray(rate, 2 * rate), 0, 1, enabled ? 0 : null);
@@ -66,11 +69,12 @@ const out = {};
     const { voice, notes } = workVoice({ voice: take.data.slice(), rate, speakers, noise: "off", mode: "off" });
     const error = (data, a, b) => {
       let power = 0;
-      for (let i = a; i < b; i++) power += (data[i] - clean[i]) ** 2;
+      const offset = data === voice && notes.speakerSynced ? delay : 0;
+      for (let i = a; i < b; i++) power += (data[i] - clean[i + offset]) ** 2;
       return power;
     };
     out.speakers = {
-      matches: notes.speakerMatches, quiet: notes.speakerQuiet, unchanged: original.every((v, i) => v === voice[i]),
+      synced: !!notes.speakerSynced, matches: notes.speakerMatches, quiet: notes.speakerQuiet, unchanged: original.every((v, i) => v === voice[i]),
       outside: voice.every((v, i) => (i >= rate && i < 3 * rate) || v === original[i]),
       reduction: [1, 2].map((t) => {
         const a = Math.round((t + 0.15) * rate), b = Math.round((t + 0.85) * rate);

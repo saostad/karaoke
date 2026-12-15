@@ -482,14 +482,16 @@ Digital gain can't fix distortion already captured by the microphone. The **Mic 
 slider after recording controls how much quiet singing survives noise removal.
 Press **■** or R to stop. Press **Play** in **Your recording** to listen.
 
-- **Speakers** — Playback and downloads use the mic recording alone, from the start of
-  the first recorded section to the end of the last one. The mic may pick up the song
-  as you sing. Karaoke keeps the song player separate so you never hear a second copy
-  added to your recording. This applies if any part of the recording used speakers.
-- **Headphones** — Choose **Song + my voice** or **My voice only**. You can also
-  hear your recording alongside the song and lyrics. Android checks the audio output
-  when you start recording. In a browser, check **Music plays through headphones**
-  before recording if you're listening through headphones only.
+- **Speakers** — Leave **Reduce music picked up by the mic** on and keep the
+  speaker volume moderate. In the original key, Karaoke measures the delay between
+  the music and the mic, reduces the sound of the speakers and room reflections,
+  and lines up your voice. When **Voice synced to the song** appears, choose
+  **Song + my voice** or **My voice only**. Downloads cover the recorded range.
+  If the match is unreliable or too much music remains, Karaoke keeps the mic
+  recording alone to avoid adding a delayed second copy of the song.
+- **Headphones** — Both playback options are available immediately. Android
+  checks the output when you start recording. In a browser, check **Music plays
+  through headphones** before recording if you're using headphones only.
 - **Voice pack**: pick a ready-made studio pack while you listen — **Studio Pop**, **Warm Ballad**,
   **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, **Soft & Full**
   (the forgiving one: warm, smooth and doubled in a soft hall, so a rough or shaky voice sounds
@@ -531,8 +533,8 @@ Press **■** or R to stop. Press **Play** in **Your recording** to listen.
   with hardly any sung notes (speech, a whisper) is never silenced. It is done before auto-tune,
   takes a fraction of a second, and is on what you hear back and download. A scratch *while* you
   sing stays, as it is mixed into your voice.
-- **Timing** adjusts your voice against the music on headphone recordings. Karaoke already
-  allows for the delay of the speakers and the microphone where the browser reports it.
+- **Timing** adjusts your voice against the music. Speaker recordings start at
+  zero after automatic alignment. Headphone recordings remember your adjustment.
 - **Download** saves the same mix you hear in **Your recording** as an .m4a file
   (AAC, 128 kbps, about 3 MB for a 3-minute song). The browser or Android app encodes
   the file on your device. A browser without an AAC encoder saves a WAV instead.
@@ -543,14 +545,11 @@ A recording stays in the browser only while that song is open, so download it to
 Karaoke asks before you leave a recording you haven't downloaded. Headphones give the cleanest
 recording, because the microphone hears only you.
 
-With speakers, tick **Reduce music picked up by the mic** before recording.
-In the original key, Karaoke records the mic without requesting device echo cancellation.
-It can then compare the mic track with the music it played and reduce matching sound
-before noise removal and tuning. Toggle the same box after recording to compare both
-versions of the same take. With Key changed, the checkbox requests device echo cancellation
-during recording instead, so it cannot be undone afterwards.
-It can miss distorted sound or room reflections. Turn **Singer** down to 0 for less spill.
-Turning off cleanup still leaves speaker recordings in **Mic recording only** mode.
+Speaker cleanup runs on your device before noise removal, tuning and voice effects.
+You can switch it off after recording to hear the mic without speaker cleanup.
+This also turns off the backing track. Distortion and room reflections can still
+come through. With **Key** changed, Karaoke can only request device echo cancellation
+during recording and keeps playback mic-only.
 
 If the microphone sends nothing but silence (another app, such as a call, is using it),
 Karaoke says so instead of keeping a silent recording.

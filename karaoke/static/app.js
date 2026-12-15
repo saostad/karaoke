@@ -3395,73 +3395,142 @@ function voiceFFT(N) {
   return fft;
 }
 
-// Match the speaker signal to the mic locally. Phone and browser latency reports
-// are approximate, and the two clocks can drift over the course of a song.
-function reduceSpeakers(voice, rate, { start, samples }) {
-  const N = 2 ** Math.round(Math.log2(rate * 0.7)), H = N / 2, fft = voiceFFT(N);
-  const limit = Math.min(H - 1, Math.round(rate * 0.22)), radius = Math.round(90 * N / rate);
-  const array = () => new Float64Array(N);
-  const x = array(), xi = array(), y = array(), yi = array(), re = array(), im = array();
+// Measure the acoustic delay independently of Android/Web Audio latency estimates.
+// Phase correlation needs a broadband match, not just the singer hitting a note.
+function speakerDelays(voice, rate, start, samples) {
+  const N = 2 ** Math.round(Math.log2(rate * 1.35)), hop = N / 2, fft = voiceFFT(N);
+  const x = new Float64Array(N), xi = new Float64Array(N), y = new Float64Array(N), yi = new Float64Array(N);
   const win = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * i / N));
-  const tail = new Float32Array(H);
-  // Taper the cut edges too. A shared abrupt start can otherwise look like an echo.
-  const edge = (i) => Math.max(0, Math.min(1, Math.min(i, samples.length - 1 - i) / (rate * 0.01)));
-  const read = (at, lag) => {
-    for (let i = 0; i < N; i++) x[i] = (samples[at + i - start - lag] || 0) * win[i] * edge(at + i - start - lag) / 16384;
-    xi.fill(0); fft(x, xi, false);
-  };
-  let matches = 0;
-  for (let at = start - H; at < start + samples.length; at += H) {
-    // Each half of a frame overlaps its neighbour. Only commit samples once
-    // both estimates are ready so the next match still sees the original mic.
-    for (let i = 0; i < N; i++) y[i] = (voice[at + i] || 0) * win[i] * edge(at + i - start);
-    yi.fill(0); fft(y, yi, false);
-    read(at, 0);
-    // Phase-only cross-correlation. Require agreement across many frequencies:
-    // a shared note or an unrelated sound must not trigger subtraction.
+  const delays = [];
+  let active = 0;
+  for (let center = 0; center < samples.length + hop / 2; center += hop) {
+    let power = 0;
+    for (let i = 0; i < N; i++) {
+      const j = center - hop + i;
+      const w = win[i] * Math.max(0, Math.min(1, Math.min(j, samples.length - 1 - j) / (rate * 0.01)));
+      x[i] = (samples[j] || 0) * w / 16384;
+      y[i] = (voice[start + j] || 0) * w;
+      power += x[i] * x[i];
+    }
+    if (power < N * 1e-7) { delays.push(null); continue; }
+    active++;
+    xi.fill(0); yi.fill(0);
+    fft(x, xi, false); fft(y, yi, false);
     for (let k = 0; k < N; k++) {
       const scale = 1 / (Math.sqrt((x[k] ** 2 + xi[k] ** 2) * (y[k] ** 2 + yi[k] ** 2)) + 0.01);
-      re[k] = (x[k] * y[k] + xi[k] * yi[k]) * scale;
-      im[k] = (x[k] * yi[k] - xi[k] * y[k]) * scale;
+      const re = (x[k] * y[k] + xi[k] * yi[k]) * scale;
+      xi[k] = (x[k] * yi[k] - xi[k] * y[k]) * scale;
+      x[k] = re;
     }
-    fft(re, im, true);
+    fft(x, xi, true);
     let lag = 0, peak = 0;
+    const limit = Math.min(hop - 1, Math.round(rate * 0.45));
     for (let d = -limit; d <= limit; d++) {
-      const v = Math.abs(re[d < 0 ? N + d : d]);
+      const v = Math.abs(x[d < 0 ? N + d : d]);
       if (v > peak) { peak = v; lag = d; }
     }
-    if (peak > 0.07 * N) {
-      matches++;
-      read(at, lag);
-      // Fit a complex gain across each band to allow for speaker coloration.
-      // Weight loud bins less so a strong sung harmonic cannot set the gain.
-      let xx = 0, yy = 0, xy = 0, cross = 0;
-      const add = (k, sign) => {
-        const a = x[k] ** 2 + xi[k] ** 2, b = y[k] ** 2 + yi[k] ** 2;
-        const w = sign / (a + 12 * b + 1e-6);
-        xx += a * w; yy += b * w;
-        xy += (x[k] * y[k] + xi[k] * yi[k]) * w;
-        cross += (x[k] * yi[k] - xi[k] * y[k]) * w;
-      };
-      for (let k = 0; k < radius; k++) add(k, 1);
-      for (let k = 0; k <= H; k++) {
-        if (k + radius <= H) add(k + radius, 1);
-        if (k > radius) add(k - radius - 1, -1);
-        const coherence = (xy * xy + cross * cross) / (xx * yy + 1e-8);
-        const gain = Math.max(0, Math.min(1, (coherence - 0.04) * 7)) / (xx + 1e-6);
-        re[k] = gain * (x[k] * xy - xi[k] * cross);
-        im[k] = gain * (xi[k] * xy + x[k] * cross);
-        if (k && k < H) { re[N - k] = re[k]; im[N - k] = -im[k]; }
-      }
-      fft(re, im, true);
-    } else re.fill(0);
-    for (let i = 0; i < H; i++) {
-      const j = at + i;
-      if (j >= start && j < start + samples.length && voice[j]) voice[j] -= tail[i] + re[i] * win[i] / N;
-      tail[i] = re[i + H] * win[i + H] / N;
-    }
+    delays.push(peak > 0.055 * N ? lag : null);
   }
-  return matches;
+  // One peak could be a transient. Require repeated agreement, including
+  // during most of the audible backing, before touching the mic.
+  const hits = delays.filter(d => d !== null).sort((a, b) => a - b);
+  const median = hits[Math.floor(hits.length / 2)];
+  const stable = delays.map(d => d !== null && Math.abs(d - median) <= rate * 0.012 ? d : null);
+  const matches = stable.filter(d => d !== null).length;
+  if (matches < 2 || matches < active * 0.6 || Math.abs(median) >= samples.length) return null;
+  return { delays: stable, hop, matches, delay: median / rate };
+}
+
+function reduceSpeakers(voice, rate, { start, samples }) {
+  const timing = speakerDelays(voice, rate, start, samples);
+  if (!timing) return null;
+  const { delays, hop, matches, delay } = timing;
+  // Keep the input intact until all sections pass the residual check.
+  const cleaned = new Float32Array(samples.length);
+  // Short windows track changes in volume and colour. Fit each frequency
+  // over time, allowing different delays for direct sound and reflections.
+  const N = 2 ** Math.round(Math.log2(rate * 0.085)), H = N / 4, B = N / 2 + 1;
+  const fft = voiceFFT(N), win = Float64Array.from({ length: N }, (_, i) => Math.sin(Math.PI * i / N));
+  // A sliding sum with ~320 ms on either side. Memory stays bounded on phones.
+  const radius = 15, count = 2 * radius + 1;
+  const spectrum = () => new Float64Array(N);
+  const frames = Array.from({ length: count }, () => ({
+    x: spectrum(), xi: spectrum(), y: spectrum(), yi: spectrum(), weight: new Float64Array(B),
+  }));
+  const xx = spectrum(), xy = spectrum(), cross = spectrum(), yy = spectrum();
+  // A loud near-field vocal must not set the room response. Limit sudden
+  // increases in the gain estimate and downweight mic-dominated bins.
+  const transfer = spectrum().fill(0.1);
+  const add = ({ x, xi, y, yi, weight }, sign) => {
+    for (let k = 0; k < B; k++) {
+      const a = x[k] ** 2 + xi[k] ** 2, b = y[k] ** 2 + yi[k] ** 2;
+      if (sign > 0) {
+        const t = transfer[k], ratio = b / (a + 0.0001);
+        if (a > 1e-4) transfer[k] += Math.min(1, a / 0.02) * 0.07 * Math.min(t * 2, ratio - t);
+        weight[k] = 1 / (a + 5 * b / (t + 0.001) + 1e-5);
+      }
+      const w = sign * weight[k];
+      xx[k] += a * w; yy[k] += b * w;
+      xy[k] += (x[k] * y[k] + xi[k] * yi[k]) * w;
+      cross[k] += (x[k] * yi[k] - xi[k] * y[k]) * w;
+    }
+  };
+  const re = spectrum(), im = spectrum(), tail = spectrum();
+  const first = -N + H;
+  // Check remaining coherent music against the input before allowing a mix.
+  const power = spectrum(), beforeR = spectrum(), beforeI = spectrum(), afterR = spectrum(), afterI = spectrum();
+  let lag = delay * rate;
+  for (let f = 0; first + (f - radius) * H < samples.length; f++) {
+    const frame = frames[f % count], { x, xi, y, yi } = frame;
+    if (f >= count) add(frame, -1);
+    // Interpolate sub-sample drift between reliable delay measurements.
+    const at = first + f * H, pos = Math.max(0, (at + N / 2) / hop), a = Math.floor(pos);
+    const left = delays[a] ?? delays[a + 1] ?? lag, right = delays[a + 1] ?? left;
+    lag = Math.abs(right - left) < rate * 0.001 ? left + (right - left) * (pos - a) : left;
+    const t = Math.floor(lag), frac = lag - t;
+    for (let i = 0; i < N; i++) {
+      const j = at + i, u = j - t;
+      x[i] = ((samples[u] || 0) * (1 - frac) + (samples[u - 1] || 0) * frac) * win[i] / 16384;
+      y[i] = (j >= 0 && j < samples.length ? voice[start + j] : 0) * win[i];
+    }
+    xi.fill(0); yi.fill(0);
+    fft(x, xi, false); fft(y, yi, false);
+    add(frame, 1);
+    if (f < radius) continue;
+    const mid = frames[(f - radius) % count];
+    for (let k = 0; k < B; k++) {
+      const coherence = (xy[k] ** 2 + cross[k] ** 2) / (xx[k] * yy[k] + 1e-9);
+      const g = Math.min(1, Math.max(0, (coherence - 0.08) * 4)) / (xx[k] + 0.04);
+      const r = g * (mid.x[k] * xy[k] - mid.xi[k] * cross[k]);
+      const q = g * (mid.xi[k] * xy[k] + mid.x[k] * cross[k]);
+      // Subtract the correlated component. Soften remaining reflections
+      // only where the predicted echo dominates the residual.
+      const v = mid.y[k] - r, u = mid.yi[k] - q;
+      const err = v * v + u * u, music = r * r + q * q;
+      const keep = Math.max(0.15, err / (err + 1.6 * music + 1e-9));
+      re[k] = v * keep; im[k] = u * keep;
+      if (k && k < B - 1) { re[N - k] = re[k]; im[N - k] = -im[k]; }
+      power[k] += mid.x[k] ** 2 + mid.xi[k] ** 2;
+      beforeR[k] += mid.x[k] * mid.y[k] + mid.xi[k] * mid.yi[k];
+      beforeI[k] += mid.x[k] * mid.yi[k] - mid.xi[k] * mid.y[k];
+      afterR[k] += mid.x[k] * re[k] + mid.xi[k] * im[k];
+      afterI[k] += mid.x[k] * im[k] - mid.xi[k] * re[k];
+    }
+    fft(re, im, true);
+    // Four overlapping sine windows sum to two after analysis and synthesis.
+    for (let i = 0; i < N; i++) tail[i] += re[i] * win[i] / (2 * N);
+    for (let i = 0; i < H; i++) {
+      const j = at - radius * H + i;
+      if (j >= 0 && j < samples.length && voice[start + j]) cleaned[j] = tail[i];
+    }
+    tail.copyWithin(0, H); tail.fill(0, N - H);
+  }
+  let before = 0, after = 0;
+  for (let k = 0; k < B; k++) {
+    before += (beforeR[k] ** 2 + beforeI[k] ** 2) / (power[k] + 1e-6);
+    after += (afterR[k] ** 2 + afterI[k] ** 2) / (power[k] + 1e-6);
+  }
+  return { cleaned, matches, delay, reduction: 10 * Math.log10((before + 1e-9) / (after + 1e-9)) };
 }
 
 // job: { voice: Float32Array, rate, mode: "light" | "strong", sensitivity: 0–100 (how quiet a
@@ -3679,6 +3748,8 @@ function workVoice(job) {
   if (job.speakers?.length) {
     notes.speakerMatches = 0;
     notes.speakerQuiet = true;
+    let reliable = true;
+    const corrections = [];
     for (const part of job.speakers) {
       // A vocals-only intro with Singer at zero can have almost no playback.
       // Skip sections below -60 dBFS RMS and explain why there was no change.
@@ -3686,7 +3757,22 @@ function workVoice(job) {
       for (const v of part.samples) energy += v * v;
       if (energy < part.samples.length * (16384 * 0.001) ** 2) continue;
       notes.speakerQuiet = false;
-      notes.speakerMatches += reduceSpeakers(voice, job.rate, part);
+      const result = reduceSpeakers(voice, job.rate, part);
+      if (!result) { reliable = false; continue; }
+      notes.speakerMatches += result.matches;
+      // Require at least 6 dB less correlated power in every audible section.
+      if (result.reduction < 6) reliable = false;
+      corrections.push({ start: part.start, cleaned: result.cleaned, offset: Math.round(result.delay * job.rate) });
+    }
+    if (reliable && corrections.length) {
+      // Correct each speaker section before pitch/timing analysis, without
+      // moving headphone retakes or changing the original mic buffer.
+      for (const { start, cleaned, offset } of corrections) {
+        voice.fill(0, start, start + cleaned.length);
+        const from = Math.max(0, offset), skip = Math.max(0, -offset);
+        voice.set(cleaned.subarray(from, cleaned.length - skip), start + skip);
+      }
+      notes.speakerSynced = true;
     }
   }
   if (job.noise && job.noise !== "off") {
@@ -3709,7 +3795,7 @@ function workVoice(job) {
 // a few on a phone). Where a page can't start one, it runs here.
 let workUrl = null;
 function voiceInBackground(job) {
-  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE}, HARMONY_LEVEL = ${HARMONY_LEVEL};\n${tuneVoice}\n${voiceFFT}\n${reduceSpeakers}\n${quietVoice}\n${timeVoice}\n${workVoice}\n`
+  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE}, HARMONY_LEVEL = ${HARMONY_LEVEL};\n${tuneVoice}\n${voiceFFT}\n${speakerDelays}\n${reduceSpeakers}\n${quietVoice}\n${timeVoice}\n${workVoice}\n`
     + "onmessage = (e) => { try { const r = workVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
   { type: "text/javascript" }));
   return new Promise((resolve, reject) => {
@@ -3820,7 +3906,7 @@ class VoiceTake {
       const end = at + part.length;
       if (speakerSinger !== null) {
         this.speakerSpans = VoiceTake.merged(this.speakerSpans, at, end);
-      } else if (this.micOnly) {
+      } else if (this.hasSpeakers) {
         const kept = [];
         for (const [from, to] of this.speakerSpans) {
           if (from < at) kept.push([from, Math.min(to, at)]);
@@ -3844,9 +3930,10 @@ class VoiceTake {
       this.spans = VoiceTake.merged(this.spans, at / this.rate, end / this.rate, 0.01);
     }
   }
-  // The mic can already contain the backing. The output used while singing
-  // determines the mix, regardless of cleanup, current route or saved choices.
-  get micOnly() { return this.speakerSpans.length > 0; }
+  get hasSpeakers() { return this.speakerSpans.length > 0; }
+  // Only the cleanup of this take can authorize adding the original song.
+  // A saved mix preference or a change of output device cannot.
+  canMix(speakerSynced) { return !this.hasSpeakers || (!this.key && speakerSynced === true); }
   // Downmix only the recorded sections, leaving the playback buffers intact.
   // A compact 16-bit reference keeps a long song affordable on phones.
   speakerReferences({ instrumental, vocals }) {
@@ -3864,13 +3951,10 @@ class VoiceTake {
       };
     };
     const music = mono(instrumental), singer = vocals && mono(vocals);
-    for (let w = 0; w < mix.length;) {
-      if (!mix[w]) { w++; continue; }
-      const start = w * win;
-      while (mix[w]) w++;
-      const samples = new Int16Array(Math.min(this.data.length, w * win) - start);
+    for (const [start, end] of this.speakerSpans) {
+      const samples = new Int16Array(end - start);
       for (let i = 0; i < samples.length; i++) {
-        const j = start + i, gain = mix[Math.floor(j / win)] - 1;
+        const j = start + i, gain = Math.max(0, mix[Math.floor(j / win)] - 1);
         const value = music(j) + (gain && singer ? gain * singer(j) : 0);
         samples[i] = Math.max(-32768, Math.min(32767, Math.round(value * 16384)));
       }
@@ -4155,20 +4239,20 @@ function mixOutput(ctx, destination) {
 
 // The recording as heard: the music (and the original singer, as loud as 🎤 Singer) with the
 // voice through its effect, or the voice alone. Made faster than it plays.
-async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music, key = take.key || 0 }) {
-  const rate = take.rate, micOnly = take.micOnly;
-  // Match the preview range for a mic-only take. A partial recording otherwise
-  // starts and ends with minutes of silence where the backing would have been.
-  const length = micOnly ? Math.max(1, Math.round((take.last - take.first) * rate)) : take.data.length;
+async function mixTake({ buffers, take, data = take.data, shift, effect, amount, voice, singer, music, speakerSynced, key = take.key || 0 }) {
+  const rate = take.rate, canMix = take.canMix(speakerSynced);
+  // Keep speaker downloads within the recorded range, as in the preview.
+  const start = take.hasSpeakers ? take.first : 0;
+  const length = take.hasSpeakers ? Math.max(1, Math.round((take.last - take.first) * rate)) : take.data.length;
   const ctx = new OfflineAudioContext(2, length, rate);
   const limit = mixOutput(ctx, ctx.destination);
-  if (music && !micOnly) {
+  if (music && canMix) {
     // In the key it was sung in: the music starts as much further on as moving it delays it.
     const moved = key ? await keyNode(ctx, key) : null, to = moved ? moved.node : limit, skip = moved ? moved.latency : 0;
     if (moved) moved.node.connect(limit);
     const song = (buffer, gain) => {
       const s = ctx.createBufferSource(), g = ctx.createGain();
-      s.buffer = buffer; g.gain.value = gain; s.connect(g); g.connect(to); s.start(0, skip);
+      s.buffer = buffer; g.gain.value = gain; s.connect(g); g.connect(to); s.start(0, start + skip);
     };
     const backing = backingGain(buffers.instrumental);
     song(buffers.instrumental, backing);
@@ -4179,8 +4263,8 @@ async function mixTake({ buffers, take, data = take.data, shift, effect, amount,
   out.gain.value = voice; chain.output.connect(out); out.connect(limit);
   const s = ctx.createBufferSource();
   s.buffer = buffer; s.connect(chain.input);
-  if (micOnly) s.start(0, take.first);
-  else s.start(Math.max(0, shift), Math.max(0, -shift));
+  const from = start - (canMix ? shift : 0);
+  s.start(Math.max(0, -from), Math.max(0, from));
   return ctx.startRendering();
 }
 
@@ -4309,13 +4393,14 @@ class TakePreview {
     const t = this.playing ? this.ctx.currentTime - this.startedAt : this.offset;
     return Math.max(0, Math.min(this.duration, t));
   }
-  setTake(take, buffers, { buffer = null, shift = 0, music = true, singer = 0 } = {}) {
+  setTake(take, buffers, { buffer = null, shift = 0, music = true, singer = 0, speakerSynced } = {}) {
     this.stop();
-    this.buffers = take?.micOnly ? null : buffers || null;
+    const canMix = take?.canMix(speakerSynced);
+    this.buffers = canMix ? buffers : null;
     this.voiceBuffer = take ? (buffer || take.toBuffer(this.ctx)) : null;
     this.startAt = take ? take.first : 0;
     this.endAt = take ? take.last : 0;
-    this.shift = take?.micOnly ? 0 : shift;
+    this.shift = canMix ? shift : 0;
     this.setMix({ music, singer });
   }
   setMix({ music = this.music, singer = this.singer } = {}) {
@@ -4512,7 +4597,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     amount: Number(saved("amount", cfg.record_effect_amount)),
     voice: Number(saved("voice", cfg.record_voice_volume)),
     shift: Number(saved("shift", "0")),  // ms: + plays the voice later
-    echo: saved("echo", cfg.record_echo_cancellation ? "1" : "0") === "1",
+    echo: saved("echo", cfg.record_echo_cancellation === false ? "0" : "1") === "1",
     what: saved("what", "song"),
     hear: true,
   };
@@ -4553,8 +4638,13 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const withSong = () => !take?.micOnly && choice.what === "song";
-  const cleanSpeakers = () => choice.echo && !!take?.micOnly && !take.key;
+  // Never apply a saved headphone timing correction to a speaker take.
+  let speakerTrim = 0;
+  const speakerSynced = () => !!take && tuned?.key === tuneKey() && tuned.speakerSynced;
+  const canMix = () => !!take && take.canMix(speakerSynced());
+  const withSong = () => canMix() && choice.what === "song";
+  const trim = () => take.hasSpeakers ? speakerTrim : choice.shift;
+  const cleanSpeakers = () => choice.echo && !!take?.hasSpeakers && !take.key;
   const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help && !cleanSpeakers();
   const tuneKey = () => `${take.version}:${cleanSpeakers()}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
   // The voice as it plays and downloads: worked on once that is ready.
@@ -4576,7 +4666,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       console.info("[karaoke] voice worked on", { denoise: job.noise, tune: job.mode, ms: Math.round(performance.now() - started), ...notes });
       if (tuning?.promise === promise) tuning = null;
       if (closed || take !== source || recording || tuneKey() !== key) return voiceNow();
-      tuned = { key, data: voice, matches: notes.speakerMatches, quiet: notes.speakerQuiet };
+      tuned = { key, data: voice, matches: notes.speakerMatches, quiet: notes.speakerQuiet, speakerSynced: notes.speakerSynced };
       setMine(); show();
       return voice;
     }, (e) => {
@@ -4591,19 +4681,18 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     return promise;
   }
   function setMine() {
-    if (!take) tuned = tuning = null;  // a new take can have the same chunk count as a deleted one
+    if (!take) { tuned = tuning = null; speakerTrim = 0; }
     if (take && !plain()) voiceTuned();  // plays as sung until the worked-on voice is ready
     const was = preview.playing, at = preview.time;
     const prepared = take?.playback(player.ctx, voiceNow(), choice.effect);
     const buffer = prepared?.buffer;
     level = prepared?.level ?? 1;
-    // Keep the song player separate for speaker takes. Only the recording
-    // panel plays the mic, so resuming the song never layers the two.
-    player.mine = buffer && !take.micOnly ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
+    const shift = take ? trim() / 1000 : 0;
+    player.mine = buffer && canMix() ? { buffer, shift, input: mineIn } : null;
     preview.setTake(take, player.buffers, {
-      buffer, shift: choice.shift / 1000, music: withSong(), singer: player.gainV.gain.value,
+      buffer, shift, music: withSong(), singer: player.gainV.gain.value, speakerSynced: speakerSynced(),
     });
-    effect();
+    effect(); hearing();
     again();
     if (was && buffer) { preview.offset = at; startPreview(); }  // tuned while listening: goes on
   }
@@ -4863,10 +4952,12 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   async function download() {
     busy = true; show();
     try {
+      const source = take, key = tuneKey();
       const data = await voiceTuned();
+      if (closed || source !== take || recording || key !== tuneKey()) return;
       const music = withSong();
-      const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
-        voice: choice.voice / 100, singer: player.gainV.gain.value, music });
+      const mixed = await mixTake({ buffers: player.buffers, take, data, shift: trim() / 1000, speakerSynced: speakerSynced(),
+        effect: choice.effect, amount: choice.amount / 100, voice: choice.voice / 100, singer: player.gainV.gain.value, music });
       const name = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${music ? "my recording" : "my voice"}`;
       if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
         // The phone app makes it small itself (an .m4a) on the way to Downloads.
@@ -4887,9 +4978,9 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   }
 
   function speakerHint() {
-    if (!choice.echo) return "The mic may pick up music from your speakers.";
-    if (player.key) return "With Key changed, only device echo cancellation is available.";
-    return "After recording, Karaoke checks for matching music and turns it down.";
+    if (player.key) return "With Key changed, playback uses the mic alone. Only device echo cancellation is available.";
+    if (!choice.echo) return "Playback and downloads will use the mic recording alone.";
+    return "Karaoke reduces speaker music and syncs your voice to the song. If the match is weak, you’ll hear the mic alone.";
   }
   function show() {
     button.classList.toggle("live", recording);
@@ -4913,7 +5004,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         ${nativeRec ? "" : `<label class="rec-check"><input type="checkbox" data-rec="headphones" ${browserHeadphones ? "checked" : ""}> Music plays through headphones</label>`}
         ${(nativeRec ? ["bluetooth", "wired"].includes(soundOutput()) : browserHeadphones)
           ? `<p class="muted small">After recording, you can mix the song with your voice.</p>`
-          : `<p class="muted small">The song plays while you sing. Playback and downloads use the mic recording alone.</p>
+          : `<p class="muted small">Keep the speaker volume moderate so the mic can hear your voice clearly.</p>
           <label class="rec-check"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>
           <p class="muted small rec-echo-hint" aria-live="polite">${speakerHint()}</p>`}
         ${bluetoothNote()}
@@ -4924,10 +5015,11 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     const pick = (key, label, modes, now, labelOf = (k, x) => x.label) => `<label title="${esc(modes[now]?.desc || "")}"><span>${label}</span>
       <select data-rec="${key}" aria-label="${label}">${Object.entries(modes).map(([k, x]) => option(k, labelOf(k, x), now, x.desc)).join("")}</select></label>`;
     const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
-    const micOnly = take.micOnly;
+    const micOnly = !canMix();
     const speakerResult = tuned?.matches == null || tuned.key !== tuneKey() ? ""
       : tuned.quiet ? "The music was nearly silent in this section."
-      : tuned.matches ? "Reduced matching speaker music." : "No matching speaker music detected.";
+      : !micOnly ? "Speaker music reduced · Voice synced to the song"
+      : tuned.matches ? "Cleanup wasn’t strong enough. Keeping the original mic audio." : "Couldn’t reliably match the speaker music.";
     const working = tuning?.key !== tuneKey() ? "" : cleanSpeakers() ? "Checking the mic track for speaker music…"
       : choice.help ? "Helping your voice: the melody, the timing, a harmony…"
       : choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…";
@@ -4937,10 +5029,10 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         <input type="range" class="rec-seek" data-rec="seek" min="0" max="1000" value="${Math.round(pct * 1000)}" style="--at:${(pct * 100).toFixed(1)}%" aria-label="Recording playback position">
         <span class="rec-time muted small">${fmt(t)} / ${fmt(dur)}</span>
       </div>
-      ${micOnly ? `<p class="muted small"><b>Mic recording only</b> · No backing track added.</p>` : ""}
+      ${micOnly && !working ? `<p class="muted small"><b>Mic recording only</b> · No backing track added.</p>` : ""}
       ${working || speakerResult ? `<p class="muted small">${working || speakerResult}</p>` : ""}
       <div class="rec-grid">
-        ${micOnly && !take.key ? `<label class="rec-check rec-help"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>` : ""}
+        ${take.hasSpeakers && !take.key ? `<label class="rec-check rec-help"><input type="checkbox" data-rec="echo" ${choice.echo ? "checked" : ""}> Reduce music picked up by the mic</label>` : ""}
         <label class="rec-check rec-help" title="${esc(HELP_DESC)}"><input type="checkbox" data-rec="help" ${choice.help ? "checked" : ""}> ✨ Help me sing</label>
         ${micOnly ? "" : `<label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>`}
         ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
@@ -4950,12 +5042,12 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
         ${choice.effect === "none" ? "" : `<label title="How much room, echo and doubling the voice pack adds"><span>Room &amp; echo <b class="rec-amount">${choice.amount}%</b></span><input type="range" data-rec="amount" min="0" max="200" step="10" value="${choice.amount}" aria-label="Room and echo"></label>`}
         <label><span>My voice</span><input type="range" data-rec="voice" min="0" max="200" value="${choice.voice}" aria-label="My voice"></label>
         ${micOnly ? "" : `<div class="rec-timing" title="If your voice is ahead of the music or behind it"><span>Timing</span>
-          <span><button data-shift="-10">Earlier</button><b>${choice.shift} ms</b><button data-shift="10">Later</button></span></div>
+          <span><button data-shift="-10">Earlier</button><b>${trim()} ms</b><button data-shift="10">Later</button></span></div>
         <label class="rec-check"><input type="checkbox" data-rec="hear" ${choice.hear ? "checked" : ""}> Hear it with the song</label>`}
       </div>
       ${nativeRec || bluetoothMic ? bluetoothNote() : ""}
       ${!micOnly && (take.key || 0) !== player.key ? `<div class="notice">Sung in key ${keyText(take.key || 0)}: the song plays here in ${keyText(player.key)}. The download is in ${keyText(take.key || 0)}.</div>` : ""}
-      ${!micOnly && guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
+      ${!take.hasSpeakers && guessed ? `<div class="notice">This browser doesn't say how late its microphone is: if your voice is off the beat, move it with Timing.</div>` : ""}
       <div class="ex-row rec-actions">
         <button class="primary" data-rec="save" ${busy ? "disabled" : ""}>${icon("save")} ${busy ? "Making the file…" : "Download"}</button>
         <button data-rec="start" title="Sings over the song from where it is now: what you sing replaces that part">${icon("record")} Record again</button>
@@ -5036,9 +5128,11 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
   panel.onclick = (e) => {
     const by = e.target.closest("[data-shift]")?.dataset.shift;
     if (by) {
-      choice.shift = Math.max(-1000, Math.min(1000, choice.shift + Number(by))); save("shift", choice.shift);
-      if (player.mine) player.mine.shift = choice.shift / 1000;
-      preview.setShift(choice.shift / 1000);
+      const ms = Math.max(-1000, Math.min(1000, trim() + Number(by)));
+      if (take.hasSpeakers) speakerTrim = ms;
+      else { choice.shift = ms; save("shift", ms); }
+      if (player.mine) player.mine.shift = trim() / 1000;
+      preview.setShift(trim() / 1000);
       again(); show();
     }
     const act = e.target.closest("[data-rec]")?.dataset.rec;

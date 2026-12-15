@@ -288,9 +288,22 @@ def test_mix_leaves_room_for_the_singer_and_rounds_only_peaks():
 @pytest.mark.parametrize(("rate", "delay"), [(44100, -1450), (48000, 2390)])
 def test_reduce_speaker_music_with_delay_singing_and_a_reflection(rate, delay):
     got = run(speakers=dict(rate=rate, delay=delay, enabled=True, leak=0.4))["speakers"]
-    assert got["matches"] > 0
+    assert got["matches"] > 0 and got["synced"]
     assert min(got["reduction"]) > 8  # less error against the known clean voice, in dB
     assert got["outside"]  # leave the unrecorded intro and headphone retake alone
+
+
+def test_speaker_cleanup_aligns_a_voice_amid_multiple_room_reflections():
+    got = run(speakers=dict(rate=48000, delay=3200, enabled=True, leak=0.4, room=True))["speakers"]
+    assert got["synced"] and got["outside"]
+    assert min(got["reduction"]) > 10
+
+
+@pytest.mark.parametrize(("jump", "leak"), [(True, 0.4), (False, 0.05)])
+def test_unstable_delay_or_weak_suppression_keeps_the_original_without_a_mix(jump, leak):
+    room = dict(rate=48000, delay=1300, enabled=True, leak=leak, jump=jump, room=True)
+    got = run(speakers=room)["speakers"]
+    assert got["unchanged"] and not got["synced"]
 
 
 @pytest.mark.parametrize(("enabled", "leak"), [(False, 0.4), (True, 0)])
@@ -349,7 +362,7 @@ def test_the_download_is_a_wav_file_any_player_reads():
 
 
 @pytest.mark.parametrize("key", [0, 2])
-def test_speaker_recording_ignores_saved_song_mix_and_timing_for_preview_and_export(key):
+def test_unverified_speaker_recording_ignores_saved_song_mix_and_timing_for_preview_and_export(key):
     got = run(preview={
         "seconds": 180,
         "key": key,
@@ -364,6 +377,20 @@ def test_speaker_recording_ignores_saved_song_mix_and_timing_for_preview_and_exp
     assert got["preview"][0]["active"][0]["offset"] == 17
     assert got["preview"][2]["active"][0]["offset"] == 22
     assert got["render"] == {"length": 1200, "sources": [{"buf": "voice", "offset": 17}]}
+
+
+def test_cleaned_speaker_recording_mixes_once_at_the_recorded_offset():
+    got = run(preview={
+        "seconds": 90, "spans": [[17, 29, 0]],
+        "opts": {"speakerSynced": True, "music": True, "singer": 0, "shift": 0},
+        "steps": [{"play": True}, {"mix": {"music": False}}], "export": True,
+    })
+    first, second = got["preview"]
+    assert first["gainI"] == 1 and first["gainV"] == 0
+    assert second["gainI"] == second["gainV"] == 0
+    assert got["render"] == {"length": 1200, "sources": [
+        {"buf": "instrumental", "offset": 17}, {"buf": "voice", "offset": 17},
+    ]}
 
 
 def test_only_a_complete_headphone_retake_restores_the_mix_options():
