@@ -40,8 +40,8 @@ WEB_BACKGROUNDS = ("aurora", "glow", "pulse", "stars")
 # Animations of earlier versions, and the one that shows instead (visuals.RESTYLED).
 RESTYLED = {"waves": "aurora", "bars": "glow", "ring": "pulse"}
 # The player's voice effects for recordings: VOICE_EFFECTS in static/app.js (tests check).
-VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "none")
-TUNE_MODES = ("off", "natural", "strong")  # auto-tune: static/app.js TUNE_MODES
+VOICE_EFFECTS = ("studio", "warm", "bright", "stage", "hall", "echo", "vintage", "soft", "none")
+TUNE_MODES = ("off", "natural", "strong", "follow")  # auto-tune: static/app.js TUNE_MODES
 NOISE_MODES = ("off", "light", "strong")  # background noise taken out: static/app.js NOISE_MODES
 # How each is read: websites.SITES.
 LYRICS_SITES = ("iranian.fi", "matnmusic.com", "biamusic.ir", "rozmusic.com", "ganja2music.com",
@@ -472,15 +472,23 @@ FIELDS: tuple[Field, ...] = (
     Field("record_effect", "Voice pack for recordings", "studio", "choice",
           "Starting studio vocal pack for recordings made with the player's ● button: "
           "studio = Studio Pop; warm = Warm Ballad; bright = Pop Star; stage = Live Stage; "
-          "hall = Concert Hall; echo = Dreamy Echo; vintage = Warm Vintage; none = raw voice. "
+          "hall = Concert Hall; echo = Dreamy Echo; vintage = Warm Vintage; soft = Soft & Full "
+          "(forgiving: hides a rough or shaky voice); none = raw voice. "
           "Each browser remembers what was last picked in the ● panel.",
           choices=VOICE_EFFECTS, group="Recording"),
     Field("record_autotune", "Auto-tune for recordings", "off", "choice",
           "Starting auto-tune for recordings: natural = each note lands on the song's note and "
           "the singer's vibrato stays; strong = every moment is held on the note (the robotic "
-          "pop sound); off = as sung. The notes are the ones the original singer sings, so a "
-          "song's quarter tones stay. Each browser remembers what was last picked in the ● "
-          "panel.", choices=TUNE_MODES, group="Recording"),
+          "pop sound); follow = every note goes to the original singer's note in the singer's "
+          "own octave, so even a wrong note comes out as the melody; off = as sung. The notes "
+          "are the ones the original singer sings, so a song's quarter tones stay. Each browser "
+          "remembers what was last picked in the ● panel.", choices=TUNE_MODES, group="Recording"),
+    Field("record_help", "Help me sing", False, "bool",
+          "Start recordings with the ● panel's Help me sing on: every note follows the original "
+          "singer's melody, each line is moved to start with theirs, a soft harmony is added, the "
+          "Soft & Full voice pack is used, and the original singer is kept faintly under the "
+          "voice. For singers who aren't sure of their voice. Each browser remembers its own "
+          "choice.", group="Recording"),
     Field("record_noise", "Take background noise out of recordings", "light", "choice",
           "Starting choice for what isn't the singer: the steady noise around them (a room's hum "
           "and hiss, a fan, traffic) and whatever is heard between their lines (a scratch or "

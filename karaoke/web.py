@@ -61,6 +61,7 @@ PLAYER_SETTINGS = (
     "record_autotune",
     "record_noise",
     "record_mic_sensitivity",
+    "record_help",
 )
 
 

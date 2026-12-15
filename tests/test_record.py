@@ -148,6 +148,42 @@ def test_natural_keeps_the_vibrato_and_strong_holds_the_note():
     assert strong["swing_after"] < strong["swing_before"] * 0.25
 
 
+WRONG = [[0.5, -1200 + 380], [0.6, -1000 - 420], [0.5, -900 + 330], [0.7, -700 - 500], [0.6, -500 + 300]]
+
+
+def test_follow_the_melody_puts_even_a_wrong_note_on_the_singers_note():
+    got = run(tune={"rate": 48000, "notes": WRONG, "ref": SONG, "mode": "follow"})["tune"]
+    assert all(abs(a - c) <= 5 for a, (_, c) in zip(got["after"], SONG, strict=True)), got
+    natural = run(tune={"rate": 48000, "notes": WRONG, "ref": SONG, "mode": "natural"})["tune"]
+    assert sum(abs(a - c) > 50 for a, (_, c) in zip(natural["after"], SONG, strict=True)) >= 3
+
+
+def test_follow_keeps_the_singers_own_octave():
+    low = [[d, c - 1200 + 60] for d, c in SONG]  # an octave below the original, a little off
+    got = run(tune={"rate": 48000, "notes": low, "ref": SONG, "mode": "follow"})["tune"]
+    assert all(abs(a - (c - 1200)) <= 5 for a, (_, c) in zip(got["after"], SONG, strict=True))
+
+
+def test_a_harmony_sings_a_third_above():
+    got = run(tune={"rate": 48000, "notes": OUT_OF_TUNE, "ref": SONG, "mode": "follow", "harmony": True})["tune"]
+    gaps = [h - a for h, a in zip(got["harmony"], got["after"], strict=True)]
+    assert all(290 <= g <= 410 for g in gaps), gaps
+
+
+@pytest.mark.parametrize("lines", [True, False])  # the lyrics' lines, or the pauses
+def test_each_line_is_moved_to_start_with_the_original_singer(lines):
+    got = run(timing={"rate": 48000, "late": [180, -150, 0, 300], "lines": lines})["timing"]
+    assert len(got["starts"]) == 4 and got["same_length"]
+    assert all(abs(a - b) <= 25 for a, b in zip(got["starts"], got["theirs"], strict=True)), got
+    assert got["notes"]["moved"] == 3
+
+
+def test_help_me_sing_is_a_setting_and_keeps_the_singer_under_the_voice():
+    field = next(f for f in config.FIELDS if f.key == "record_help")
+    assert field.kind == "bool" and field.default is False
+    assert 0.15 <= run()["help_singer"] <= 0.4
+
+
 def paths(got, a, b, seen=()):
     """Every route through the graph from node a to node b (cycles taken once)."""
     if a == b:

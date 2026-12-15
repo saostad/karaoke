@@ -519,6 +519,7 @@ body.guest main { max-width: 560px; }
 .rec-timing > span:last-child { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .rec-timing button { min-height: 30px; padding: 2px 8px; font-size: 13px; }
 .rec-timing b { color: var(--text); font-size: 13px; white-space: nowrap; }
+.hp-panel .rec-grid label.rec-help { grid-column: 1 / -1; font-size: 15px; font-weight: 600; }
 .hp-panel .rec-grid label.rec-check { flex-direction: row; align-items: center; align-self: end; min-height: 30px; font-size: 13px; color: var(--text); }
 .mirror-lag { display: flex; align-items: center; justify-content: space-between; gap: 12px;
   margin-top: 14px; padding-top: 12px; border-top: 1px solid rgb(255 255 255 / .08); }

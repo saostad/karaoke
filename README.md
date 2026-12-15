@@ -465,8 +465,9 @@ while it records. Press **■** or R to stop. Then:
   **Song with my voice** or **My voice only**, before downloading. You can also play the song itself
   to hear your recording along with the lyrics.
 - **Voice pack**: pick a ready-made studio pack while you listen — **Studio Pop**, **Warm Ballad**,
-  **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, or
-  **No effects (Raw)**. Each pack combines auto-leveling, EQ & de-essing, dual-stage compression,
+  **Pop Star**, **Live Stage**, **Concert Hall**, **Dreamy Echo**, **Warm Vintage**, **Soft & Full**
+  (the forgiving one: warm, smooth and doubled in a soft hall, so a rough or shaky voice sounds
+  full and easy), or **No effects (Raw)**. Each pack combines auto-leveling, EQ & de-essing, dual-stage compression,
   analog warmth, stereo width, shaped reverb and echo tuned for singing on regular or phone
   microphones. **Room & echo** sets how much reverb, echo and doubling the pack adds (100% is
   the pack as made, up to 200%); the compression and EQ stay. **My voice** sets how loud you sit
@@ -476,9 +477,17 @@ while it records. Press **■** or R to stop. Then:
   singer sings (from their own track), so a song in a Persian mode keeps its quarter tones, and
   where the original sings near what you sang, their note is the one aimed for. **Natural** moves
   each note as a whole and keeps your vibrato and slides; **Strong** holds every moment on the
-  note, the robotic pop sound; **Off** leaves your voice as sung. It takes about a second a song
+  note, the robotic pop sound; **Follow the melody** takes every note to the original singer's
+  note, in your own voice and octave, however far off you sang it: the whole take is lined up
+  with the original singer (a syllable early, late or held longer follows their note for it), and
+  their slides and ornaments come with it. **Off** leaves your voice as sung. It takes about a second a song
   on a computer and a few on a phone, after the recording, and is on what you hear back and
   download.
+- **✨ Help me sing** is for when your voice needs help. One switch turns on **Follow the
+  melody**, moves each line you sing to start where the original singer starts it (up to 0.4 s,
+  by the lyrics' lines), adds a soft harmony a third above you, uses **Soft & Full**, takes the
+  background noise out, and keeps the original singer faintly under your voice (at least 25%) in
+  what you hear back and download. Turning it off brings back the choices you had.
 - **Background noise** takes out what isn't you. **Take out: Light** (the setting to start with)
   turns it down and keeps your voice natural; **Strong** takes it out entirely, so there is silence
   between your lines; **Keep** leaves the recording as it is. Two kinds of noise go:
@@ -521,7 +530,7 @@ Browsers allow the microphone only on a secure page. That means the computer tha
 (**Open Karaoke**, or `http://localhost:8765`), the web player on your website, or the **Android
 phone app** (which captures the microphone and saves WAV files to Downloads natively). It isn't
 available when opening the computer's plain HTTP address in another device's browser.
-Settings → Recording sets the effect, effect amount, auto-tune, background noise, mic sensitivity and voice volume a new recording
+Settings → Recording sets the effect, effect amount, auto-tune, background noise, mic sensitivity, Help me sing and voice volume a new recording
 starts with.
 Each browser remembers what you last chose.
 

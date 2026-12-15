@@ -5,8 +5,8 @@
 const src = require("fs").readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const start = src.indexOf("// ---------- recording the singer ----------");
 const code = src.slice(start, src.indexOf("\n// The player's ● button", start));
-const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice } = new Function(
-  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice };")();
+const { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, HELP_SINGER } = new Function(
+  code + "\nreturn { VOICE_EFFECTS, VoiceTake, voiceChain, wavFile, decodePcm16, bytesToBase64, TakePreview, TUNE_MODES, TUNE_RATE, tuneVoice, NOISE_MODES, quietVoice, workVoice, timeVoice, HELP_SINGER };")();
 const job = JSON.parse(process.argv[3]);
 const out = {};
 
@@ -149,7 +149,7 @@ const out = {};
   }
 
   if (job.tune) {  // auto-tune: a voice-like tone singing notes [[seconds, cents from A4]]
-    const { rate, notes, ref, mode, vibrato = 0 } = job.tune;
+    const { rate, notes, ref, mode, vibrato = 0, harmony = false } = job.tune;
     const tone = (list, vib) => {
       const x = new Float32Array(Math.round(list.reduce((s, [d]) => s + d, 0) * rate));
       let i = 0, ph = 0;
@@ -180,7 +180,7 @@ const out = {};
       return Math.round(1200 * Math.log2(rate / (bt + (0.5 * (p - r)) / (p - 2 * q + r)) / 440));
     };
     const voice = tone(notes, vibrato), started = Date.now();
-    const got = tuneVoice({ voice: voice.slice(), rate, ref: ref ? low(tone(ref, 0)) : null, ref_rate: rate / down, mode });
+    const got = tuneVoice({ voice: voice.slice(), rate, ref: ref ? low(tone(ref, 0)) : null, ref_rate: rate / down, mode, harmony });
     let t = 0;
     const middles = notes.map(([d]) => { const a = Math.round((t + d * 0.45) * rate); t += d; return a; });
     // Through a note: how far the pitch swings (vibrato).
@@ -192,6 +192,7 @@ const out = {};
     out.tune = {
       before: middles.map((a) => pitch(voice, a)), after: middles.map((a) => pitch(got.voice, a)),
       scale: got.notes.scale, same_length: got.voice.length === voice.length, ms: Date.now() - started,
+      ...(got.harmony && { harmony: middles.map((a) => pitch(got.harmony, a)) }),
       ...(vibrato && { swing_before: swing(voice), swing_after: swing(got.voice) }),
     };
   }
@@ -243,6 +244,33 @@ const out = {};
     };
   }
 
+  if (job.timing) {
+    // The original singer sings phrases (a tone with pauses); the take sings the same phrases,
+    // each begun `late` ms later (or earlier). Where do the take's phrases begin after timeVoice?
+    const { rate, late, refRate = 12000, lines = false } = job.timing, seconds = 2 * late.length + 1;
+    const phrase = (r, starts) => {
+      const x = new Float32Array(Math.round(seconds * r));
+      starts.forEach((t0) => {
+        for (let i = Math.round(t0 * r), e = Math.round((t0 + 1.2) * r), ph = 0; i < e && i < x.length; i++) {
+          ph += (2 * Math.PI * 220) / r;
+          x[i] = 0.2 * (Math.sin(ph) + 0.5 * Math.sin(2 * ph)) * Math.min(1, (i / r - t0) * 50, (t0 + 1.2 - i / r) * 50);
+        }
+      });
+      return x;
+    };
+    const theirs = late.map((_, k) => 0.5 + 2 * k), mine = theirs.map((t, k) => t + late[k] / 1000);
+    const got = timeVoice({ voice: phrase(rate, mine), rate, ref: phrase(refRate, theirs), ref_rate: refRate,
+      lines: lines ? theirs.map((t) => [t, t + 1.2]) : [] });
+    const starts = [], h = Math.round(rate * 0.005);  // where each phrase begins: 5 ms steps
+    for (let f = 0, quiet = 100; (f + 1) * h <= got.voice.length; f++) {
+      let e = 0;
+      for (let i = f * h; i < (f + 1) * h; i++) e += got.voice[i] ** 2;
+      if (Math.sqrt(e / h) > 0.03) { if (quiet >= 20) starts.push(f * 5); quiet = 0; } else quiet++;
+    }
+    out.timing = { theirs: theirs.map((t) => Math.round(t * 1000)), starts, notes: got.notes, same_length: got.voice.length === phrase(rate, mine).length };
+  }
+
+  out.help_singer = HELP_SINGER;
   out.effects = Object.keys(VOICE_EFFECTS);
   out.noise_modes = Object.keys(NOISE_MODES);
   out.tune_modes = Object.keys(TUNE_MODES);

@@ -2874,6 +2874,17 @@ const VOICE_EFFECTS = {
     reverb: { seconds: 1.3, preDelay: 0.016, damp: 0.82, share: 0.24, hp: 320, lp: 3200 },
     echo: { time: 0.125, keep: 0.18, share: 0.24, lp: 2200 },
   },
+  soft: {
+    label: "Soft & Full",
+    desc: "Forgiving: warm, smooth and doubled in a soft hall, so a rough or shaky voice sounds full and easy.",
+    eq: [["highpass", 110, 0.7, 0], ["peaking", 240, 1.0, 1.5], ["peaking", 520, 1.2, -2],
+         ["peaking", 3000, 1.1, -2.5], ["peaking", 5200, 1.6, 1], ["lowpass", 9000, 0.7, 0]],
+    comp: { fast: [-24, 5, 0.003, 0.08], smooth: [-30, 3, 0.02, 0.3], makeup: 2.2 },
+    warmth: 0.42,
+    doubler: { share: 0.32, l: 0.014, r: 0.024, rate: 0.5, depth: 0.0005 },
+    reverb: { seconds: 2.6, preDelay: 0.03, damp: 0.7, share: 0.38, hp: 240, lp: 4500 },
+    echo: { left: 0.3, right: 0.45, keep: 0.25, share: 0.12, lp: 2600 },
+  },
   none: {
     label: "No effects (Raw)",
     desc: "Your original microphone recording, completely untouched.",
@@ -3036,12 +3047,22 @@ const TUNE_MODES = {
   off: { label: "Off" },
   natural: { label: "Natural", desc: "Each note lands on the song's note; your vibrato and slides stay." },
   strong: { label: "Strong", desc: "Every moment held exactly on the note: the robotic pop sound." },
+  follow: { label: "Follow the melody", desc: "Every note goes to the original singer's note, in your own voice and octave: even a wrong note comes out right." },
 };
-const TUNE_RATE = 12000;  // the voices are listened to at about this rate for their notes
+const TUNE_RATE = 12000;
+// Help me sing: for a singer who isn't sure of their voice. Every note follows the original
+// singer's melody, each line starts with theirs, a soft harmony sings along, the forgiving Soft &
+// Full pack is used and the original singer stays faintly under the voice (at least this loud).
+const HELP_SINGER = 0.25;
+const HELP_DESC = "For when your voice needs help: every note follows the original singer's melody, each line starts with theirs, a soft harmony sings along, the Soft & Full pack smooths your voice and the original singer stays faintly under it.";  // the voices are listened to at about this rate for their notes
 // job: { voice: Float32Array (the take, rate), rate, ref: Float32Array (the original singer, mono,
-// ref_rate ≈ TUNE_RATE), ref_rate, mode: "natural" | "strong" }. Returns { voice, notes } where
-// voice is the tuned take (same length) and notes says what it did.
-function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
+// ref_rate ≈ TUNE_RATE), ref_rate, mode: "natural" | "strong" | "follow", harmony: also a second
+// voice a third above }. Returns { voice, harmony, notes } where voice is the tuned take (same
+// length), harmony the second voice (or null) and notes says what it did.
+// Follow: where the original singer sings, their note is the one aimed for however far off what
+// was sung is (in the singer's own octave, decided for each phrase), so a wrong note comes out as
+// the melody.
+function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode, harmony = false }) {
   const HOP = 0.01, FMIN = 70, FMAX = 1000;
   const cents = (f) => 1200 * Math.log2(f / 440);
   // Each HOP's pitch in cents from A4, NaN where there is none (silence, breath, consonants): YIN.
@@ -3133,6 +3154,74 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
   // Where each moment is moved to, in cents (0 where nothing is sung).
   const n = sung.length, shift = new Float32Array(n), target = new Float32Array(n).fill(NaN);
   let prev = NaN, guided = 0, notes = 0;
+  // Follow: the octave the original singer is moved to, for each phrase (what is sung with less
+  // than 0.3 s of pause), where the singer's notes sit nearest the original's.
+  const follow = mode === "follow" && orig.length > 0, octave = new Float32Array(n), bias = new Float32Array(n);
+  for (let f = 0; follow && f < n;) {
+    if (Number.isNaN(sung[f])) { f++; continue; }
+    let e = f, gap = 0;
+    for (let g = f; g < n; g++) { if (!Number.isNaN(sung[g])) { e = g; gap = 0; } else if (++gap > 30) break; }
+    const diffs = [];
+    for (let g = f; g <= e; g++) {
+      const m = origAt(g * HOP);
+      if (!Number.isNaN(sung[g]) && m !== undefined && !Number.isNaN(m)) diffs.push(sung[g] - m);
+    }
+    diffs.sort((a, b) => a - b);
+    octave.fill(diffs.length ? 1200 * Math.round(diffs[diffs.length >> 1] / 1200) : 0, f, e + 1);
+    f = e + 1;
+  }
+  // How far off the singer is, beside the octave, over the second around each moment (a singer
+  // drifts): the middle of what was sung less the original's note.
+  if (follow) {
+    const off = new Float32Array(n).fill(NaN);
+    for (let f = 0; f < n; f++) {
+      const m = origAt(f * HOP);
+      if (!Number.isNaN(sung[f]) && m !== undefined && !Number.isNaN(m)) off[f] = sung[f] - m - octave[f];
+    }
+    for (let f = 0; f < n; f++) {
+      if (Number.isNaN(sung[f])) continue;
+      const near = [];
+      for (let g = Math.max(0, f - 50); g <= Math.min(n - 1, f + 50); g++) if (!Number.isNaN(off[g])) near.push(off[g]);
+      near.sort((a, b) => a - b);
+      bias[f] = near.length ? near[near.length >> 1] : 0;
+    }
+  }
+  // Which moment of the original each moment sung is: the whole take lined up with the original
+  // (dynamic time warping, at most 0.4 s apart), by the shape of the melody (how far off it is
+  // sung taken away), so a line sung a little early or late, or a syllable held longer, follows
+  // the original's note for that syllable.
+  const matched = new Int32Array(n).fill(-1);
+  if (follow) {
+    const BAND = 40, W = 2 * BAND + 1, cost = new Float32Array(n * W).fill(Infinity), from = new Uint8Array(n * W);
+    const local = (i, j) => {
+      const m = j >= 0 && j < orig.length ? orig[j] : NaN, a = Number.isNaN(sung[i]), b = Number.isNaN(m);
+      if (a && b) return 0;
+      if (a || b) return 1.5;
+      return Math.min(Math.abs(sung[i] - bias[i] - octave[i] - m), 400) / 100;
+    };
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < W; k++) {
+        const j = i + k - BAND;
+        if (j < 0) continue;
+        const c = local(i, j);
+        if (i === 0) { cost[k] = c + Math.abs(k - BAND) * 0.3; continue; }
+        // From (i−1, j−1): the same slot; (i−1, j): one slot on; (i, j−1): one slot back.
+        let best = cost[(i - 1) * W + k], how = 0;
+        if (k + 1 < W && cost[(i - 1) * W + k + 1] + 1.5 < best) { best = cost[(i - 1) * W + k + 1] + 1.5; how = 1; }
+        if (k > 0 && cost[i * W + k - 1] + 1.5 < best) { best = cost[i * W + k - 1] + 1.5; how = 2; }
+        cost[i * W + k] = best + c; from[i * W + k] = how;
+      }
+    }
+    let k = BAND;
+    for (let q = 0; q < W; q++) if (cost[(n - 1) * W + q] + Math.abs(q - BAND) * 0.3 < cost[(n - 1) * W + k] + Math.abs(k - BAND) * 0.3) k = q;
+    for (let i = n - 1; i >= 0;) {
+      if (matched[i] < 0) matched[i] = i + k - BAND;
+      const how = from[i * W + k];
+      if (how === 0) i--;
+      else if (how === 1) { i--; k++; }
+      else k--;
+    }
+  }
   for (let f = 0; f < n; f++) {
     if (Number.isNaN(sung[f])) { prev = NaN; continue; }
     const near = [];  // what is sung around now (±40 ms): a glide into a note doesn't decide it
@@ -3140,57 +3229,86 @@ function tuneVoice({ voice, rate, ref, ref_rate: refRate, mode }) {
     near.sort((a, b) => a - b);
     const u = near[near.length >> 1];
     const t = f * HOP, scale = scales[Math.min(scales.length - 1, Math.floor(t / BLOCK))] || whole;
-    let aim = u;
-    for (let dt = 0; dt <= 0.15; dt += HOP) {  // the original singer's note, if they sing near this
+    let aim = u, followed = false;
+    if (follow) {  // the original's note for this moment, as lined up
+      const m = orig[matched[f]];
+      if (m !== undefined && !Number.isNaN(m)) { aim = m + octave[f]; followed = true; guided++; }
+    }
+    for (let dt = 0; !followed && dt <= 0.15; dt += HOP) {  // the original singer's note, if they sing near this
       const m = [origAt(t - dt), origAt(t + dt)].find((x) => x !== undefined && !Number.isNaN(x));
       if (m === undefined) continue;
       const o = m + 1200 * Math.round((u - m) / 1200);
       if (Math.abs(o - u) <= 250) { aim = o; guided++; }
       break;
     }
-    let goal = nearest(aim, scale);
-    if (!Number.isNaN(prev) && Math.abs(u - prev) < Math.min(50, Math.abs(u - goal) + 15)) goal = prev;  // hold the note
+    // Follow: the original singer's own line, with their slides and ornaments (it is in tune).
+    let goal = followed ? aim : nearest(aim, scale);
+    if (followed) { /* as they sing it */ }
+    else if (!Number.isNaN(prev) && Math.abs(u - prev) < Math.min(50, Math.abs(u - goal) + 15)) goal = prev;  // hold the note
     if (goal !== prev) notes++;
     target[f] = prev = goal;
   }
-  // Natural: the note's middle (its pitch over 150 ms) is moved, so vibrato stays. Strong: each moment.
-  const half = mode === "strong" ? 0 : 7;
+  // Natural: the note's middle (its pitch over 150 ms) is moved, so vibrato stays. Strong: each
+  // moment. Follow: over 70 ms, so an unsteady voice is steadied but doesn't sound robotic; and as
+  // far as a fifth (Natural and Strong: a minor third).
+  const half = mode === "strong" ? 0 : mode === "follow" ? 3 : 7, most = mode === "follow" ? 700 : 300;
+  const third = new Float32Array(n);  // harmony: the scale's note about a third above the target
   for (let f = 0; f < n; f++) {
     if (Number.isNaN(target[f])) continue;
     let s = 0, k = 0;
     for (let g = f - half; g <= f + half; g++) if (g >= 0 && g < n && !Number.isNaN(sung[g])) { s += sung[g]; k++; }
-    shift[f] = Math.max(-300, Math.min(300, target[f] - s / k));
+    shift[f] = Math.max(-most, Math.min(most, target[f] - s / k));
+    if (harmony) {
+      const scale = scales[Math.min(scales.length - 1, Math.floor((f * HOP) / BLOCK))] || whole;
+      const up = nearest(target[f] + 380, scale);
+      third[f] = up - target[f] >= 250 && up - target[f] <= 450 ? up - target[f] : 400;
+    }
   }
   // Smoothly: Natural glides onto a note in about 50 ms, Strong in about 10; from and to 0 at the
   // edges of what is sung.
-  const keep = mode === "strong" ? 0.3 : 0.8;
-  for (let f = 1; f < n; f++) shift[f] = keep * shift[f - 1] + (1 - keep) * shift[f];
-  for (let f = n - 2; f >= 0; f--) shift[f] = keep * shift[f + 1] + (1 - keep) * shift[f];
+  const keep = mode === "strong" ? 0.3 : mode === "follow" ? 0.55 : 0.8;
+  for (const x of harmony ? [shift, third] : [shift]) {
+    for (let f = 1; f < n; f++) x[f] = keep * x[f - 1] + (1 - keep) * x[f];
+    for (let f = n - 2; f >= 0; f--) x[f] = keep * x[f + 1] + (1 - keep) * x[f];
+  }
 
   // TD-PSOLA: the voice cut into grains two periods long, laid back closer together (higher) or
   // further apart (lower), each where it was in time.
   const mid = Math.round(0.0125 * lowRate);  // a frame's pitch is that of its middle
   const frames = (i) => Math.min(n - 1, Math.max(0, Math.round((i / down - mid) / hop)));
   const period = (i) => { const c = sung[frames(i)]; return Number.isNaN(c) ? Math.round(rate * 0.005) : Math.round(rate / (440 * 2 ** (c / 1200))); };
-  const ratio = (i) => 2 ** (shift[frames(i)] / 1200);
-  const marks = [], periods = [];
+  const marks = [], periods = [], hann = new Map();
   for (let a = 0; a < voice.length;) { const p = Math.max(16, period(a)); marks.push(a); periods.push(p); a += p; }
-  const out = new Float32Array(voice.length), wsum = new Float32Array(voice.length), hann = new Map();
-  let k = 0;
-  for (let ts = 0; ts < voice.length;) {
-    while (k + 1 < marks.length && Math.abs(marks[k + 1] - ts) <= Math.abs(marks[k] - ts)) k++;
-    const a = marks[k], p = periods[k];
-    let w = hann.get(p);
-    if (!w) { w = new Float32Array(2 * p + 1); for (let j = -p; j <= p; j++) w[j + p] = 0.5 * (1 + Math.cos((Math.PI * j) / p)); hann.set(p, w); }
-    const from = Math.max(-p, -a, -Math.round(ts)), to = Math.min(p, voice.length - 1 - a, voice.length - 1 - Math.round(ts));
-    const at = Math.round(ts);
-    for (let j = from; j <= to; j++) { out[at + j] += voice[a + j] * w[j + p]; wsum[at + j] += w[j + p]; }
-    ts += Math.max(1, p / ratio(a));
+  function psola(cents) {
+    const out = new Float32Array(voice.length), wsum = new Float32Array(voice.length);
+    let k = 0;
+    for (let ts = 0; ts < voice.length;) {
+      while (k + 1 < marks.length && Math.abs(marks[k + 1] - ts) <= Math.abs(marks[k] - ts)) k++;
+      const a = marks[k], p = periods[k];
+      let w = hann.get(p);
+      if (!w) { w = new Float32Array(2 * p + 1); for (let j = -p; j <= p; j++) w[j + p] = 0.5 * (1 + Math.cos((Math.PI * j) / p)); hann.set(p, w); }
+      const from = Math.max(-p, -a, -Math.round(ts)), to = Math.min(p, voice.length - 1 - a, voice.length - 1 - Math.round(ts));
+      const at = Math.round(ts);
+      for (let j = from; j <= to; j++) { out[at + j] += voice[a + j] * w[j + p]; wsum[at + j] += w[j + p]; }
+      ts += Math.max(1, p / 2 ** (cents(a) / 1200));
+    }
+    for (let i = 0; i < out.length; i++) out[i] = wsum[i] > 0.3 ? out[i] / wsum[i] : out[i] / 0.3;
+    return out;
   }
-  for (let i = 0; i < out.length; i++) out[i] = wsum[i] > 0.3 ? out[i] / wsum[i] : out[i] / 0.3;
+  const out = psola((i) => shift[frames(i)]);
+  // The harmony is only where a note is sung: elsewhere (breath, consonants) it is silent.
+  let second = null;
+  if (harmony) {
+    second = psola((i) => shift[frames(i)] + third[frames(i)]);
+    const on = new Float32Array(n);
+    for (let f = 0; f < n; f++) on[f] = Number.isNaN(sung[f]) ? 0 : 1;
+    for (let f = 1; f < n; f++) on[f] = Math.max(on[f], on[f - 1] * 0.8);  // fades out over ~50 ms
+    for (let f = n - 2; f >= 0; f--) on[f] = Math.max(on[f], on[f + 1] * 0.8);  // and in
+    for (let i = 0; i < second.length; i++) second[i] *= on[frames(i)];
+  }
   let moved = 0, heard = 0;
   for (let f = 0; f < n; f++) if (!Number.isNaN(sung[f])) { heard++; moved += Math.abs(shift[f]); }
-  return { voice: out, notes: { sung: heard * HOP, notes, guided: guided * HOP, average_cents: heard ? moved / heard : 0, scale: whole } };
+  return { voice: out, harmony: second, notes: { sung: heard * HOP, notes, guided: guided * HOP, average_cents: heard ? moved / heard : 0, scale: whole } };
 }
 
 // Takes what isn't the singer out of a take. Two kinds of noise:
@@ -3348,8 +3466,92 @@ function quietVoice({ voice, rate, mode, sensitivity = 50 }) {
     sung: voiced, between: shut / heard.length } };
 }
 
-// What a take goes through before it is heard: the noise taken out, then the notes tuned.
-// job: { voice, rate, noise: NOISE_MODES key, mode: TUNE_MODES key, ref, ref_rate }.
+// Puts each line of a take where the original singer sings it: a line begun a little early or
+// late is moved (up to 0.4 s) so it starts with theirs. The lines are the lyrics' lines
+// ([start, end] in song seconds): each owns the take from halfway through the pause before it to
+// halfway through the pause after. Without them, a line is what is sung with less than 0.15 s of
+// pause. Where a line sits best is where the moments the singer is heard line up with the moments
+// the original singer is.
+// job: { voice, rate, ref (the original singer, mono), ref_rate, lines }. Returns { voice, notes }.
+function timeVoice({ voice, rate, ref, ref_rate: refRate, lines = [] }) {
+  const HOP = 0.01, MOST = 40, hop = Math.round(HOP * rate), rhop = Math.round(HOP * refRate);
+  const level = (x, h) => {
+    const n = Math.floor(x.length / h), db = new Float32Array(n);
+    for (let f = 0; f < n; f++) {
+      let e = 0;
+      for (let j = f * h, end = j + h; j < end; j++) e += x[j] * x[j];
+      db[f] = 10 * Math.log10(e / h + 1e-12);
+    }
+    return db;
+  };
+  // How much a moment is heard: 0 below the quiet, 1 at 20 dB above it.
+  const heard = (db) => {
+    const sorted = Float32Array.from(db).filter((v) => v > -110).sort();
+    const top = sorted[Math.floor(sorted.length * 0.95)] ?? -120, quiet = top - 30;
+    return Float32Array.from(db, (v) => Math.max(0, Math.min(1, (v - quiet) / 20)));
+  };
+  const mine = heard(level(voice, hop)), theirs = heard(level(ref, rhop)), n = mine.length;
+  const at = (f) => (f >= 0 && f < theirs.length ? theirs[f] : 0);
+  // The parts of the take that move together: [a, b) in frames.
+  const parts = [];
+  const sorted = lines.filter(([u, v]) => v > u).sort((x, y) => x[0] - y[0]);
+  if (sorted.length >= 2) {
+    const cuts = [Math.max(0, sorted[0][0] - 1)];
+    for (let i = 1; i < sorted.length; i++) cuts.push(Math.max(sorted[i - 1][0], (sorted[i - 1][1] + sorted[i][0]) / 2));
+    cuts.push(sorted.at(-1)[1] + 1);
+    for (let i = 0; i < sorted.length; i++) {
+      const pa = Math.round(cuts[i] / HOP), pb = Math.min(n, Math.round(cuts[i + 1] / HOP));
+      if (pb > pa) parts.push({ a: pa, b: pb, line: [Math.round(sorted[i][0] / HOP), Math.round(sorted[i][1] / HOP)], lag: 0 });
+    }
+  } else {
+    for (let f = 0; f < n;) {
+      if (mine[f] < 0.3) { f++; continue; }
+      let e = f, gap = 0;
+      for (let g = f; g < n; g++) { if (mine[g] >= 0.3) { e = g; gap = 0; } else if (++gap > 15) break; }
+      if (e - f >= 30) parts.push({ a: Math.max(0, f - 5), b: Math.min(n, e + 6), lag: 0 });
+      f = e + 1;
+    }
+  }
+  let moved = 0, sum = 0;
+  for (const p of parts) {
+    let sung = 0;
+    for (let f = p.a; f < p.b; f++) sung += mine[f];
+    if (sung < 20) continue;  // hardly anything sung here
+    // Theirs: only within their line (the pauses around it are someone else's).
+    const [la, lb] = p.line || [p.a - MOST, p.b + MOST], score = (lag) => {
+      let s = 0;
+      for (let f = p.a; f < p.b; f++) { const g = f + lag; if (g >= la && g < lb) s += mine[f] * at(g); }
+      return s;
+    };
+    const here = score(0);
+    let best = 0, top = here;
+    for (let lag = -MOST; lag <= MOST; lag++) {
+      const s = score(lag) - Math.abs(lag) * sung * 0.002;  // a little in favour of staying
+      if (s > top) { top = s; best = lag; }
+    }
+    if (Math.abs(best) < 3 || top < here * 1.05 + 1) continue;  // close enough, or not clearly better
+    p.lag = best; moved++; sum += Math.abs(best);
+  }
+  // Moved: each part faded out where it was and in where it goes, over 10 ms.
+  const out = voice.slice(), fade = Math.round(0.01 * rate);
+  const ramp = (i, a, b) => Math.max(0, Math.min(1, (i - a) / fade, (b - i) / fade));
+  for (const p of parts) {
+    if (!p.lag) continue;
+    const a = p.a * hop, b = Math.min(voice.length, p.b * hop);
+    for (let i = a; i < b; i++) out[i] -= voice[i] * ramp(i, a, b);
+  }
+  for (const p of parts) {
+    if (!p.lag) continue;
+    const a = p.a * hop, b = Math.min(voice.length, p.b * hop), d = p.lag * hop;
+    for (let i = a; i < b; i++) if (i + d >= 0 && i + d < out.length) out[i + d] += voice[i] * ramp(i, a, b);
+  }
+  return { voice: out, notes: { lines: parts.length, moved, average_ms: moved ? (sum / moved) * 10 : 0 } };
+}
+
+// What a take goes through before it is heard: the noise taken out, the phrases put in time, then
+// the notes tuned, and a harmony added under it.
+// job: { voice, rate, noise: NOISE_MODES key, mode: TUNE_MODES key, timing, harmony, ref, ref_rate }.
+const HARMONY_LEVEL = 0.3;  // the harmony's loudness under the voice (−10 dB)
 function workVoice(job) {
   let voice = job.voice;
   const notes = {};
@@ -3357,9 +3559,14 @@ function workVoice(job) {
     const r = quietVoice({ voice, rate: job.rate, mode: job.noise, sensitivity: job.sensitivity });
     voice = r.voice; notes.noise = r.notes;
   }
+  if (job.timing && job.ref) {
+    const r = timeVoice({ voice, rate: job.rate, ref: job.ref, ref_rate: job.ref_rate, lines: job.lines });
+    voice = r.voice; notes.timing = r.notes;
+  }
   if (job.mode && job.mode !== "off") {
     const r = tuneVoice({ ...job, voice });
     voice = r.voice; Object.assign(notes, r.notes);
+    if (r.harmony) for (let i = 0; i < voice.length; i++) voice[i] += HARMONY_LEVEL * r.harmony[i];
   }
   return { voice, notes };
 }
@@ -3368,7 +3575,7 @@ function workVoice(job) {
 // a few on a phone). Where a page can't start one, it runs here.
 let workUrl = null;
 function voiceInBackground(job) {
-  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE};\n${tuneVoice}\n${quietVoice}\n${workVoice}\n`
+  workUrl ||= URL.createObjectURL(new Blob([`const TUNE_RATE = ${TUNE_RATE}, HARMONY_LEVEL = ${HARMONY_LEVEL};\n${tuneVoice}\n${quietVoice}\n${timeVoice}\n${workVoice}\n`
     + "onmessage = (e) => { try { const r = workVoice(e.data); postMessage(r, [r.voice.buffer]); } catch (err) { postMessage({ error: String(err && err.stack || err) }); } };"],
   { type: "text/javascript" }));
   return new Promise((resolve, reject) => {
@@ -3691,6 +3898,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     tune: TUNE_MODES[saved("tune", "")] ? saved("tune", "") : TUNE_MODES[cfg.record_autotune] ? cfg.record_autotune : "off",
     noise: NOISE_MODES[saved("noise", "")] ? saved("noise", "") : NOISE_MODES[cfg.record_noise] ? cfg.record_noise : "off",
     sensitivity: Number(saved("sensitivity", cfg.record_mic_sensitivity ?? 50)),
+    help: saved("help", cfg.record_help ? "1" : "0") === "1",
     amount: Number(saved("amount", cfg.record_effect_amount)),
     voice: Number(saved("voice", cfg.record_voice_volume)),
     shift: Number(saved("shift", "0")),  // ms: + plays the voice later
@@ -3723,8 +3931,10 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
   // Background noise taken out and auto-tune: the take as worked on, kept for the take as it is
   // and the modes ({ key, data }), and the work under way ({ key, promise }).
   let tuned = null, tuning = null;
-  const plain = () => choice.tune === "off" && choice.noise === "off";
-  const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}`;
+  const plain = () => choice.tune === "off" && choice.noise === "off" && !choice.help;
+  const tuneKey = () => `${take.version}:${choice.noise}:${choice.noise === "off" ? "" : choice.sensitivity}:${choice.tune}:${choice.help}`;
+  // Help me sing keeps the original singer under the voice in what is heard back and downloaded.
+  const singerLevel = (v = player.gainV.gain.value) => (choice.help ? Math.max(HELP_SINGER, v) : v);
   // The voice as it plays and downloads: worked on once that is ready.
   function voiceNow() {
     if (!take || plain()) return take?.data;
@@ -3736,7 +3946,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (tuned?.key === key) return Promise.resolve(tuned.data);
     if (tuning?.key === key) return tuning.promise;
     const job = { voice: take.data.slice(), rate: take.rate, noise: choice.noise, sensitivity: choice.sensitivity, mode: choice.tune,
-      ...(choice.tune === "off" ? {} : tuningReference(player.buffers?.vocals)) };
+      timing: choice.help, harmony: choice.help && choice.tune !== "off", lines: choice.help ? ctl.lines?.() || [] : [],
+      ...(choice.tune === "off" && !choice.help ? {} : tuningReference(player.buffers?.vocals)) };
     const started = performance.now();
     const promise = voiceInBackground(job).then(({ voice, notes }) => {
       console.info("[karaoke] voice worked on", { denoise: job.noise, tune: job.mode, ms: Math.round(performance.now() - started), ...notes });
@@ -3761,7 +3972,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const data = voiceNow(), buffer = data ? take.toBuffer(player.ctx, data) : null;
     player.mine = buffer ? { buffer, shift: choice.shift / 1000, input: mineIn } : null;
     preview.setTake(take, player.buffers, {
-      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: player.gainV.gain.value,
+      buffer, shift: choice.shift / 1000, music: choice.what === "song", singer: singerLevel(),
     });
     effect();
     again();
@@ -3807,7 +4018,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (player.playing) ctl.pause();
     player.gainAll.gain.cancelScheduledValues(0);
     player.gainAll.gain.setValueAtTime(1, player.ctx.currentTime);
-    preview.setMix({ music: choice.what === "song", singer: player.gainV.gain.value });
+    preview.setMix({ music: choice.what === "song", singer: singerLevel() });
     mineOut.gain.value = choice.voice / 100;
     try {
       await player.bridge?.ensurePlaying();
@@ -3987,7 +4198,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     try {
       const data = await voiceTuned();
       const mixed = await mixTake({ buffers: player.buffers, take, data, shift: choice.shift / 1000, effect: choice.effect, amount: choice.amount / 100,
-        voice: choice.voice / 100, singer: player.gainV.gain.value, music: choice.what === "song" });
+        voice: choice.voice / 100, singer: singerLevel(), music: choice.what === "song" });
       const wav = wavFile(mixed);
       const filename = `${song.title.replace(/[\\/:*?"<>|]/g, "")} - ${choice.what === "song" ? "my recording" : "my voice"}.wav`;
       if (nativeRec && typeof window.KaraokeTV?.beginSaveRecording === "function") {
@@ -4033,7 +4244,8 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     const pick = (key, label, modes, now, labelOf = (k, x) => x.label) => `<label title="${esc(modes[now]?.desc || "")}"><span>${label}</span>
       <select data-rec="${key}" aria-label="${label}">${Object.entries(modes).map(([k, x]) => option(k, labelOf(k, x), now, x.desc)).join("")}</select></label>`;
     const dur = preview.duration, t = preview.time, pct = dur > 0 ? Math.min(1, t / dur) : 0;
-    const working = tuning ? (choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…") : "";
+    const working = !tuning ? "" : choice.help ? "Helping your voice: the melody, the timing, a harmony…"
+      : choice.tune === "off" ? "Taking the background noise out…" : "Tuning your voice to the song's notes…";
     panel.innerHTML = `<h3>Your recording <span class="muted small" title="Kept only while this song is open: download it to keep it">${fmt(take.sung)} sung${take.first >= 1 ? ` · ${fmt(take.first)} – ${fmt(take.last)}` : ""}</span></h3>
       <div class="rec-player">
         <button class="primary rec-play" data-rec="play" aria-label="${preview.playing ? "Pause your recording" : "Play your recording"}">${icon(preview.playing ? "pause" : "play")} ${preview.playing ? "Pause" : "Play"}</button>
@@ -4042,6 +4254,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
       </div>
       ${working ? `<p class="muted small">${working}</p>` : ""}
       <div class="rec-grid">
+        <label class="rec-check rec-help" title="${esc(HELP_DESC)}"><input type="checkbox" data-rec="help" ${choice.help ? "checked" : ""}> ✨ Help me sing</label>
         <label><span>Audio</span><select data-rec="what" aria-label="What to play and download">${option("song", "Song + my voice", choice.what)}${option("voice", "My voice only", choice.what)}</select></label>
         ${pick("effect", "Voice pack", VOICE_EFFECTS, choice.effect)}
         ${pick("tune", "Auto-tune", TUNE_MODES, choice.tune)}
@@ -4066,6 +4279,22 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     if (k === "echo" || k === "hear") { choice[k] = e.target.checked; if (k === "echo") save(k, choice.echo ? "1" : "0"); hearing(); }
     if (k === "effect") { choice.effect = e.target.value; save(k, choice.effect); effect(); show(); }
     if (k === "tune" || k === "noise") { choice[k] = e.target.value; save(k, choice[k]); setMine(); show(); }
+    if (k === "help") {  // on: the choices that help; off: back to what they were
+      choice.help = e.target.checked; save(k, choice.help ? "1" : "0");
+      if (choice.help) {
+        save("before-help", JSON.stringify({ tune: choice.tune, effect: choice.effect, noise: choice.noise }));
+        Object.assign(choice, { tune: "follow", effect: "soft", noise: choice.noise === "off" ? "light" : choice.noise });
+      } else {
+        let was = {};
+        try { was = JSON.parse(saved("before-help", "{}")) || {}; } catch {}
+        choice.tune = TUNE_MODES[was.tune] && was.tune !== "follow" ? was.tune : "natural";
+        choice.effect = VOICE_EFFECTS[was.effect] && was.effect !== "soft" ? was.effect : "studio";
+        choice.noise = NOISE_MODES[was.noise] ? was.noise : choice.noise;
+      }
+      for (const key of ["tune", "effect", "noise"]) save(key, choice[key]);
+      preview.setMix({ singer: singerLevel() });
+      setMine(); show();
+    }
     if (k === "sensitivity") { choice.sensitivity = Number(e.target.value); save(k, choice.sensitivity); setMine(); show(); }  // when let go
     if (k === "what") { choice.what = e.target.value; save(k, choice.what); preview.setMix({ music: choice.what === "song" }); }
     if (k === "amount") effect();  // the new room is heard when the slider is let go
@@ -4128,7 +4357,7 @@ function recordPanel(player, button, panel, badge, song, cfg, ctl) {
     recording: () => !!recording,
     togglePreview,
     pausePreview,
-    setSinger: (v) => preview.setMix({ singer: v }),
+    setSinger: (v) => preview.setMix({ singer: singerLevel(v) }),
     // The song is over: a recording stops, and one that isn't downloaded keeps the player open.
     ended: () => {
       if (recording) { stop(); return true; }
@@ -5992,7 +6221,8 @@ async function viewPlayer(id) {
     backgrounds = backgroundPanel(song, $("bg"), $("bgPanel"), showBackground, player);
     const canRecord = !PHONE_APP || typeof window.KaraokeTV?.startRecording === "function";
     recorder = !canRecord ? null : recordPanel(player, $("rec"), $("recPanel"), $("recBadge"), song, cfg, {
-      play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo });
+      play: () => (player.playing ? null : toggle()), pause: () => (player.playing ? toggle() : null), seek: seekTo,
+      lines: () => lines.filter((l) => l.words.length).map((l) => [l.words[0].start + offsetMs / 1000, l.words.at(-1).end + offsetMs / 1000]) });
     const fsPanel = $("fsPanel");
     fsHelp = fsEnabled() ? null : { isOpen: () => !fsPanel.hidden, hide: () => { fsPanel.hidden = true; },
       toggle: () => { fsPanel.hidden = !fsPanel.hidden; } };
