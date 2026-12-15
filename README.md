@@ -327,6 +327,15 @@ example a channel's name instead of the singer's, edit it at the top of the song
 (computer and phone). When the song's lyrics were found on LRCLIB, the page offers the title and
 singer listed there: **Use these** saves them.
 
+**Singers' pictures.** A song with no picture of its own (an audio file, or a video without
+artwork) shows its singer's, and so do the singers in the filters. Karaoke looks each singer up
+once, in the background: on English Wikipedia first (a page about a singer or a band of that name),
+then on Deezer (only an artist with exactly that name). The pictures are kept on the computer, in
+the `singers` folder of the data folder. On a song's **✎** page, under the singer, **Not this
+singer** removes a wrong one for good, and **Choose a picture…** uses your own. Settings → Library
+→ *Find singers' pictures* turns it off. On the TV, **Clear** at the top of the filter shows all
+the songs again: every language and every singer.
+
 ### Files and videos
 
 Audio (`.mp3 .m4a .wav .flac .ogg .opus`) and video (`.mp4 .mkv .webm .mov`) both work.
@@ -509,7 +518,9 @@ voice as loud as they like, move the lyrics in time and choose the background. W
 kept in their own browser. Songs can't be added or changed there, but visitors can ask for one.
 
 Only what the player needs is on the website: the music, the singer's voice, the timed lyrics and
-the song's picture. No videos: behind the lyrics an animation moves with the music (Settings → Web
+the song's picture, and the singers' pictures that anyone may share (from Wikimedia Commons, and
+your own; Settings → Web player → *publish all of them* adds those from Deezer and Wikipedia's
+others, which are under their owners' copyright). No videos: behind the lyrics an animation moves with the music (Settings → Web
 player → Background), so songs load fast. A song is about 16 MB.
 
 **Publish** in Settings → Web player copies the songs that are ready to the website. It sends only

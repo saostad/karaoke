@@ -173,13 +173,19 @@ def songs_files(svc: Service) -> tuple[list[File], File, list[str]]:
         })
     ids = {s["id"] for s in listed}
     _, choices = svc.filter_songs([s for s in ready if s["id"] in ids])
+    # Singers' pictures: those anyone may share, unless all were allowed in Settings.
+    svc.singer_pictures(listed, choices, web=True)
+    for pic in sorted({x["picture"] for x in choices["singers"] if x.get("picture")}):
+        files.append(File(pic.lstrip("/"), "image/jpeg",
+                          path=svc.singer_picture_file(pic.rsplit("/", 1)[-1])))
     # Not the pictures and videos added on this computer.
     built_in = [c | ({"label": "Song picture"} if c["id"] == "original" else {})
                 for c in svc.backgrounds()["choices"] if c["id"] in BACKGROUNDS]
     catalog = _json("catalog.json", {
         "songs": listed,
         "languages": [{"code": c, "name": x.name} for c, x in LANGUAGES.items()],
-        "singers": [{"key": x["key"], "name": x["name"]} for x in choices["singers"]],
+        "singers": [{k: x[k] for k in ("key", "name", "picture") if k in x}
+                    for x in choices["singers"]],
         "backgrounds": built_in, "background": default_back,
         "settings": {k: settings[k] for k in PLAYER_SETTINGS},
         # For the website (cloudflare/worker.js) and the pages (the "Request a song" button).
@@ -307,7 +313,7 @@ def publish(svc: Service, site: Website,
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
 SITE_SETTINGS = (*PLAYER_SETTINGS, "web_background", "web_requests", "web_requests_max",
-                 "web_request_text_max", "web_request_check_seconds")
+                 "web_request_text_max", "web_request_check_seconds", "web_all_singer_pictures")
 
 
 def library_mark(svc: Service) -> str:
@@ -316,7 +322,9 @@ def library_mark(svc: Service) -> str:
     changes. Cheap: it reads no song files."""
     songs = sorted((s["id"], s["updated_at"]) for s in svc.db.songs() if s["status"] == "ready")
     site = {k: svc.settings[k] for k in SITE_SETTINGS}
-    return hashlib.sha256(json.dumps([songs, site], default=str).encode()).hexdigest()
+    pictures = sorted((k, x["picture"], x["free"]) for k, x in svc.db.singers().items()
+                      if x["picture"])
+    return hashlib.sha256(json.dumps([songs, site, pictures], default=str).encode()).hexdigest()
 
 
 class Publisher:

@@ -166,7 +166,8 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
       const song = await loadSong(m[1]);
       const offset = mine("offsets")[song.id];
       const fresh = url.searchParams.get("play") === "1";
-      return { ...song, offset_ms: offset ?? song.offset_ms, background_now: backgroundNow(song, fresh) };
+      const pic = catalog.songs.find((s) => s.id === song.id)?.singer_picture;
+      return { ...song, offset_ms: offset ?? song.offset_ms, background_now: backgroundNow(song, fresh), ...(pic ? { singer_picture: pic } : {}) };
     }
     if ((m = url.pathname.match(/^\/api\/songs\/(\w+)\/offset$/)) && method === "PUT") {
       const offsets = mine("offsets");

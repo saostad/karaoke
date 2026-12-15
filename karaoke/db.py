@@ -98,6 +98,20 @@ CREATE TABLE IF NOT EXISTS backgrounds (
     kind TEXT NOT NULL,                      -- picture (JPEG) | loop (silent MP4)
     created_at REAL NOT NULL
 );
+-- A picture of each singer (singers.py), by service.singer_key. picture: a file in
+-- data_dir/singers, NULL = none (found_at says when it was looked for). source: wikipedia |
+-- deezer | own (chosen by the user). free: anyone may share it, so the web player gets it.
+-- refused: "Not this singer"; it isn't looked up again.
+CREATE TABLE IF NOT EXISTS singers (
+    key TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    picture TEXT,
+    source TEXT,
+    page TEXT,
+    free INTEGER NOT NULL DEFAULT 0,
+    refused INTEGER NOT NULL DEFAULT 0,
+    found_at REAL NOT NULL
+);
 """
 
 STEP_NAMES = ("download", "extract", "separate", "transcribe", "correct", "align")
@@ -366,6 +380,16 @@ class DB:
         self.write("INSERT INTO playlists (id, name, created_at, updated_at, deleted)"
                    " VALUES (?, '', ?, ?, 1) ON CONFLICT(id) DO UPDATE SET deleted=1, songs='[]',"
                    " updated_at=excluded.updated_at", (playlist_id, now, now))
+
+    # singers' pictures ------------------------------------------------------------------
+    def singers(self) -> dict[str, dict[str, Any]]:
+        return {r["key"]: dict(r) for r in self.conn().execute("SELECT * FROM singers")}
+
+    def found_singer(self, key: str, name: str, picture: str | None, source: str | None,
+                     page: str | None, free: bool, refused: bool = False) -> None:
+        self.write("INSERT OR REPLACE INTO singers (key, name, picture, source, page, free,"
+                   " refused, found_at) VALUES (?,?,?,?,?,?,?,?)",
+                   (key, name, picture, source, page, int(free), int(refused), time.time()))
 
 
 class VersionConflict(Exception):

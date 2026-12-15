@@ -68,6 +68,17 @@ FIELDS: tuple[Field, ...] = (
     Field("tv_video_crf", "Converted videos: compression", 21, "int",
           "Lower looks better and makes larger files; 18 to 24 is sensible.", min=10, max=40,
           group="Library"),
+    Field("singer_pictures", "Find singers' pictures", True, "bool",
+          "Looks up a picture of each singer on Wikipedia, then Deezer, for the songs that have "
+          "none of their own and for the singer filter. A song's ✎ page can remove a wrong one "
+          "or use your own.", group="Library"),
+    Field("singer_pictures_check_seconds", "Singers' pictures: look for new singers every "
+          "(seconds)", 300.0, "float",
+          "Wikipedia and Deezer are asked a question every 2 seconds.",
+          min=30.0, max=86400.0, group="Library"),
+    Field("singer_pictures_retry_days", "Singers' pictures: look again for one not found after "
+          "(days)", 30, "int", "In case a picture of them was added to those websites since.",
+          min=1, max=3650, group="Library"),
     Field("youtube_max_minutes", "Longest video to accept (minutes)", 15.0, "float",
           "Stops a long mix or live stream from being downloaded by accident.",
           min=1.0, max=240.0, group="YouTube links"),
@@ -581,6 +592,10 @@ FIELDS: tuple[Field, ...] = (
     Field("web_auto_publish_retry_seconds", "Publishing by itself: after a failure, try again "
           "after (seconds)", 600.0, "float", "For example while there is no internet. Publish "
           "tries at once.", min=30.0, max=86400.0, group="Web player"),
+    Field("web_all_singer_pictures", "Singers' pictures: publish all of them", False, "bool",
+          "Off: the web player gets only the pictures that anyone may share (from Wikimedia "
+          "Commons) and your own; the others are from Wikipedia or Deezer under their "
+          "copyright.", group="Web player"),
     Field("web_requests", "Song requests from the web player", True, "bool",
           "Visitors can ask for a song by its YouTube link. The requests are listed on the Songs "
           "page here, for you to add or dismiss. Changes when you next publish.",

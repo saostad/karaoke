@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -54,6 +55,7 @@ class Service:
         self.songs_dir.mkdir(exist_ok=True)
         self.uploads_dir.mkdir(exist_ok=True)
         self.backgrounds_dir = self.root / "backgrounds"
+        self.singers_dir = self.root / "singers"
         self._measuring = threading.Lock()
         self._drawing = threading.Lock()  # one song picture at a time
         self.pipeline = None  # set by attach_pipeline
@@ -301,6 +303,86 @@ class Service:
         shown = {s["id"] for s in in_lang if not singer or keys[s["id"]] == singer}
         return [s for s in songs if s["status"] != "ready" or s["id"] in shown], choices
 
+    # singers' pictures (singers.py) ------------------------------------------------------
+    def singer_pictures(self, songs: list[dict[str, Any]], choices: dict[str, Any],
+                        web: bool = False) -> None:
+        """Gives each song (singer_picture) and singer of the filter (picture) the address of
+        the singer's picture, if there is one. web: only those the web player may have."""
+        every = not web or self.settings["web_all_singer_pictures"]
+        url = {k: f"/singers/{x['picture']}" for k, x in self.db.singers().items()
+               if x["picture"] and (every or x["free"])}
+        if not url:
+            return
+        for s in songs:
+            if (pic := url.get(singer_key(s["artist"]))):
+                s["singer_picture"] = pic
+        for x in choices["singers"]:
+            if (pic := url.get(x["key"])):
+                x["picture"] = pic
+
+    def singer_picture_file(self, name: str) -> Path:
+        if not re.fullmatch(r"[0-9a-f]{12}-[0-9a-f]{6}\.jpg", name):
+            raise ServiceError("Unknown picture", 404)
+        path = self.singers_dir / name
+        if not path.exists():
+            raise ServiceError("Unknown picture", 404)
+        return path
+
+    def singers_to_look_up(self, again_after: float) -> list[tuple[str, str]]:
+        """(key, name) of the singers with ready songs whose picture hasn't been looked for, or
+        wasn't found again_after seconds ago; the one with the most songs first."""
+        known, now = self.db.singers(), time.time()
+        _, choices = self.filter_songs(self.list_songs())
+        due = [x for x in choices["singers"] if x["key"] not in known or not (
+            known[x["key"]]["picture"] or known[x["key"]]["refused"]
+            or known[x["key"]]["found_at"] > now - again_after)]
+        return [(x["key"], x["name"]) for x in sorted(due, key=lambda x: -x["count"])]
+
+    def singer(self, artist: str | None) -> dict[str, Any] | None:
+        """The singer of a song: {key, picture?, source, page, free, refused}; None if not known."""
+        key = singer_key(artist)
+        return self.singer_info(key, singer_name(artist)) if key else None
+
+    def singer_info(self, key: str, name: str) -> dict[str, Any]:
+        x = self.db.singers().get(key) or {}
+        return {"key": key, "name": name,
+                "picture": f"/singers/{x['picture']}" if x.get("picture") else None,
+                "source": x.get("source"), "page": x.get("page"), "free": bool(x.get("free")),
+                "refused": bool(x.get("refused")), "looked_up": bool(x)}
+
+    def _drop_singer_picture(self, key: str) -> dict[str, Any] | None:
+        old = self.db.singers().get(key)
+        if old and old["picture"]:
+            (self.singers_dir / old["picture"]).unlink(missing_ok=True)
+        return old
+
+    def refuse_singer_picture(self, key: str, name: str = "") -> None:
+        """"Not this singer": no picture, and it isn't looked up again."""
+        old = self._drop_singer_picture(key)
+        self.db.found_singer(key, (old or {}).get("name") or name or key, None, None, None,
+                             False, refused=True)
+
+    def forget_singer_picture(self, key: str) -> None:
+        """Look the singer up again (the next time the pictures are looked for)."""
+        self._drop_singer_picture(key)
+        self.db.write("DELETE FROM singers WHERE key=?", (key,))
+
+    def own_singer_picture(self, key: str, name: str, stream: BinaryIO) -> str:
+        """The user's own picture of a singer: its address."""
+        from .singers import MAX_BYTES, picture_file, save_picture
+        data = stream.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            raise ServiceError("This picture is too large (at most 8 MB)")
+        picture = picture_file(key)
+        try:
+            save_picture(data, self.singers_dir / picture)
+        except ValueError as exc:
+            raise ServiceError("This file can't be used. Choose a picture (JPEG, PNG, WebP…)"
+                               ) from exc
+        self._drop_singer_picture(key)
+        self.db.found_singer(key, name or key, picture, "own", None, True)
+        return f"/singers/{picture}"
+
     def set_info(self, song_id: str, title: Any, artist: Any) -> dict[str, Any]:
         """Change a song's title and singer, as shown in the lists and searched for."""
         self._song(song_id)
@@ -325,6 +407,8 @@ class Service:
             "background_now": self.background_of(song, fresh=fresh_background),
             "languages": {code: x.name for code, x in LANGUAGES.items()},
             "suggested_info": self._suggested_info(song),
+            "singer": (singer := self.singer(song["artist"])),
+            **({"singer_picture": singer["picture"]} if singer and singer["picture"] else {}),
         }
 
     def thumbnail(self, song_id: str) -> Path:

@@ -128,4 +128,5 @@ def lyrics_lines(data: dict[str, Any]) -> list[LyricsLine]:
     """Stored lyrics, for `search`."""
     lines = [" ".join(w["text"] for w in ln["words"]) for ln in data["lines"]]
     plains = ["".join(f" {w}" for w in words_of(ln)) for ln in lines]
-    return [LyricsLine(*x) for x in zip(lines, plains, [*plains[1:], ""], strict=True)]
+    after = [*plains[1:], ""][:len(plains)]  # none if there are no lines
+    return [LyricsLine(*x) for x in zip(lines, plains, after, strict=True)]

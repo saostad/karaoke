@@ -286,9 +286,12 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .filters { display: flex; gap: 8px; margin-top: 6px; }
 .filters select { flex: 1 1 0; min-width: 0; font-size: 13.5px; padding: 7px 10px; border-radius: 10px;
   background: var(--panel); border: 1px solid rgb(255 255 255 / .1); }
-.filters[hidden], #infoSave[hidden] { display: none; }
+.filters[hidden], #infoSave[hidden], .singer-pic[hidden] { display: none; }
 .info-form { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 10px; align-items: center; margin: 12px 0 4px; }
 .info-form button { grid-column: 2; justify-self: start; }
+.singer-pic { display: flex; gap: 14px; align-items: center; margin: 10px 0; }
+.singer-pic .artist-av { width: 64px; height: 64px; font-size: 22px; flex: none; }
+.singer-pic .row { margin-top: 6px; }
 .found { color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .songs { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .song { display: flex; gap: 11px; align-items: center; background: rgb(255 255 255 / .035);
@@ -593,6 +596,8 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
   background: radial-gradient(120% 90% at 80% 10%, hsl(var(--h2) 70% 45% / .9), transparent 60%),
               linear-gradient(135deg, hsl(var(--h1) 60% 32%), hsl(var(--h2) 65% 14%)); }
 .art-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* A singer's portrait: the face is usually in its upper part. */
+.art-img.singer-art { object-position: center 22%; }
 .tvc-gen { position: absolute; inset: 0; display: grid; place-items: center; font-size: 3.4rem;
   color: rgb(255 255 255 / .35); }
 
@@ -692,6 +697,7 @@ body.tv .tvk:focus { background: var(--tv-text); color: var(--tv-bg); transform:
 #picker .tvs-query { height: 3.6rem; margin: 1.2rem 0; }
 body.tv #picker .tvk:not(.tvf-chip) { height: 3.6rem; }
 .tvs-side .tvf-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.tvs-side .tvf-btns { display: flex; gap: .8rem; }
 .tvs-side .tvf-head h1 { display: flex; align-items: center; gap: 1rem; margin: 0; font-size: 2.2rem; font-weight: 800; }
 body.tv .tvs-side .tva-done { padding: .6rem 1.8rem; font-size: 1.2rem; }
 .tvf-chips { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.4rem; }
@@ -704,6 +710,11 @@ body.tv .tvf-singer { display: flex; flex: none; align-items: center; gap: 1rem;
   border-radius: 1rem; font-size: 1.5rem; text-align: start; background: rgb(255 255 255 / .06); transition: background .15s, color .15s; }
 body.tv .tvf-singer:focus { background: var(--tv-text); color: var(--tv-bg); }
 body.tv .tvf-singer[aria-pressed=true] { box-shadow: inset 0 0 0 .2rem var(--tv-gold); }
+.tvf-av { position: relative; flex: none; display: grid; place-items: center; width: 3.2rem; height: 3.2rem; overflow: hidden;
+  border-radius: 50%; font-size: 1.3rem; font-weight: 800; color: rgb(255 255 255 / .85); background-color: rgb(255 255 255 / .1);
+  background-image: linear-gradient(135deg, hsl(var(--h1) 60% 34%), hsl(var(--h2) 65% 16%)); }
+.tvf-av .icon { width: 1.6rem; height: 1.6rem; }
+.tvf-av.all { color: inherit; background-image: none; background-color: rgb(128 128 128 / .2); }
 .tvf-sname { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tvf-n { flex: none; font-size: 1.2rem; opacity: .6; font-variant-numeric: tabular-nums; }
 .tvf-singers .tvs-note { padding: 1rem 0 0; font-size: 1.3rem; text-align: start; }
@@ -894,6 +905,8 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
   border-radius: 10px; color: rgb(255 255 255 / .75); }
 .pl-art .ic { width: 26px; height: 26px; }
 .pl-art .art-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* A singer's portrait: the face is usually in its upper part. */
+.art-img.singer-art { object-position: center 22%; }
 .pl-art.big { width: 120px; height: 120px; border-radius: 14px; }
 .pl-art.big .ic { width: 48px; height: 48px; }
 .pl-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

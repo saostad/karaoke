@@ -504,7 +504,7 @@ function artistCardsHtml(singers, songs, limit = 16) {
     const initial = esc((ar.name.trim()[0] || "♪").toUpperCase());
     const style = sample ? artStyle(sample) : artStyle({ id: ar.key, title: ar.name });
     return `<button class="artist-card" data-artist="${esc(ar.key)}">
-      <span class="artist-av" style="${style}">${initial}${sample ? artImg(sample) : ""}</span>
+      <span class="artist-av" style="${style}">${initial}${ar.picture ? singerImg(ar.picture) : sample ? artImg(sample) : ""}</span>
       <span class="artist-name" dir="auto">${esc(ar.name)}</span>
       <span class="artist-count">${ar.count} ${ar.count === 1 ? "song" : "songs"}</span>
     </button>`;
@@ -1391,7 +1391,7 @@ async function viewLibrary(qs = "") {
       const initial = esc((name.trim()[0] || "♪").toUpperCase());
       const ready = songs.filter((s) => s.status === "ready");
       bannerEl.innerHTML = `<div class="artist-banner" style="${style}">
-        <span class="artist-av" style="${style}">${initial}${sample ? artImg(sample) : ""}</span>
+        <span class="artist-av" style="${style}">${initial}${ar?.picture ? singerImg(ar.picture) : sample ? artImg(sample) : ""}</span>
         <div class="artist-banner-body">
           <h1 dir="auto">${esc(name)}</h1>
           <div class="muted small">${ready.length} ${ready.length === 1 ? "song" : "songs"}</div>
@@ -3619,7 +3619,18 @@ function artStyle(song) {
   return `--h1:${h};--h2:${(h + 50) % 360}`;
 }
 // <img> for the song's artwork; on 404 the generated cover underneath shows instead.
-const artImg = (song) => `<img class="art-img" src="/media/${song.id}/thumb.jpg" alt="" loading="lazy" onerror="this.remove()">`;
+// A song's own picture; if it has none, its singer's (server: singers.py); else the coloured
+// square behind it shows.
+const artImg = (song) => `<img class="art-img" src="/media/${song.id}/thumb.jpg" alt="" loading="lazy"${song.singer_picture ? ` data-alt="${esc(song.singer_picture)}"` : ""} onerror="artFailed(this)">`;
+window.artFailed = (img) => {
+  const alt = img.dataset.alt;
+  if (!alt) { img.remove(); return; }
+  delete img.dataset.alt;
+  img.classList.add("singer-art");
+  img.src = alt;
+};
+// A singer's picture in a round avatar, else the first letter of their name.
+const singerImg = (picture) => (picture ? `<img class="art-img singer-art" src="${esc(picture)}" alt="" loading="lazy" onerror="this.remove()">` : "");
 
 function clockText() {
   return new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -3865,12 +3876,12 @@ async function viewTvLibrary() {
       : (words.length ? all.filter((x) => singerFits(x.name, words)) : all).slice().sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
     const shown = fits.slice(0, PICK_SINGERS);
     document.getElementById("tvfQuery").innerHTML = pickQuery ? `<span dir="auto">${esc(pickQuery).replace(/ /g, "&nbsp;")}</span>` : `<em>Type a singer's name</em>`;
-    const row = (key, name, count) => `<button class="tvf-singer" data-singer="${esc(key)}" aria-pressed="${key === filter.singer}"><span class="tvf-sname" dir="auto">${esc(name)}</span><span class="tvf-n">${count}</span></button>`;
+    const row = (key, name, count, picture) => `<button class="tvf-singer" data-singer="${esc(key)}" aria-pressed="${key === filter.singer}"><span class="tvf-av${key ? "" : " all"}" style="${key ? artStyle({ id: key, title: name }) : ""}">${key ? esc((name.trim()[0] || "♪").toUpperCase()) : icon("mic")}${singerImg(picture)}</span><span class="tvf-sname" dir="auto">${esc(name)}</span><span class="tvf-n">${count}</span></button>`;
     const total = all.reduce((n, x) => n + x.count, 0);
     const list = document.getElementById("tvfSingers");
     const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.singer : null;
     const html = `<h2>${words.length ? `${fits.length} ${fits.length === 1 ? "singer" : "singers"} for “${esc(pickQuery.trim())}”` : `${all.length} singers · most songs first`}</h2>
-      ${words.length ? "" : row("", "All singers", total)}${shown.map((x) => row(x.key, x.name, x.count)).join("")}
+      ${words.length ? "" : row("", "All singers", total)}${shown.map((x) => row(x.key, x.name, x.count, x.picture)).join("")}
       ${fits.length > shown.length ? `<div class="tvs-note">${fits.length - shown.length} more: type more of the name</div>` : ""}
       ${!fits.length ? `<div class="tvs-note">No singer's name has “${esc(pickQuery.trim())}”.</div>` : ""}`;
     if (html === list.dataset.html) return;  // the songs refresh every few seconds: keep the place
@@ -3880,7 +3891,7 @@ async function viewTvLibrary() {
     if (focusKey !== null) (list.querySelector(`[data-singer="${CSS.escape(focusKey)}"]`) || list.querySelector(".tvf-singer") || pickKeyEl || picker.querySelector(".tvk:not(.tvf-chip)"))?.focus({ preventScroll: true });
   }
   function openPicker() {
-    picker.innerHTML = `<div class="tvs-side"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><button class="tva-done" id="tvfDone">Done</button></div>
+    picker.innerHTML = `<div class="tvs-side"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><span class="tvf-btns"><button class="tva-done" id="tvfClear">Clear</button><button class="tva-done" id="tvfDone">Done</button></span></div>
         <div class="tvf-chips" id="tvfLangs"></div>
         <div class="tvs-query" id="tvfQuery"></div><div id="tvfKeys"></div></div>
       <div class="tvs-found tvf-singers" id="tvfSingers"></div>`;
@@ -3904,6 +3915,13 @@ async function viewTvLibrary() {
   filterBtn.onclick = openPicker;
   picker.onclick = async (e) => {
     if (e.target.closest("#tvfDone")) { closePicker(); return; }
+    if (e.target.closest("#tvfClear")) {  // every language and singer, no letters typed
+      filter.set("", "");
+      setPickQuery("");
+      await load();
+      picker.querySelector(".tvf-singer[aria-pressed=true]")?.focus({ preventScroll: true });
+      return;
+    }
     const chip = e.target.closest(".tvf-chip"), singer = e.target.closest(".tvf-singer"), k = e.target.closest(".tvk");
     if (chip) {  // stays open: the singers of that language
       filter.set(chip.dataset.lang, filter.singer);
@@ -3939,17 +3957,18 @@ async function viewTvLibrary() {
     }
     e.preventDefault();
     const chips = [...picker.querySelectorAll(".tvf-chip")], keys = [...picker.querySelectorAll(".tvk:not(.tvf-chip)")];
-    const singers = [...picker.querySelectorAll(".tvf-singer")], done = document.getElementById("tvfDone");
+    const singers = [...picker.querySelectorAll(".tvf-singer")], done = document.getElementById("tvfDone"), clear = document.getElementById("tvfClear");
     const toKeys = () => (pickKeyEl?.isConnected ? pickKeyEl : keys[0]);
     const toSingers = () => singers.find((x) => x.getAttribute("aria-pressed") === "true") || singers[0];
     const toChips = () => chips.find((x) => x.getAttribute("aria-pressed") === "true") || chips[0];
     let to = null;
-    if (chips.includes(el)) to = gridNext(dir, chips, el) || { down: toKeys(), up: done, right: toSingers() }[dir];
+    if (chips.includes(el)) to = gridNext(dir, chips, el) || { down: toKeys(), up: clear, right: toSingers() }[dir];
     else if (keys.includes(el)) to = gridNext(dir, keys, el) || { up: toChips(), right: toSingers() }[dir];
     else if (singers.includes(el)) {
       const i = singers.indexOf(el);
       to = { up: singers[i - 1] || done, down: singers[i + 1], left: toKeys() }[dir];
-    } else if (el === done) to = { down: toSingers() || toChips(), left: toChips() }[dir];
+    } else if (el === done) to = { down: toSingers() || toChips(), left: clear }[dir];
+    else if (el === clear) to = { down: toChips(), right: done }[dir];
     else to = toChips();
     to?.focus({ preventScroll: true });
   }
@@ -5073,6 +5092,7 @@ async function viewEditor(id) {
       <label for="infoSinger">Singer</label>
       <input id="infoSinger" dir="auto" value="${esc(song.artist || "")}" placeholder="Not known">
       <button id="infoSave" hidden>Save</button></form>
+    <div class="singer-pic" id="singerPic"></div>
     ${song.suggested_info ? `<div class="muted small" id="infoHint">${esc(song.suggested_info.source)} lists this song as <b dir="auto">${esc(song.suggested_info.title)}</b> by <b dir="auto">${esc(song.suggested_info.artist)}</b>. <button id="infoUse">Use these</button></div>` : ""}
     <p class="muted small">Fix any wrong words below: one lyric line per line. When you save, the words are re-timed against the singer's voice automatically.
     You can also paste the song's lyrics from a website, then choose <b>Fix words from this text</b>: only misheard words change, and repeated parts can be missing from what you paste.</p>
@@ -5119,10 +5139,54 @@ async function viewEditor(id) {
       infoTitle.value = saved.title; infoSinger.value = saved.artist || "";
       document.getElementById("songTitle").textContent = saved.title;
       infoSave.hidden = true;
+      song.singer = (await api(`/api/songs/${id}`)).singer;  // another singer: their picture
+      drawSinger();
       document.getElementById("infoHint")?.remove();
       toast("Saved", "ok");
     } catch (e) { report(e, "Could not save the title and singer"); }
   };
+  // The singer's picture (shown for songs with none of their own, and in the singer filter).
+  const singerBox = document.getElementById("singerPic");
+  const drawSinger = () => {
+    const x = song.singer;
+    singerBox.hidden = !x || WEB;
+    if (singerBox.hidden) return;
+    const from = x.source === "own" ? "Your own picture."
+      : x.source ? `From ${x.page && /^https:/.test(x.page) ? `<a href="${esc(x.page)}" target="_blank" rel="noopener noreferrer">${x.source === "wikipedia" ? "Wikipedia" : "Deezer"}</a>` : esc(x.source)}${x.free ? "" : " (not put on the web player unless allowed in Settings)"}.`
+      : x.refused ? "Removed: it wasn't this singer."
+      : x.looked_up ? "No picture was found." : "Not looked for yet.";
+    singerBox.innerHTML = `<span class="artist-av" style="${artStyle({ id: x.key, title: x.name })}">${esc((x.name.trim()[0] || "♪").toUpperCase())}${singerImg(x.picture)}</span>
+      <div><div class="muted small"><b dir="auto">${esc(x.name)}</b>'s picture, for songs with none of their own. ${from}</div>
+      <div class="row">${x.picture && x.source !== "own" ? `<button data-sp="wrong">Not this singer</button>` : ""}
+        <label class="btn">Choose a picture…<input type="file" accept="image/*" data-sp="file" hidden></label>
+        ${!x.looked_up ? `<button data-sp="find">Look online now</button>` : x.refused || x.source === "own" || !x.picture ? `<button data-sp="find">Look online again</button>` : ""}</div></div>`;
+  };
+  const singerUrl = (end) => `/api/singers/${encodeURIComponent(song.singer.key)}/picture${end}?name=${encodeURIComponent(song.singer.name)}`;
+  const singerDone = (r) => { song.singer = r; drawSinger(); };
+  singerBox.onclick = async (e) => {
+    const b = e.target.closest("button[data-sp]");
+    if (!b) return;
+    b.disabled = true;
+    try {
+      if (b.dataset.sp === "wrong") singerDone(await api(singerUrl(""), { method: "DELETE" }));
+      else {
+        b.textContent = "Looking…";
+        const r = await api(singerUrl("/find"), { method: "POST" });
+        singerDone(r);
+        toast(r.picture ? "Found a picture" : "No picture was found", r.picture ? "ok" : "");
+      }
+    } catch (err) { b.disabled = false; report(err, "Could not change the singer's picture"); }
+  };
+  singerBox.onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      singerDone(await api(singerUrl(""), { method: "PUT", body: form }));
+    } catch (err) { report(err, "Could not use this picture"); }
+  };
+  drawSinger();
   document.getElementById("infoUse")?.addEventListener("click", () => {
     infoTitle.value = song.suggested_info.title; infoSinger.value = song.suggested_info.artist;
     info.requestSubmit();

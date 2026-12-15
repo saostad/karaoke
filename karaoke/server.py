@@ -36,6 +36,7 @@ from .language import LANGUAGES
 from .lyrics import Lyrics
 from .pipeline import Pipeline
 from .service import Service, ServiceError
+from .singers import Finder as SingerFinder
 from .web import AutoPublisher, Publisher, Requests
 
 log = logging.getLogger(__name__)
@@ -192,6 +193,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     announcer = Announcer()
     web = Publisher(svc, pages_version())
     auto_web = AutoPublisher(web)
+    singers = SingerFinder(svc)
     asked = Requests(svc, pages_version())
 
     @asynccontextmanager
@@ -200,6 +202,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             pipeline.start()
             exporter.start()
             auto_web.start()
+            singers.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
                 await announcer.start(
@@ -212,6 +215,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         finally:
             if start_pipeline:
                 auto_web.stop()
+                singers.stop()
                 await run_in_threadpool(exporter.stop)
             await announcer.stop()
 
@@ -266,6 +270,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         """q: also search, by title, singer or lyrics; found = [{id, line}], the best first.
         language (code) and singer (key): only their songs; filters: what can be chosen."""
         songs, filters = svc.filter_songs(svc.list_songs(), language, singer)
+        svc.singer_pictures(songs, filters)
         # runtime: the AI components' state, so the Songs page and the TV can show the
         # one-time download (and its errors) next to the songs waiting for it.
         found = svc.search(q, songs) if q.strip() else None
@@ -283,7 +288,38 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def find_singers(q: str = "", language: str = ""):
         """The singers (of the songs in a language) whose name fits q, in either alphabet."""
         _, filters = svc.filter_songs(svc.list_songs(), language, "")
+        svc.singer_pictures([], filters)
         return {"singers": search.singers(q, filters["singers"])}
+
+    @app.get("/singers/{name}")
+    def singer_picture(name: str):
+        """A singer's picture (singers.py); a new one gets a new name."""
+        return FileResponse(svc.singer_picture_file(name),
+                            headers={"Cache-Control": "max-age=31536000, immutable"})
+
+    @app.put("/api/singers/{key}/picture")
+    def own_singer_picture(key: str, file: Annotated[UploadFile, File()], name: str = ""):
+        """Your own picture of a singer (form field: file); key: the song's singer.key. All three
+        answer what GET /api/songs/{id} has as singer."""
+        svc.own_singer_picture(key, name, file.file)
+        return svc.singer_info(key, name or key)
+
+    @app.delete("/api/singers/{key}/picture")
+    def refuse_singer_picture(key: str, name: str = ""):
+        """"Not this singer": remove the picture found; it isn't looked up again."""
+        svc.refuse_singer_picture(key, name)
+        return svc.singer_info(key, name or key)
+
+    @app.post("/api/singers/{key}/picture/find")
+    def find_singer_picture(key: str, name: str = ""):
+        """Look the singer's picture up again now (on Wikipedia, then Deezer)."""
+        svc.forget_singer_picture(key)
+        try:
+            singers.look_up(key, name or key)
+        except (OSError, ValueError) as exc:
+            raise ServiceError("Wikipedia and Deezer could not be reached. Try again later.",
+                               502) from exc
+        return svc.singer_info(key, name or key)
 
     # web player (web.py) ---------------------------------------------------------------
     @app.get("/api/web")
@@ -563,7 +599,10 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                       "lyrics in it; GET the same address for its progress, then "
                       "GET /api/exports/{export_id}/file",
                       "GET /api/playlists for the user's playlists; PUT /api/playlists/{id} "
-                      "{name, songs: [{id}]} to make or change one, DELETE to remove it"],
+                      "{name, songs: [{id}]} to make or change one, DELETE to remove it",
+                      "GET /api/songs/{id} has the singer's picture as singer; PUT "
+                      "/api/singers/{key}/picture (form field: file) to choose one, DELETE "
+                      "when it is someone else"],
         }
 
     # media ---------------------------------------------------------------------------
