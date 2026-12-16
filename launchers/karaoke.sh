@@ -69,9 +69,19 @@ else
     fail "The app's files are missing. Download and install Karaoke again."
 fi
 
-if command -v uv >/dev/null 2>&1; then
-    uv=$(command -v uv)                        # already installed: use it as it is set up
-else
+uv=$(command -v uv || true)
+# macOS login agents don't read shell profiles. Look for an existing user or
+# Homebrew installation before attempting a download during network startup.
+# Keep using Karaoke's private Python and cache if it already bootstrapped uv.
+if [ -z "$uv" ] && [ ! -x "$runtime/uv/uv" ] && [ "$(uname -s)" = Darwin ]; then
+    for candidate in "$HOME/.local/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+        if [ -x "$candidate" ] && [ -f "$candidate" ]; then
+            uv="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$uv" ]; then
     uv="$runtime/uv/uv"
     # Keep everything the app downloads under the data folder, so deleting it removes all.
     export UV_CACHE_DIR="$runtime/uv-cache"
@@ -80,7 +90,7 @@ else
         notice "Setting up Karaoke: downloading what it needs (about 130 MB). This happens once."
         mkdir -p "$runtime/uv"
         if command -v curl >/dev/null 2>&1; then
-            curl -LsSf https://astral.sh/uv/install.sh |
+            curl -LsSf https://astral.sh/uv/install.sh 2>> "$log" |
                 env UV_INSTALL_DIR="$runtime/uv" UV_NO_MODIFY_PATH=1 sh >> "$log" 2>&1 || true
         elif command -v wget >/dev/null 2>&1; then
             wget -qO- https://astral.sh/uv/install.sh |
@@ -91,6 +101,7 @@ else
         [ -x "$uv" ] || fail "Couldn't download Karaoke's components. Check the internet connection and try again. Details: $log"
     fi
 fi
+echo "Using uv at $uv" >> "$log"
 
 # The app's Python environment lives in the data folder, so the app's own folder can stay
 # read-only (macOS runs a downloaded app from a read-only copy until it is moved).
