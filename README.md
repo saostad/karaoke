@@ -364,8 +364,10 @@ you type.
 
 **Pick of the day** starts the same way on the phone, computer, web player, TV and Android
 Auto when they have the same songs. Use the arrow on the banner for more picks.
-**Sing again** uses this device's history. **Recently added** shows the newest songs, and
-**Rediscover** gives you a new mix each day. Artists with four or more songs can be featured.
+**Sing again** uses this device's history. **Recently added** shows the newest songs.
+The category rows and **Rediscover** spread songs and artists across rows. They refresh daily
+and when the app starts. **Shuffle** gives Rediscover a fresh mix on the phone or computer.
+Artists with four or more songs can be featured.
 
 Choose a language, **Music videos**, **Audio tracks** or a length to narrow the list.
 **Under 3 minutes** is the shortest set, **Quick sings** goes up to four minutes and
@@ -382,9 +384,9 @@ the Remote page, take smaller steps when the voice is low: 0, 1, 5, 10, 15, 20, 
 
 **Key − / +** moves the song lower or higher, a semitone at a time (up to 6 either way), so you
 sing in your own range instead of straining for the original singer's notes. The music and the
-original singer move together; the speed and the lyrics' timing stay. It works everywhere the
-song plays (computer, phone, the Android app, the TV and the web player) and is remembered for
-each song in that browser or app. A recording keeps the key it was sung in: auto-tune and
+original singer move together at the same speed and lyric timing. The computer, phone and web
+player remember each song's key. The TV always plays in the original key.
+A recording keeps the key it was sung in. Auto-tune and
 Follow the melody aim for the notes in that key, and the download has the music in it too. The
 key can't change while you record, and a recording can only be continued in its own key. The
 moved music comes out about 50–90 ms later (about 150 ms in the Android app, whose pages come
@@ -417,12 +419,24 @@ When a song ends, the song list comes back with that song first and selected: pr
 TV) to sing it again, or choose another one or **Add a new song**. Full screen stays on. Settings →
 Display → Go back to the songs when a song ends.
 
-**Autoplay** (on unless you turn it off: the player's **Autoplay** switch, ⏭ on the TV) plays the
-next song when one ends: the next one down in the list you picked it from (search results and
+The **Autoplay** switch starts on by default. When a song ends, it plays the next one down
+in the list you picked it from (search results and
 filters included), and after the last one the first. Its name shows for a few seconds first, with
 **Play now** and **Stop** (Stop: back to the songs). Each screen remembers whether it is on;
 Settings → Display sets how it starts and how long to wait. It works on the web player and in
 the phone app too.
+
+Open **Queue** in the player to see the upcoming songs in order, including a playlist's
+shuffle order. The list wraps around and stops before the current song repeats. Opening it
+keeps the music playing. On the TV, use ▲ ▼ to select a song, ◀ ▶ to change pages,
+OK to play the selection and Back to close the queue. **Previous** and **Next** follow that
+order even with Autoplay off. If a TV shelf or search has only one playable song, the TV
+continues through the library. A named playlist stays within its own songs.
+
+On a phone or computer connected to your home Karaoke server, **Delete** asks for
+confirmation before removing the current song from the library and all playlists. The
+original file in the inbox stays there. The published web player includes **Queue** and hides both
+**Delete** and **Play on TV**.
 
 **A song starts as soon as its first part is here:** the music from where it starts (after the
 skipped intro) plays while the rest downloads, if the rest comes fast enough to be there before
@@ -701,9 +715,11 @@ itself on the same Wi-Fi (allow it to find nearby devices when Android asks). Th
 - **Send a YouTube song**: in the YouTube app tap **Share → Karaoke** (under More if it isn't
   listed), or copy the link and paste it in the app. The server downloads it and makes the karaoke.
 - **Send music or video files** that are on the phone.
-- **Play a song on the TV**: open Karaoke on the TV, then tap **📺** on the song on the phone. The
-  📺 buttons only show while Karaoke is open on the TV, or on the computer, where the song then
-  plays. **Remote** pauses, skips, and sets the singer volume, sync and background.
+- **Play a song on the TV** by opening Karaoke on the TV and tapping **Play on TV** in the
+  player or the menu that opens when you hold a song. Sending from the player stops playback
+  on the phone and opens **Remote** once the command reaches the TV. The TV starts the song
+  from its usual starting point. The **📺** shortcut in the song list can also play on the
+  computer when only the computer is available.
 - **Sing on the phone**: tap **▶ Sing here**.
 
 Without the app, the same pages work in the phone's browser: press **📱 Use your phone** on the
@@ -802,7 +818,7 @@ falling behind.
 | OK held on a song (or Menu) | Its menu: Play, Add to playlist, Delete from the library |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
-| ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |
+| ▲ ▼ | Show controls for Start over, Previous, seek, play/pause, Next, singer, sync, background, Autoplay, Queue and playlists |
 | Back | Close the control bar, then back to the song list; far down in the list, up to the first song |
 
 **Guests can add songs from the TV.** Choose **Add song** at the top (or **Add a new song**

@@ -1635,13 +1635,15 @@ class MainActivity : Activity() {
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> "MediaPlayPause"
             KeyEvent.KEYCODE_MEDIA_PLAY -> "MediaPlay"
             KeyEvent.KEYCODE_MEDIA_PAUSE -> "MediaPause"
+            KeyEvent.KEYCODE_MEDIA_NEXT -> if (isTv) "MediaTrackNext" else null
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> if (isTv) "MediaTrackPrevious" else null
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> "MediaFastForward"
             KeyEvent.KEYCODE_MEDIA_REWIND -> "MediaRewind"
             else -> null
         }
         if (key != null) {
             // WebView does not always pass media keys to the page; send them explicitly.
-            if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || !key.startsWith("MediaTrack"))) {
                 web.evaluateJavascript(
                     "document.dispatchEvent(new KeyboardEvent('keydown',{key:'$key',bubbles:true}))", null)
             }

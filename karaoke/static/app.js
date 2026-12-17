@@ -170,21 +170,66 @@ function greeting() {
   return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
+const varietySeed = Math.floor(Math.random() * 4294967296); // stable through Home refreshes
 let songEnded = false;  // the player closed because its song was over: the list starts on it
 
 // Autoplay: the songs in the order the list shows them (search results, filter), without the one
 // sung last moved to the top, so the song after this one is the next one down.
-function keepPlayOrder(songs) { sessionSet("playOrder", JSON.stringify(songs.map((x) => x.id))); }
-async function songAfter(id) {
+let orderRevision = 0;
+function saveOrder(ids, playlist = null) {
+  orderRevision++;
+  sessionSet("playOrder", ids ? JSON.stringify(ids) : null);
+  sessionSet("playPlaylist", playlist || null);
+}
+function keepPlayOrder(songs, playlist) { saveOrder(songs.map((x) => x.id), playlist); }
+function savedOrder(id) {
   let order = null;
   try { order = JSON.parse(sessionGet("playOrder") || "null"); } catch (e) { console.warn("[karaoke] autoplay order unreadable", e); }
-  if (!Array.isArray(order) || !order.includes(id)) {  // opened from elsewhere: all the songs, newest first
-    const { songs } = await api("/api/songs");
-    order = songs.filter((x) => x.status === "ready").map((x) => x.id);
-  }
+  return Array.isArray(order) && order.includes(id) ? order : null;
+}
+function upcomingIds(order, id) {
   const at = order.indexOf(id);
-  const next = order[(at + 1) % order.length];
-  return next && next !== id ? api(`/api/songs/${next}`) : null;  // after the last one: the first
+  return at < 0 ? order : order.slice(at + 1).concat(order.slice(0, at));
+}
+async function upcomingSongs(id, order = savedOrder(id)) {
+  // On TV the queue, both skip buttons and autoplay all resolve the same ready songs.
+  // A named playlist can be edited on another screen while this song is playing.
+  const revision = orderRevision;
+  const playlist = TV && order && sessionGet("playPlaylist");
+  const [{ songs }, lists] = await Promise.all([api("/api/songs"), playlist ? playlistsSync() : []]);
+  const ready = new Map(songs.filter((s) => s.status === "ready").map((s) => [s.id, s]));
+  const list = lists.find((p) => p.id === playlist);
+  if (list) {
+    const ids = list.songs.map((s) => s.id);
+    // If the current song was removed, keep its place until it finishes.
+    if (!ids.includes(id)) ids.splice(order.indexOf(id), 0, id);
+    order = ids;
+    if (revision === orderRevision) saveOrder(ids, playlist);
+  }
+  const resolve = (ids) => upcomingIds(ids, id).map((key) => ready.get(key)).filter(Boolean);
+  if (order && (!playlist || list)) {
+    const queue = resolve(order);
+    if (queue.length || !TV || list) return queue;
+  }
+  // A single-song TV shelf or search has no neighbour. Continue through the library.
+  // Save the fallback too so the next track can't pick up an unrelated old order.
+  const library = [...ready.keys()];
+  if (TV && revision === orderRevision) saveOrder(library);
+  return resolve(library);
+}
+async function songAfter(id, step = 1) {
+  const order = savedOrder(id);
+  if (!TV && order && step === 1) {
+    const [next] = upcomingIds(order, id);
+    if (!next) return null;
+    // Usually just one lookup. If another device removed the song, skip it as the queue does.
+    try {
+      const song = await api(`/api/songs/${next}`);
+      if (song.status === "ready") return song;
+    } catch (e) { if (e.status !== 404) throw e; }
+  }
+  const songs = await upcomingSongs(id, order);
+  return songs[step < 0 ? songs.length - 1 : 0] || null;
 }
 // The song that was opened last comes first in the list, ready to be sung again.
 function lastFirst(songs, id) {
@@ -290,6 +335,9 @@ const remoteEventsUrl = () =>
 const TV_BUTTONS = !WEB && !BIG_SCREEN;
 const tvButton = (id) => (TV_BUTTONS
   ? `<span class="card-tv tv-only" role="button" tabindex="0" data-card-tv="${id}" title="Play on the TV" aria-label="Play on the TV">📺</span>` : "");
+// A song can appear in several shelves. Keep the originating shelf for direct casts and holds.
+const homeShelves = new WeakMap();
+function homeShelf(target) { return homeShelves.get(target.closest("[data-home-row]")); }
 function watchDisplays() {
   if (!TV_BUTTONS) return;
   const check = async () => {
@@ -309,12 +357,22 @@ function watchDisplays() {
     const b = ev.target.closest("[data-card-tv]");
     if (!b) return;
     ev.preventDefault(); ev.stopPropagation();
-    playOnScreen(b.dataset.cardTv);
+    playOnScreen(b.dataset.cardTv, { shelf: homeShelf(b) });
   }, true);
   document.addEventListener("keydown", (ev) => {
     const b = ev.target.closest?.("[data-card-tv]");
-    if (b && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); ev.stopPropagation(); playOnScreen(b.dataset.cardTv); }
+    if (b && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); ev.stopPropagation(); playOnScreen(b.dataset.cardTv, { shelf: homeShelf(b) }); }
   }, true);
+}
+
+function receiveSong(message, currentId, resume) {
+  const { id, order, playlist } = message;
+  if (TV) {
+    const valid = Array.isArray(order) && order.includes(id) && order.every((key) => typeof key === "string");
+    saveOrder(valid ? [...new Set(order)] : null, valid && typeof playlist === "string" ? playlist : null);
+  }
+  if (id !== currentId) playSong(id);
+  else resume?.();
 }
 
 function listenForSongs() {
@@ -324,20 +382,37 @@ function listenForSongs() {
     es?.close(); es = null;
     if (document.hidden) return;
     es = new EventSource(remoteEventsUrl());
-    es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "play_song") playSong(m.id); };
+    es.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.action === "play_song") receiveSong(m); };
   };
   document.addEventListener("visibilitychange", update);
   update();
   return () => { document.removeEventListener("visibilitychange", update); es?.close(); };
 }
 
-// Asks the screen to play a song: the TV if Karaoke is open there, else the computer.
-async function playOnScreen(id) {
+// The list can also send to the computer. An explicit "Play on TV" needs a TV.
+async function playOnScreen(id, { tvOnly = false, shelf } = {}) {
+  const noTV = () => toast("Open Karaoke on the TV, then try again.", "err");
   try {
-    const r = await api("/api/remote", { json: { action: "play_song", id } });
-    if (r.delivered) toast(r.tv ? "Playing on the TV. Remote (above) controls it." : "Playing on the computer. Remote (above) controls it.", "ok");
-    else toast("Karaoke isn't open on the TV. Open the Karaoke app there, then tap again.", "err");
+    const command = { action: "play_song", id };
+    // Send the selected list (including a shuffle) along with the song. Remote has no queue.
+    const order = shelf ? shelf.songs.map((s) => s.id) : location.hash !== "#/remote" && savedOrder(id);
+    if (order) {
+      command.order = order;
+      command.playlist = shelf ? shelf.playlist : sessionGet("playPlaylist");
+    }
+    if (tvOnly) {
+      // Check now, even if the TV wasn't open at the last poll. Never send the player to itself.
+      const { screens } = await api("/api/remote/screens");
+      command.target = screens.find((s) => s.kind === "tv" && s.id !== SCREEN_ID)?.id;
+      if (!command.target) { noTV(); return false; }
+    }
+    const r = await api("/api/remote", { json: command });
+    if (!r.delivered) { noTV(); return false; }
+    const where = r.tv ? "the TV" : "the computer";
+    toast(`Playing on ${where}. Use Remote to control playback.`, "ok");
+    return true;
   } catch (e) { report(e, "Could not play it on the TV"); }
+  return false;
 }
 
 // ---------- search ----------
@@ -450,23 +525,40 @@ function playsText(s) {
   return `${s.plays} ${s.plays === 1 ? "play" : "plays"}, last ${whenAgo(s.last_played)}`;
 }
 
-function songRow(s, warningsOpen = false, last = false, line = null) {
+function songRow(s, warningsOpen = false, last = false, line = null, artistView = false) {
   const steps = (s.steps || []).filter((st) => !(st.name === "download" && !s.source_url)).map((st) =>
     `<span class="step ${st.status}" title="${esc(st.error || st.detail?.reason || "")}">${STEP_LABEL[st.name]}</span>`).join("");
   const playable = s.status === "ready";
-  const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Video" : "", playable ? playsText(s) : ""].filter(Boolean).map(esc).join(" · ");
+  const track = artistView && playable;
+  const meta = [!track && s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Video" : "", playable ? playsText(s) : ""].filter(Boolean).map(esc).join(" · ");
+  const warning = s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : "";
+  const notices = `<div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>`;
+  const attrs = `data-id="${s.id}" data-title="${esc(s.title)}" data-artist="${esc(s.artist || "")}"`;
+  const toList = playable ? `<button class="icon-btn" data-act="playlist" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>` : "";
+  if (track) return `<div class="song artist-track${last ? " last" : ""}" ${attrs}>
+    <div class="track-main">
+      <a class="song-hit" href="#/play/${s.id}" aria-label="Play ${esc(s.title)}"><span class="track-play">${icon("play")}</span></a>
+      <div class="info">
+        <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>${warning}</div>
+        <div class="track-meta">${meta}</div>${foundLine(line)}
+      </div>
+      <div class="song-acts">
+        ${TV_BUTTONS ? `<button class="icon-btn tv-only" data-act="tv" title="Play on TV" aria-label="Play on TV">${icon("cast")}</button>` : ""}
+        ${toList}
+        <button class="icon-btn" data-act="more" aria-haspopup="dialog" aria-label="More options for ${esc(s.title)}" title="More options">${icon("more")}</button>
+      </div>
+    </div>${notices}
+  </div>`;
   const info = `${songPic(s)}
     <div class="info">
-      <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>
-        ${s.notices.length ? `<button class="warn-btn" data-act="warnings" aria-expanded="${warningsOpen}" aria-label="${warnCount(s)} about this song" title="${warnCount(s)}: click to read">${icon("warn")}</button>` : ""}</div>
+      <div class="title-line"><div class="title" dir="auto">${esc(s.title)}</div>${warning}</div>
       <div class="muted small" dir="auto">${meta}</div>
       ${foundLine(line)}
       ${s.steps ? `<div class="steps">${steps}</div>` : ""}
       ${s.error ? `<div class="notice err">${esc(s.error)}</div>` : ""}
-      <div class="warnings" ${warningsOpen ? "" : "hidden"}>${s.notices.map((n) => `<div class="notice" dir="auto">${esc(n)}</div>`).join("")}</div>
+      ${notices}
     </div>`;
-  const toList = playable ? `<button class="icon-btn" data-act="playlist" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>` : "";
-  return `<div class="song${last ? " last" : ""}" data-id="${s.id}" data-title="${esc(s.title)}" data-artist="${esc(s.artist || "")}">
+  return `<div class="song${last ? " last" : ""}" ${attrs}>
     ${playable ? `<a class="song-hit" href="#/play/${s.id}">${info}</a>` : `<div class="song-hit">${info}</div>`}
     <div class="song-acts">
       ${WEB ? `${toList}<a class="btn icon-btn primary" href="#/play/${s.id}">▶ Sing</a>`
@@ -602,7 +694,7 @@ function mountHeaderTools(onChanged) {
   }
   host.innerHTML = `
     <button id="addToggle" class="lib-btn primary" aria-expanded="false" aria-controls="addPanel">${icon("plus")} Add</button>
-    ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car" class="lib-btn" title="Songs for the car">🚗 Car</button>`
+    ${PHONE_APP && window.KaraokeTV.carSongs ? `<button id="car" class="lib-btn" title="Songs for the car">${icon("car")} Car</button>`
       : !PHONE_APP ? `<button id="connect" class="lib-btn" title="Connect a phone or TV">📱 Phone</button>` : ""}`;
   const addPanel = document.getElementById("addPanel");
   const addToggle = document.getElementById("addToggle");
@@ -679,6 +771,7 @@ function wireSongListActions(container, warningsOpen, onRefresh) {
     const row = btn.closest(".song");
     if (!row) return;
     const id = row.dataset.id;
+    if (btn.dataset.act === "more") { songMenu(id); return; }
     if (btn.dataset.act === "tv") { playOnScreen(id); return; }
     if (btn.dataset.act === "playlist") { addToPlaylist({ id, title: row.dataset.title, artist: row.dataset.artist }); return; }
     if (btn.dataset.act === "warnings") {
@@ -858,7 +951,7 @@ function addToPlaylist(song) {
 
 // A song touched and held (or right-clicked): sing it, on the TV, add it to a playlist, delete it.
 // The TV's home screen has its own (OK held: tv-app TvHome / QuickMenu, or karaokeHome below).
-async function songMenu(id) {
+async function songMenu(id, shelf) {
   let song;
   try { song = (await api("/api/songs")).songs.find((s) => s.id === id); } catch (e) { report(e, "Could not open the song"); return; }
   if (!song) return;
@@ -870,10 +963,11 @@ async function songMenu(id) {
     <div class="muted small pl-song" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : "", ready ? "" : song.status].filter(Boolean).map(esc).join(" · ")}</div>`;
   const choices = () => `<form method="dialog">${head}
     <div class="pl-remove">
-      ${ready ? `<button value="play" class="primary">▶ Sing<span>${PHONE_APP ? "On this phone" : "Here"}</span></button>` : ""}
-      ${ready && TV_BUTTONS && document.body.classList.contains("tv-on") ? `<button value="tv">📺 Play on the TV</button>` : ""}
-      ${ready ? `<button value="playlist">＋ Add to playlist<span>${playlistsGet().filter((p) => p.songs.some((x) => x.id === id)).map((p) => esc(p.name)).join(", ") || "Or a new one"}</span></button>` : ""}
-      ${WEB ? "" : `<button value="ask" class="danger">✕ Delete from the library</button>`}
+      ${ready ? `<button value="play" class="primary">${icon("play")} Sing ${PHONE_APP ? "on this phone" : "here"}</button>` : ""}
+      ${ready && !WEB && !TV ? `<button value="tv">${icon("cast")} Play on TV</button>` : ""}
+      ${ready ? `<button value="playlist">${icon("playlist")}<strong>Add to playlist<span>${playlistsGet().filter((p) => p.songs.some((x) => x.id === id)).map((p) => esc(p.name)).join(", ") || "Or a new one"}</span></strong></button>` : ""}
+      ${WEB ? "" : `<button value="edit">${icon("edit")} Edit song and lyrics</button>
+        <button value="ask" class="danger">${icon("trash")} Delete from the library</button>`}
     </div>
     <div class="pl-foot"><span></span><button value="">Cancel</button></div></form>`;
   const ask = () => `<form method="dialog">${head}
@@ -888,23 +982,20 @@ async function songMenu(id) {
     if (value !== "ask" && value !== "back") return;
     ev.preventDefault();  // the same box, a step on
     dlg.innerHTML = value === "ask" ? ask() : choices();
-    dlg.querySelector("button")?.focus();
+    dlg.querySelector(value === "ask" ? "[value=back]" : "[value=ask]")?.focus();
   });
   dlg.addEventListener("close", async () => {
     dlg.remove();
     const value = dlg.returnValue;
     if (value === "play") {
       if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
+      if (shelf) keepPlayOrder(shelf.songs, shelf.playlist);
       playSong(id);
-    } else if (value === "tv") playOnScreen(id);
+    } else if (value === "tv") playOnScreen(id, { tvOnly: true, shelf });
+    else if (value === "edit") location.hash = `#/edit/${id}`;
     else if (value === "playlist") addToPlaylist(song);
     else if (value === "delete") {
-      try {
-        const res = await api(`/api/songs/${id}`, { method: "DELETE" });
-        if (res.warning) toast(res.warning, "err");
-        else toast(`“${song.title}” was deleted from the library.`);
-      } catch (e) { report(e, "Could not delete the song"); return; }
-      forgetInPlaylists(id);
+      if (!await deleteFromLibrary(song)) return;
       // Off this page at once (its next refresh agrees).
       document.querySelectorAll(`[data-song-id="${CSS.escape(id)}"], .song[data-id="${CSS.escape(id)}"], .song-hit[href="#/play/${CSS.escape(id)}"]`)
         .forEach((el) => (el.closest(".song") || el).remove());
@@ -912,6 +1003,15 @@ async function songMenu(id) {
   });
   document.body.append(dlg);
   dlg.showModal();
+}
+async function deleteFromLibrary(song) {
+  try {
+    const res = await api(`/api/songs/${song.id}`, { method: "DELETE" });
+    if (res.warning) toast(res.warning, "err");
+    else toast(`“${song.title}” was deleted from the library.`);
+    forgetInPlaylists(song.id);
+    return true;
+  } catch (e) { report(e, "Could not delete the song"); return false; }
 }
 // Touch and hold, on a phone; right-click, with a mouse. Not on the TV: its remote has no touch.
 function watchSongHolds() {
@@ -924,7 +1024,7 @@ function watchSongHolds() {
   };
   let timer = 0, from = null, held = false;
   const cancel = () => { clearTimeout(timer); timer = 0; };
-  const open = (id) => { held = true; navigator.vibrate?.(12); songMenu(id); };
+  const open = (id, target) => { held = true; navigator.vibrate?.(12); songMenu(id, homeShelf(target)); };
   document.addEventListener("pointerdown", (ev) => {
     held = false;
     cancel();
@@ -932,7 +1032,7 @@ function watchSongHolds() {
     const id = idOf(ev.target);
     if (!id) return;
     from = [ev.clientX, ev.clientY];
-    timer = setTimeout(() => { timer = 0; open(id); }, HOLD_MS);
+    timer = setTimeout(() => { timer = 0; open(id, ev.target); }, HOLD_MS);
   }, { passive: true });
   document.addEventListener("pointermove", (ev) => {
     if (timer && Math.hypot(ev.clientX - from[0], ev.clientY - from[1]) > 10) cancel();  // scrolling
@@ -947,7 +1047,7 @@ function watchSongHolds() {
     const touch = timer !== 0;
     cancel();
     if (held) return;
-    if (touch) open(id); else songMenu(id);
+    if (touch) open(id, ev.target); else songMenu(id, homeShelf(ev.target));
   });
   // Letting go after a hold is not a tap: on the song, or on the menu that opened under the finger.
   document.addEventListener("click", (ev) => {
@@ -968,11 +1068,11 @@ async function playlistSongs(p) {
   });
 }
 // Play the playlist from its first song (or shuffled): autoplay goes on down the playlist.
-function playPlaylist(songs, shuffle = false) {
+function playPlaylist(songs, shuffle = false, playlist = null) {
   const ready = songs.filter((s) => !s.gone);
   if (!ready.length) { toast("None of this playlist's songs can play here.", "err"); return; }
   const order = shuffle ? ready.map((s) => [Math.random(), s]).sort((a, b) => a[0] - b[0]).map((x) => x[1]) : ready;
-  keepPlayOrder(order);
+  keepPlayOrder(order, shuffle ? null : playlist);
   if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
   playSong(order[0].id);
 }
@@ -1007,7 +1107,7 @@ async function viewPlaylists() {
     $app.querySelectorAll("[data-pl-play]").forEach((b) => b.onclick = async (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       const p = playlistsGet().find((x) => x.id === b.dataset.plPlay);
-      if (p) playPlaylist(p.songs.map((r) => byId.get(r.id)?.status === "ready" ? byId.get(r.id) : { ...r, gone: true }));
+      if (p) playPlaylist(p.songs.map((r) => byId.get(r.id)?.status === "ready" ? byId.get(r.id) : { ...r, gone: true }), false, p.id);
     });
   };
   await draw();
@@ -1019,7 +1119,7 @@ async function viewPlaylist(id) {
   let songs = await playlistSongs(p), renaming = false;
   const draw = () => {
     const ready = songs.filter((s) => !s.gone);
-    keepPlayOrder(ready);  // a song opened from here: autoplay goes on down the playlist
+    keepPlayOrder(ready, p.id);  // a song opened from here: autoplay goes on down the playlist
     $app.innerHTML = `
       <a class="muted small pl-back" href="#/playlists">← Playlists</a>
       <div class="pl-head">
@@ -1058,7 +1158,7 @@ async function viewPlaylist(id) {
   const save = (change) => { p = playlistUpdate(id, change) || p; };
   $app.onclick = (ev) => {
     const act = ev.target.closest("[data-pl]")?.dataset.pl;
-    if (act === "play") playPlaylist(songs);
+    if (act === "play") playPlaylist(songs, false, p.id);
     else if (act === "shuffle") playPlaylist(songs, true);
     else if (act === "rename") { renaming = true; draw(); }
     else if (act === "delete") {
@@ -1231,9 +1331,9 @@ async function viewHome() {
       return;
     }
     keepPlayOrder(ready);
-    const rows = homeRows(ready, { recent, playlists, languages: lastFilters?.languages, day, web: WEB, mixSeed });
-    queues = new Map(rows.map((row) => [row.key, row.songs]));
-    const picks = queues.get("picks");
+    const rows = homeRows(ready, { recent, playlists, languages: lastFilters?.languages, day, web: WEB, varietySeed, mixSeed });
+    queues = new Map(rows.map((row) => [row.key, row]));
+    const picks = queues.get("picks").songs;
     pickIndex %= picks.length;
     const lang = activeChip.startsWith("lang:") ? activeChip.slice(5) : "";
     const type = activeChip !== "all" && !lang ? activeChip : "";
@@ -1270,6 +1370,7 @@ async function viewHome() {
         : shelfHtml(r.title, r.songs.slice(0, 20).map(mediaCard).join(""), { action });
       return `<div ${attr}>${cards}</div>` + (r.key === "new" ? artists : "");
     }).join("");
+    for (const el of feedEl.querySelectorAll("[data-home-row]")) homeShelves.set(el, queues.get(el.dataset.homeRow));
   }
 
   async function load() {
@@ -1339,9 +1440,9 @@ async function viewHome() {
 
   feedEl.addEventListener("click", (ev) => {
     const tvBtn = ev.target.closest("[data-hero-tv]");
-    if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv); return; }
+    if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv, { shelf: homeShelf(tvBtn) }); return; }
     if (ev.target.closest("#heroShuffle")) {
-      const picks = queues.get("picks");
+      const picks = queues.get("picks").songs;
       pickIndex = (pickIndex + 1) % picks.length;
       const banner = ev.target.closest("[data-home-row]");
       banner.innerHTML = heroCardHtml(picks[pickIndex], pickIndex, picks.length);
@@ -1354,8 +1455,8 @@ async function viewHome() {
       feedEl.querySelector("#reshuffleHome")?.focus({ preventScroll: true });
       return;
     }
-    const row = ev.target.closest("[data-home-row]");
-    if (row && ev.target.closest("a[href^='#/play/']")) keepPlayOrder(queues.get(row.dataset.homeRow));
+    const row = homeShelf(ev.target);
+    if (row && ev.target.closest("a[href^='#/play/']")) keepPlayOrder(row.songs, row.playlist);
     const artistBtn = ev.target.closest("[data-artist]");
     if (artistBtn) {
       const params = new URLSearchParams({ singer: artistBtn.dataset.artist });
@@ -1491,25 +1592,50 @@ async function viewLibrary(qs = "") {
   let sortMode = params.get("sort") || "newest";  // newest | title | short | long | most | least
   let isMix = params.get("mix") === "1";
   let mixOrder = null;
+  const sorts = { newest: "Newest", title: "A–Z", short: "Shortest", long: "Longest",
+    ...(!WEB && { most: "Most played", least: "Least played" }) };
+  if (!Object.hasOwn(sorts, sortMode)) sortMode = "newest";
+  if (!Object.hasOwn(categories, typeMode)) typeMode = "all";
 
   $app.innerHTML = `
     ${addDrawerHtml()}
     <div id="aiBox"></div>
     <div id="webNote"></div>
     <div id="requestsBox"></div>
-    <div id="libBanner"></div>
+    <div id="libraryView">
+    <div id="mixBanner"></div>
     <div class="lib-bar">
+      <button id="artistBack" class="artist-only">${icon("back")} All songs</button>
       <h1 class="lib-title">Library <span class="lib-count" id="libCount"></span></h1>
       <span class="spacer"></span>
       ${WEB ? "" : `<button id="scan" class="lib-btn" title="Scan inbox folder">${icon("restart")} Scan</button>`}
     </div>
+    <div id="libBanner"></div>
     <div class="chip-row" id="libChips"></div>
+    ${searchBox("find")}
+    <div id="libFilters">
+      ${filterBar("filters")}
+      <select id="artistType" class="artist-only" aria-label="Song type">
+        <option value="all">All song types</option>
+        ${Object.keys(categories).map((k) => `<option value="${k}">${esc(categoryName(k, WEB))}</option>`).join("")}
+      </select>
+    </div>
+    <div class="artist-only track-heading">
+      <h2 id="trackHeading">Songs</h2>
+      <label class="track-sort">${icon("sort")}<span></span>${icon("chevron")}
+        <select aria-label="Sort songs" id="artistSort">
+          ${Object.entries(sorts).map(([key, label]) => `<option value="${key}">${label}</option>`).join("")}
+        </select>
+      </label>
+    </div>
     <div class="muted small lib-note" id="playsNote" hidden></div>
-    ${searchBox("find")}${filterBar("filters")}
-    <div class="songs" id="songs"><div class="muted">Loading…</div></div>`;
+    <div class="songs" id="songs"><div class="muted">Loading…</div></div>
+    </div>`;
 
+  const library = document.getElementById("libraryView");
   const songsEl = document.getElementById("songs");
   const bannerEl = document.getElementById("libBanner");
+  const mixBanner = document.getElementById("mixBanner");
   const countEl = document.getElementById("libCount");
   const chipsEl = document.getElementById("libChips");
   const aiBox = document.getElementById("aiBox");
@@ -1521,6 +1647,18 @@ async function viewLibrary(qs = "") {
   const last = sessionGet("lastSung");
   const warningsOpen = new Set();
   const find = document.getElementById("find");
+  const searchHint = find.placeholder;
+  const typeSelect = document.getElementById("artistType"), sortSelect = document.getElementById("artistSort");
+  const filterPanel = document.getElementById("libFilters");
+  find.insertAdjacentHTML("afterend", `<button id="artistFilters" class="artist-only" aria-label="Filters"
+    title="Filters" aria-controls="libFilters" aria-expanded="false">${icon("sliders")}</button>`);
+  const filterButton = document.getElementById("artistFilters");
+  filterButton.onclick = () => {
+    filterPanel.hidden = !filterPanel.hidden;
+    filterButton.setAttribute("aria-expanded", !filterPanel.hidden);
+  };
+  typeSelect.onchange = () => { typeMode = typeSelect.value; isMix = false; refresh(); };
+  sortSelect.onchange = () => { sortMode = sortSelect.value; isMix = false; refresh(); };
   let turn = 0, typing = null;
   find.oninput = () => { clearTimeout(typing); typing = setTimeout(refresh, 150); };
   roomForKeyboard(find, songsEl);
@@ -1532,7 +1670,7 @@ async function viewLibrary(qs = "") {
     filter.set("", "");
   }
   const showFilters = filterControls(document.getElementById("filters"), filter, () => { isMix = false; refresh(); });
-  let filters = null, lastList = [];
+  let filters = null, lastList = [], lastHero = "";
 
   function renderChips() {
     const items = [];
@@ -1542,45 +1680,60 @@ async function viewLibrary(qs = "") {
         items.push({ k: "type:" + type, label: categoryName(type, WEB), on: typeMode === type });
       }
     }
-    items.push({ k: "sort:newest", label: "Newest", on: sortMode === "newest" && !isMix });
-    items.push({ k: "sort:title", label: "A–Z", on: sortMode === "title" && !isMix });
-    items.push({ k: "sort:short", label: "Shortest", on: sortMode === "short" && !isMix });
-    items.push({ k: "sort:long", label: "Longest", on: sortMode === "long" && !isMix });
-    if (!WEB) {
-      items.push({ k: "sort:most", label: "Most played", on: sortMode === "most" && !isMix });
-      items.push({ k: "sort:least", label: "Least played", on: sortMode === "least" && !isMix });
-    }
+    for (const [key, label] of Object.entries(sorts)) items.push({ k: "sort:" + key, label, on: sortMode === key && !isMix });
     items.push({ k: "mix:1", label: "🎲 Shuffle", on: isMix });
     chipsEl.innerHTML = items.map((x) =>
       `<button class="chip" data-lchip="${esc(x.k)}" aria-pressed="${x.on}">${esc(x.label)}</button>`
     ).join("");
   }
 
-  function renderBanner(songs) {
-    if (filter.singer && filters) {
-      const ar = filters.singers.find((x) => x.key === filter.singer);
-      const name = ar?.name || filter.singer;
-      const sample = songs.find((s) => s.status === "ready");
-      const style = sample ? artStyle(sample) : artStyle({ id: filter.singer, title: name });
-      const initial = esc((name.trim()[0] || "♪").toUpperCase());
+  function renderBanner(songs, librarySongs, searching) {
+    const artist = !!filter.singer;
+    if (library.classList.contains("artist-view") !== artist) {
+      library.classList.toggle("artist-view", artist);
+      filterPanel.hidden = artist;
+      filterButton.setAttribute("aria-expanded", false);
+      find.placeholder = artist ? "Search songs" : searchHint;
+    }
+    if (artist) {
+      mixBanner.innerHTML = "";
+      typeSelect.value = typeMode;
+      sortSelect.value = sortMode;
+      sortSelect.parentElement.hidden = searching;
+      sortSelect.parentElement.querySelector("span").textContent = sorts[sortMode];
+      filterButton.classList.toggle("filtered", !!filter.language || typeMode !== "all");
       const ready = songs.filter((s) => s.status === "ready");
-      bannerEl.innerHTML = `<div class="artist-banner" style="${style}">
-        <span class="artist-av" style="${style}">${initial}${ar?.picture ? singerImg(ar.picture) : sample ? artImg(sample) : ""}</span>
-        <div class="artist-banner-body">
-          <h1 dir="auto">${esc(name)}</h1>
-          <div class="muted small">${ready.length} ${ready.length === 1 ? "song" : "songs"}</div>
-          <div class="artist-banner-actions">
-            ${ready.length ? `<a class="btn primary" href="#/play/${ready[0].id}">▶ Play</a>
-              <button id="bannerShuffle">🎲 Shuffle</button>` : ""}
-            <button id="bannerClear">← All songs</button>
-          </div>
+      document.getElementById("trackHeading").textContent = searching ? `Results (${ready.length})`
+        : typeMode === "all" ? "Songs" : categoryName(typeMode, WEB);
+      const ar = filters?.singers.find((x) => x.key === filter.singer);
+      const name = ar?.name || filter.singer;
+      const tracks = librarySongs.filter((s) => s.status === "ready");
+      const sample = tracks[0];
+      const initial = esc((name.trim()[0] || "♪").toUpperCase());
+      const minutes = Math.round(tracks.reduce((sum, s) => sum + (s.duration || 0), 0) / 60);
+      const time = [minutes >= 60 && `${Math.floor(minutes / 60)} hr`, minutes % 60 && `${minutes % 60} min`].filter(Boolean).join(" ");
+      const disabled = ready.length ? "" : "disabled";
+      const html = `<section class="artist-hero" aria-labelledby="artistName">
+        ${ar?.picture ? `<div class="artist-wash">${singerImg(ar.picture)}</div>` : ""}
+        <span class="artist-av" style="${artStyle({ id: filter.singer, title: name })}">${initial}${ar?.picture ? singerImg(ar.picture) : sample ? artImg(sample) : ""}</span>
+        <div class="artist-info">
+          <h1 dir="auto" id="artistName">${esc(name)}</h1>
+          <div>${tracks.length} ${tracks.length === 1 ? "song" : "songs"}${time ? ` · ${time}` : ""}</div>
         </div>
-      </div>`;
+        <div class="artist-actions">
+          <button class="primary" id="bannerPlay" ${disabled}>${icon("play")} Play</button>
+          <button id="bannerShuffle" ${disabled}>${icon("shuffle")} Shuffle</button>
+        </div>
+      </section>`;
+      if (html !== lastHero) { bannerEl.innerHTML = html; lastHero = html; }
       return;
     }
+    lastHero = "";
+    bannerEl.innerHTML = "";
+    renderChips();
     if (isMix) {
       const ready = songs.filter((s) => s.status === "ready");
-      bannerEl.innerHTML = `<div class="artist-banner" style="--h1:285;--h2:335">
+      mixBanner.innerHTML = `<div class="artist-banner" style="--h1:285;--h2:335">
         <span class="artist-av" style="--h1:285;--h2:335">🎲</span>
         <div class="artist-banner-body">
           <h1>Surprise Mix</h1>
@@ -1594,7 +1747,7 @@ async function viewLibrary(qs = "") {
       </div>`;
       return;
     }
-    bannerEl.innerHTML = "";
+    mixBanner.innerHTML = "";
   }
 
   function applySortAndType(songs) {
@@ -1624,7 +1777,6 @@ async function viewLibrary(qs = "") {
       if (asked !== turn || !alive) return;
       filters = res.filters;
       showFilters(filters);
-      renderChips();
       aiBox.innerHTML = aiCard(runtime);
       document.getElementById("webNote").innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a> has Publish; it also tries again by itself.</div>` : "";
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
@@ -1648,10 +1800,10 @@ async function viewLibrary(qs = "") {
       note.hidden = !["most", "least"].includes(sortMode) || isMix || !!res.found;
       note.textContent = `A song counts as played after ${PLAY_COUNTS_AFTER} seconds of it, on any device: this computer, the phone app, the TV, the web player and Android Auto. The web player's and the car's plays come in within a few minutes. `
         + (res.plays_since ? `Counted since ${new Date(res.plays_since * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "None counted yet.");
-      renderBanner(lastList);
+      renderBanner(lastList, songs, !!res.found);
       keepPlayOrder(lastList.filter((x) => x.status === "ready"));
 
-      const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line)).join("") :
+      const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line, !!filter.singer)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
         filter.on || typeMode !== "all" ? `<div class="card muted">${noneInFilter(filter, filters)}</div>` :
         WEB ? `<div class="card muted">No songs have been published here yet.</div>` :
@@ -1660,7 +1812,7 @@ async function viewLibrary(qs = "") {
       if (html !== shown) { shown = html; songsEl.innerHTML = html; }
       if (ended) {
         ended = false;
-        const again = songsEl.querySelector(".song.last a.primary");
+        const again = songsEl.querySelector(".song.last a.primary, .artist-track.last .song-hit");
         again?.focus({ preventScroll: true });
         again?.closest(".song").scrollIntoView({ block: "nearest" });
       }
@@ -1684,18 +1836,19 @@ async function viewLibrary(qs = "") {
     refresh();
   };
 
+  function allSongs() {
+    filter.set("", ""); typeMode = "all"; sortMode = "newest"; isMix = false; mixOrder = null;
+    find.value = "";
+    if (location.hash !== "#/library") location.hash = "#/library";
+    else refresh();
+  }
+  document.getElementById("artistBack").onclick = allSongs;
   bannerEl.onclick = (ev) => {
-    if (ev.target.closest("#bannerClear")) {
-      filter.set("", ""); typeMode = "all"; sortMode = "newest"; isMix = false; mixOrder = null;
-      location.hash = "#/library";
-      shown = null; refresh();
-      return;
-    }
-    if (ev.target.closest("#bannerShuffle")) {
-      const mix = shuffled(lastList.filter((s) => s.status === "ready"));
-      if (mix.length) { keepPlayOrder(mix); location.hash = `#/play/${mix[0].id}`; }
-      return;
-    }
+    const button = ev.target.closest("button");
+    if (button) playPlaylist(lastList.filter((s) => s.status === "ready"), button.id === "bannerShuffle");
+  };
+  mixBanner.onclick = (ev) => {
+    if (ev.target.closest("#bannerClear")) { allSongs(); return; }
     if (ev.target.closest("#bannerReshuffle")) {
       mixOrder = null; shown = null; refresh();
     }
@@ -1703,8 +1856,21 @@ async function viewLibrary(qs = "") {
 
   songsEl.addEventListener("click", (ev) => {
     const btn = ev.target.closest("button[data-act=allSongs]");
-    if (btn) { filter.set("", ""); typeMode = "all"; isMix = false; shown = null; clearTimeout(timer); refresh(); }
+    if (btn) { allSongs(); return; }
+    const track = ev.target.closest(".artist-track .song-hit");
+    if (track && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});
+      playSong(track.closest(".song").dataset.id);
+    }
   });
+  const closeDrawer = window.karaokeBack;
+  window.karaokeBack = () => {
+    const dialog = document.querySelector("dialog.pl-dialog[open]");
+    if (dialog) { dialog.close(); return true; }
+    if (filter.singer && !filterPanel.hidden) { filterButton.click(); return true; }
+    return closeDrawer();
+  };
   wireSongListActions(songsEl, warningsOpen, () => { clearTimeout(timer); refresh(); });
 
   const scanBtn = document.getElementById("scan");
@@ -5445,11 +5611,18 @@ function backgroundPanel(song, button, panel, changed, player) {
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
+  more: "M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  shuffle: "M3 5h3.5l4 4-1.4 1.4L5.7 7H3zm13-2h5v5l-1.8-1.8L6.5 19H3v-2h2.7L17.8 4.8zm-2.5 10.6 1.4-1.4 4.3 4.3L21 15v5h-5l1.8-2z",
+  sliders: "M3 6h4V4h2v6H7V8H3zm8 0h10v2H11zM3 16h10v2H3zm12-2h2v2h4v2h-4v2h-2z",
+  sort: "M3 5h18v2H3zm0 6h13v2H3zm0 6h7v2H3z",
+  car: "M5 4h14l3 8v8h-3v-2H5v2H2v-8zm1.4 2-1.8 5h14.8l-1.8-5zM6 13a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3m12 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3",
+  queue: "M3 5h18v2H3zm0 5h12v2H3zm0 5h12v2H3zm14-4v9l6-4.5z",
   back: "M15.4 4.6 8 12l7.4 7.4 1.4-1.4-6-6 6-6z",
   edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.42l-2.33-2.33a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
   star: "M12 2L15 8.6 22.5 9.5 17 14.7 18.5 22 12 18.3 5.5 22 7 14.7 1.5 9.5 9 8.6Z",
   filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
+  previous: "M6 6h2v12H6zm3 6 8.5 6V6z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
   add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   chevron: "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z",
@@ -5907,7 +6080,10 @@ async function viewTvLibrary() {
   findBtn.onclick = openFinder;
   finder.onclick = (e) => {
     const k = e.target.closest(".tvk"), c = e.target.closest(".tvc");
-    if (c) sing(found.find(({ song }) => song.id === c.dataset.id)?.song);
+    if (c) {
+      keepPlayOrder(found.map(({ song }) => song).filter((s) => s.status === "ready"));
+      sing(found.find(({ song }) => song.id === c.dataset.id)?.song);
+    }
     else if (k?.dataset.k) setQuery(query + k.dataset.k);
     else if (k?.dataset.do === "space") { if (query && !query.endsWith(" ")) setQuery(`${query} `); }
     else if (k?.dataset.do === "delete") setQuery([...query].slice(0, -1).join(""));
@@ -6077,7 +6253,6 @@ async function viewTvLibrary() {
     }
     showNews();
     const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
-    keepPlayOrder(ready);
     order = ready;
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     // Each playlist is a row of its songs (the ones ready here), in its order; above all songs.
@@ -6123,7 +6298,7 @@ async function viewTvLibrary() {
       return;
     }
     const browse = filter.on || !ready.length ? shelves : [
-      ...homeRows(ready, { recent: recentIds(), playlists, languages: filters?.languages, web: WEB, allArtists: true }),
+      ...homeRows(ready, { recent: recentIds(), playlists, languages: filters?.languages, web: WEB, varietySeed, allArtists: true }),
       ...shelves.filter((g) => g.key === "busy"),
     ];
     shelfOrders = new Map(browse.map((g) => [g.key, g.songs]));
@@ -6174,7 +6349,9 @@ async function viewTvLibrary() {
     if (!c) return;
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
     const line = model.lines[+c.closest(".tvl-cards").dataset.i];
-    keepPlayOrder((shelfOrders.get(model.sections[line.section].key) || order).filter((x) => x.status === "ready"));
+    const key = model.sections[line.section].key;
+    keepPlayOrder((shelfOrders.get(key) || order).filter((x) => x.status === "ready"),
+      key.startsWith("playlist-") ? key.slice("playlist-".length) : null);
     sing(byId(c.dataset.id));
   };
   function sing(song) {
@@ -6233,8 +6410,9 @@ async function viewTvLibrary() {
   if (NATIVE) window.karaokeHome = {
     play(id, playlist, ids) {
       const list = playlist && playlists.find((p) => p.id === playlist);
-      if (ids?.includes(id)) sessionSet("playOrder", JSON.stringify(ids));
-      else keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);
+      if (list) keepPlayOrder(list.songs, list.id);
+      else if (ids?.includes(id)) saveOrder(ids);
+      else keepPlayOrder(order);
       sing(byId(id));
     },
     find: () => openFinder(),
@@ -6433,25 +6611,23 @@ async function viewPlayer(id) {
     </div>
     <div class="tvp-controls" id="tvBar">
       <div class="tvp-buttons">
-        <button class="tvb" data-tv="songs" data-label="Songs">${icon("list")}</button>
         <button class="tvb" data-tv="restart" data-label="Start over">${icon("restart")}</button>
+        <button class="tvb" data-tv="previous" data-label="Previous song" aria-label="Previous song">${icon("previous")}</button>
         <button class="tvb" data-tv="rew" data-label="Back 10 s">${icon("rew")}</button>
         <button class="tvb main" data-tv="toggle" id="play" data-label="Play">${icon("play")}</button>
         <button class="tvb" data-tv="ff" data-label="Forward 10 s">${icon("ff")}</button>
+        <button class="tvb" data-tv="next" data-label="Next song" aria-label="Next song">${icon("next")}</button>
         <span class="tvp-pill">${icon("mic")}<span class="lbl">Singer</span>
           <button class="tvb sm" data-tv="vdown" data-label="Quieter">${icon("minus")}</button>
           <b id="vocVal"></b>
           <button class="tvb sm" data-tv="vup" data-label="Louder">${icon("plus")}</button></span>
-        <span class="tvp-pill">${icon("note")}<span class="lbl">Key</span>
-          <button class="tvb sm" data-tv="keydown" data-label="Key lower">${icon("minus")}</button>
-          <b id="keyVal">0</b>
-          <button class="tvb sm" data-tv="keyup" data-label="Key higher">${icon("plus")}</button></span>
         <span class="tvp-pill">${icon("sync")}<span class="lbl">Sync</span>
           <button class="tvb sm" data-tv="early" data-label="Lyrics earlier">${icon("minus")}</button>
           <b id="offVal"></b>
           <button class="tvb sm" data-tv="late" data-label="Lyrics later">${icon("plus")}</button></span>
         <button class="tvb" data-tv="back" id="backBtn">${icon("background")}</button>
-        <button class="tvb" data-tv="auto" id="auto">${icon("next")}</button>
+        <button class="tvb" data-tv="auto" id="auto">Autoplay<span class="auto-track" aria-hidden="true"><i></i></span></button>
+        <button class="tvb" data-tv="queue" data-label="Queue" aria-label="Queue">${icon("queue")}</button>
         <button class="tvb" data-tv="playlist" data-label="Playlists">${icon("playlist")}</button>
       </div>
     </div>
@@ -6467,6 +6643,7 @@ async function viewPlayer(id) {
       </div>
       <button class="btn" id="plAdd" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>
       ${WEB ? "" : `<a class="btn edit-lyrics" href="#/edit/${id}" aria-label="Edit lyrics">${icon("edit")} Lyrics</a>`}
+      ${WEB ? "" : `<button class="btn danger" id="deleteSong" title="Delete from library" aria-label="Delete from library">${icon("trash")}</button>`}
     </div>
     <div class="singing-area">
       <div class="mic-meter" id="micMeter" role="group" aria-label="Live microphone gain" hidden>
@@ -6521,6 +6698,8 @@ async function viewPlayer(id) {
           </div>
         </div>
         <div class="player-tools">
+          <button id="queue" title="Queue" aria-label="Queue" aria-haspopup="dialog">${icon("queue")}<span>Queue</span></button>
+          ${WEB ? "" : `<button id="playTV" title="Play on TV" aria-label="Play on TV">${icon("cast")}<span>Play on TV</span></button>`}
           <button id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}<span>Headphones</span></button>
           <button id="bg" title="Background" aria-label="Background">${icon("background")}<span>Background</span></button>
           <button id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}<span>Save video</span></button>
@@ -6624,7 +6803,7 @@ async function viewPlayer(id) {
   function showOffset() { $("offVal").textContent = TV ? syncText(offsetMs) : `${offsetMs} ms`; saving?.show(); }
   showVocals(); showOffset();
   let keyWant = null;  // the key asked for, while the player is still moving to it (nudgeKey)
-  {  // this song's key, as last set in this browser
+  if (!TV) {  // Never start pitch processing on TV, even with a key saved by an older version.
     const k = Math.max(-KEY_MOST, Math.min(KEY_MOST, Math.round(Number(localStorageGet(`key.${id}`, "0"))) || 0));
     if (k) player.setKey(k).then(showKey, (e) => report(e, "Could not change the key"));
   }
@@ -6821,9 +7000,106 @@ async function viewPlayer(id) {
     if (!TV) toast(autoNext ? "Autoplay on: the next song plays when this one ends." : "Autoplay off.");
   }
   showAuto();
+  // Reading the queue doesn't pause the song or prevent autoplay at the end.
+  const queue = document.createElement("dialog");
+  queue.className = "play-queue";
+  queue.setAttribute("aria-labelledby", "queueTitle");
+  stage.append(queue);
+  let moveQueue = null;
+  queue.onclick = (e) => {
+    e.stopPropagation();
+    const track = e.target.closest("[data-track]");
+    if (track) goToTrack(track.dataset.track);
+    if (e.target === queue || e.target.closest("button")) queue.close();
+  };
+  queue.onclose = () => {
+    if (queue.open) return;
+    moveQueue = null;
+    queue.replaceChildren();
+    if (!alive || upNext || handingOff) return;
+    if (TV) showBar("[data-tv=queue]"); else wake();
+  };
+  // Only mount one page on the TV, even when the whole library is queued.
+  function tvQueue(list, songs) {
+    const size = 6;
+    let selected = -1, start = -1;
+    const done = queue.querySelector("header button");
+    const steps = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: -size, ArrowRight: size };
+    moveQueue = (key) => {
+      if (!(key in steps)) return;
+      if (document.activeElement === done && key === "ArrowDown") selected = 0;
+      else if (selected === 0 && key === "ArrowUp") { done.focus(); return; }
+      else selected = Math.max(0, Math.min(songs.length - 1, selected + steps[key]));
+      const page = selected - selected % size;
+      if (start !== page) {
+        start = page;
+        queue.querySelector("h3").textContent = `Queue · ${start + 1}–${Math.min(start + size, songs.length)} of ${songs.length}`;
+        list.innerHTML = songs.slice(start, start + size).map((s, i) => `
+          <button data-track="${esc(s.id)}"><span>${start + i + 1}</span>
+            <span><strong dir="auto">${esc(s.title)}</strong><small dir="auto">${esc(s.artist || "")}</small></span>
+            <span>${s.duration ? fmt(s.duration) : ""}</span></button>`).join("");
+      }
+      list.children[selected - start].focus();
+    };
+    moveQueue("ArrowDown");
+  }
+  async function openQueue() {
+    queue.innerHTML = `<header><h3 id="queueTitle">Queue</h3><button autofocus>Done</button></header>
+      <div class="muted">${autoNext ? "Up next" : "Autoplay is off. Turn it on to play these songs automatically."}</div>
+      <div class="queue-list" aria-live="polite">Loading songs…</div>`;
+    if (TV) queue.querySelector(".muted").textContent =
+      (autoNext ? "Up next" : "Autoplay off") + "  ·  ↑ ↓ Select  ·  ← → Page  ·  OK Play";
+    const list = queue.querySelector(".queue-list");
+    queue.showModal();
+    try {
+      const songs = await upcomingSongs(id);
+      if (!queue.open || !list.isConnected) return;
+      if (TV && songs.length) { tvQueue(list, songs); return; }
+      list.innerHTML = songs.length ? `<ol>${songs.map((s) => `<li>
+        <div><strong dir="auto">${esc(s.title)}</strong>${s.artist ? `<div class="muted" dir="auto">${esc(s.artist)}</div>` : ""}</div>
+        <span class="muted">${s.duration ? fmt(s.duration) : ""}</span></li>`).join("")}</ol>`
+        : sessionGet("playPlaylist") ? "No other playable songs in this playlist." : "No other songs in this queue.";
+    } catch (e) { list.textContent = `Could not load the queue. ${e.message}`; }
+  }
+  const canLeave = () => !recorder?.unsaved() || confirm("Leave this song? Your recording isn't downloaded, so it will be lost.");
+  let leaving = false;
+  async function leavePlayer(action) {
+    if (WEB || leaving || !canLeave()) return;
+    const deleting = action === "delete";
+    if (deleting && !confirm(`Delete “${song.title}” from the library and all playlists on every device? Your original file in the inbox is kept.`)) return;
+    stopUpNext();
+    leaving = true;
+    const done = deleting ? await deleteFromLibrary(song) : await playOnScreen(id, { tvOnly: true });
+    if (!alive) return;
+    if (!done) { leaving = false; return; }
+    if (deleting) {
+      sessionSet("lastSung", null);
+      location.replace("#/");
+    } else {
+      // Closing this player stops local audio and its remote listener once the TV accepts the song.
+      location.hash = "#/remote";
+    }
+  }
   function stopUpNext() {
     if (!upNext) return;
     clearInterval(upNext.timer); upNext.el.remove(); upNext = null;
+  }
+  function goToTrack(trackId) {
+    stopUpNext();
+    if (!alive || handingOff || (appAway() && !bgPlay)) return;
+    handingOff = true;
+    playSong(trackId);
+  }
+  async function skipTrack(step) {
+    if (!alive || leaving || handingOff || !canLeave()) return;
+    stopUpNext();
+    leaving = true;
+    try {
+      const next = await songAfter(id, step);
+      if (next) goToTrack(next.id);
+      else if (alive) toast("No other playable songs in this queue.");
+    } catch (e) { if (alive) report(e, "Could not skip songs"); }
+    finally { leaving = false; }
   }
   // "Next: <song> in 5…", with Play now and Stop. Stop: what happens without autoplay.
   async function playNext() {
@@ -6832,15 +7108,9 @@ async function viewPlayer(id) {
       report(e, "Autoplay: could not find the next song");
       return false;
     }
-    if (!next || !alive) return false;
+    if (!next || !alive || leaving || handingOff || !autoNext || player.playing) return false;
     let left = Math.ceil(cfg.autoplay_wait_seconds);
-    const go = () => {
-      stopUpNext();
-      if (appAway() && !bgPlay) return;
-      handingOff = true;
-      playNow = next.id;
-      location.hash = `#/play/${next.id}`;
-    };
+    const go = () => goToTrack(next.id);
     if (!left || (!TV && (!PHONE_APP || bgPlay) && document.hidden)) { go(); return true; }
     const el = document.createElement("div");
     el.className = "up-next";
@@ -6870,10 +7140,12 @@ async function viewPlayer(id) {
     if (TV) showBar("[data-tv=restart]");
   }
   player.onended = async () => {
+    queue.close();
+    if (tvPlOpen()) closeTvPlaylists();
     showPlaying(); backdrop.pause();
     if (recorder?.ended()) { sendState(true); return; }  // a recording to hear or download first
-    if (autoNext && !panels().length && (TV || document.activeElement !== seekEl) && await playNext()) return;
-    afterEnd();
+    if (!leaving && autoNext && !panels().length && (TV || document.activeElement !== seekEl) && await playNext()) return;
+    if (alive && !leaving && !handingOff && !player.playing) afterEnd();
   };
   player.onerror = (e) => { showPlaying(); backdrop.pause(); report(e, "Playback failed"); };
   let skipTold = false;
@@ -6910,18 +7182,10 @@ async function viewPlayer(id) {
     seekbackward: (d) => { if (alive) seekTo(player.time - (d?.seekOffset || 10)); },
     seekforward: (d) => { if (alive) seekTo(player.time + (d?.seekOffset || 10)); },
     seekto: (d) => { if (alive && d?.seekTime != null) seekTo(d.seekTime); },
-    nexttrack: async () => {
-      if (!alive) return;
-      try {
-        const next = await songAfter(id);
-        if (!next || !alive) return;
-        handingOff = true;
-        playNow = next.id;
-        location.hash = `#/play/${next.id}`;
-      } catch (e) { report(e, "Could not skip to the next song"); }
-    },
+    nexttrack: () => skipTrack(1),
     previoustrack: () => {
       if (!alive) return;
+      if (TV) return skipTrack(-1);
       if (player.time > 3) startOver(); else history.back();
     },
   };
@@ -6969,7 +7233,7 @@ async function viewPlayer(id) {
   }
   function hideBar() {
     clearTimeout(barTimer);
-    if (!player.playing || tvPlOpen()) return;  // paused: keep the controls on screen
+    if (!player.playing || tvPlOpen() || queue.open) return;  // paused: keep the controls on screen
     stage.classList.remove("show-ui");
     document.activeElement?.blur();
   }
@@ -6977,7 +7241,7 @@ async function viewPlayer(id) {
 
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
-  const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next, .mic-meter");
+  const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next, .mic-meter, .play-queue");
   const panels = () => [headphones, saving, backgrounds, recorder, fsHelp].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
@@ -7005,7 +7269,8 @@ async function viewPlayer(id) {
     $("fs").setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
   }
   const tvActs = {
-    songs: () => { location.hash = "#/"; },
+    previous: () => skipTrack(-1),
+    next: () => skipTrack(1),
     restart: startOver,
     rew: () => seekTo(player.time - 10),
     ff: () => seekTo(player.time + 10),
@@ -7014,10 +7279,9 @@ async function viewPlayer(id) {
     vup: () => setVocals(singerStep(vocalsNow(), 1, cfg.singer_steps) / 100),
     early: () => nudgeOffset(-100),
     late: () => nudgeOffset(100),
-    keydown: () => nudgeKey(-1),
-    keyup: () => nudgeKey(1),
     back: nextBackground,
     auto: toggleAuto,
+    queue: openQueue,
     playlist: () => openTvPlaylists(),
   };
   // The TV's "Add to playlist": the playlists (the same as on the phone), OK puts this song in
@@ -7095,9 +7359,10 @@ async function viewPlayer(id) {
       const b = e.target.closest("[data-tv]");
       if (!b) return;
       await tvActs[b.dataset.tv]();
-      if (b.dataset.tv !== "songs" && !tvPlOpen()) showBar();
+      if (alive && !tvPlOpen() && !queue.open) showBar();
     };
     window.karaokeBack = () => {
+      if (queue.open) { queue.close(); return true; }
       if (tvPlOpen()) { closeTvPlaylists(); return true; }
       if (upNext) { stopUpNext(); afterEnd(); return true; }
       if (barOpen() && player.playing) { hideBar(); return true; }
@@ -7127,9 +7392,18 @@ async function viewPlayer(id) {
     for (const b in open) $(b).addEventListener("click", () => { for (const o in open) if (o !== b) open[o].hide(); });  // one at a time
     $("fs").onclick = toggleFullScreen;
     $("auto").onclick = toggleAuto;
+    $("queue").onclick = openQueue;
+    if (!WEB) {
+      $("playTV").onclick = () => leavePlayer("tv");
+      $("deleteSong").onclick = () => leavePlayer("delete");
+    }
+    window.karaokeBack = () => {
+      if (!queue.open) return false;
+      queue.close(); return true;
+    };
     $("plAdd").onclick = () => addToPlaylist(song);
     stage.querySelector(".stage-top a[href='#/']").onclick = (e) => {
-      if (recorder?.unsaved() && !confirm("Leave this song? Your recording isn't downloaded, so it will be lost.")) e.preventDefault();
+      if (!canLeave()) e.preventDefault();
     };
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
@@ -7158,6 +7432,20 @@ async function viewPlayer(id) {
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   const onKey = (e) => {
+    if (TV && (e.key === "MediaTrackNext" || e.key === "MediaTrackPrevious")) {
+      e.preventDefault();
+      if (!e.repeat) skipTrack(e.key === "MediaTrackNext" ? 1 : -1);
+      return;
+    }
+    if (queue.open) {
+      if (moveQueue && e.key.startsWith("Arrow")) { e.preventDefault(); moveQueue(e.key); }
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const list = queue.querySelector(".queue-list");
+        list.scrollBy(0, (e.key === "ArrowUp" ? -1 : 1) * list.clientHeight * .8);
+      } else if (e.key === "Escape") { e.preventDefault(); queue.close(); }
+      return;
+    }
     if (e.target.closest?.(".mic-meter") && (e.code === "Space" || e.key === "Enter")) return;
     if (upNext && !tvPlOpen()) {  // "Next song": its buttons take the keys; OK or Enter presses the one in focus
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -7228,8 +7516,10 @@ async function viewPlayer(id) {
       else if (m.action === "vocals") setVocals(m.value);
       else if (m.action === "offset") nudgeOffset(m.by);
       else if (m.action === "background") followBackground();
-      else if (m.action === "play_song" && m.id !== id) playSong(m.id);
-      else if (m.action === "play_song" && !player.playing) toggle();
+      else if (m.action === "play_song") receiveSong(m, id, () => {
+        stopUpNext(); queue.close();
+        if (!player.playing) toggle();
+      });
     };
   }
   if (!TV && playNow === id) toggle();

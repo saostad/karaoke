@@ -31,6 +31,20 @@ assert.notEqual(ids(homeRows(data.songs, {...opts, day: data.day + 1})[0]), ids(
 const tv = homeRows(data.songs, {...opts, allArtists: true, web: false});
 assert.equal(tv.filter(r => r.key.startsWith("artist:")).length, 3);
 assert.equal(tv.find(r => r.type === "video").title, "Music videos");
+// A newest-first import grouped by artist, with almost all tracks eligible in all four rows.
+const batch = Array.from({length: 400}, (_, i) => ({
+  id: "song" + i, artist: "Artist " + Math.floor(i / 8), has_video: i === 0,
+  duration: i % 8 ? 125 : 210,
+}));
+const shelves = (varietySeed, mixSeed) => homeRows(batch, {day: 100, varietySeed, mixSeed})
+  .filter(r => ["audio", "short", "quick", "mix"].includes(r.key));
+const first = shelves(77);
+assert.deepEqual(first, shelves(77));
+assert.equal(new Set(first.flatMap(r => r.songs.slice(0, 20).map(s => s.id))).size, 80);
+assert.equal(new Set(first.flatMap(r => r.songs.slice(0, 5).map(s => s.artist))).size, 20);
+first.forEach((r, i) => assert.notEqual(ids(r), ids(shelves(78)[i])));
+assert.deepEqual(first.slice(0, 3), shelves(77, 42).slice(0, 3));
+assert.notEqual(ids(first[3]), ids(shelves(77, 42)[3]));
 const covers = data.songs.map((s, i) => ({...s, cover: i < 5}));
 const privateArt = covers.map(({cover, ...s}) => ({...s, singer_picture: cover ? "local" : ""}));
 assert.equal(ids(homeRows(covers, opts)[0]), ids(homeRows(privateArt, opts)[0]));

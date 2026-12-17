@@ -55,11 +55,25 @@ class HomeGridTest {
         assertEquals(rows.size, byKey.size)
         assertEquals(songs.take(20), rows[1].songs)
         assertEquals(songs.filter { it.video }.toSet(), byKey.getValue("videos").songs.toSet())
-        assertEquals(songs.filter { it.duration == "2:05" }, byKey.getValue("short").songs)
+        assertEquals(songs.filter { it.duration == "2:05" }.toSet(), byKey.getValue("short").songs.toSet())
         assertEquals(songs, byKey.getValue("library").songs)
         assertSame(playlist, byKey["playlist-1"])
         assertEquals(6, rows.count { it.key.startsWith("artist:") })
         assertEquals(6, byKey.getValue("artist:a").songs.size)
+    }
+
+    @Test fun overlappingShelvesVaryArtistsAndSongsWithoutMovingOnRefresh() {
+        val batch = (0 until 400).map {
+            Song("song$it", "Title", "Artist ${it / 8}", if (it % 8 == 0) "3:30" else "2:05",
+                true, it == 0, 0, "", 0, "", "", "")
+        }
+        fun shelves(seed: Int) = Discovery.rows(batch, 100, emptyList(), emptyList(), varietySeed = seed)
+            .filter { it.key in listOf("audio", "short", "quick", "mix") }
+        val rows = shelves(77)
+        assertEquals(rows, shelves(77))
+        assertNotEquals(rows, shelves(78))
+        assertEquals(80, rows.flatMap { it.songs.take(20) }.distinctBy { it.id }.size)
+        assertEquals(20, rows.flatMap { it.songs.take(5) }.distinctBy { it.artist }.size)
     }
 
     @Test fun filteringAndEmptyStatesKeepTheServersRows() {

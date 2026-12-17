@@ -18,14 +18,14 @@
     ["new", "Recently added", "gfedcba"],
     ["artist:ada", "Ada", "egdc"],
     ["videos", "From music videos", "fe"],
-    ["audio", "Audio tracks", "gdcba"],
+    ["audio", "Audio tracks", "abdgc"],
     ["playlist-1", "Party", "ea"],
     ["short", "Under 3 minutes", "f"],
-    ["quick", "Quick sings", "fed"],
+    ["quick", "Quick sings", "dfe"],
     ["long", "Epic classics", "a"],
-    ["mix", "Rediscover", "cebfdga"],
-    ["lang:English", "English", "ged"],
-    ["lang:Persian", "Persian", "fcb"],
+    ["mix", "Rediscover", "bgacfde"],
+    ["lang:English", "English", "gde"],
+    ["lang:Persian", "Persian", "bcf"],
     ["library", "All songs", "gfedcba"]
   ]
 }

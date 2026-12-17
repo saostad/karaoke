@@ -17,27 +17,36 @@ const grab = (start, end) => {
   if (at < 0) throw new Error(`${start} not found in app.js`);
   return src.slice(at, src.indexOf(end, at) + end.length);
 };
-const { kept, listed, stored, after } = JSON.parse(process.argv[2]);
+const { kept, listed, stored, after, preview, tv, step, playlist, synced } =
+  JSON.parse(process.argv[2]);
 const session = new Map(stored === undefined ? [] : [["playOrder", stored]]), asked = [];
 const sessionGet = (k) => session.get(k) ?? null, sessionSet = (k, v) => session.set(k, v);
 const api = async (path) => {
   asked.push(path);
-  return path === "/api/songs" ? { songs: listed } : { id: path.split("/").pop() };
+  if (path === "/api/songs") return { songs: listed };
+  const id = path.split("/").pop();
+  if (id === "deleted") throw Object.assign(new Error("gone"), {status: 404});
+  return listed.find(s => s.id === id) || { id, status: "ready" };
 };
 console.warn = () => {};
-const [keepPlayOrder, songAfter] = new Function("sessionGet", "sessionSet", "api", [
-  grab("function keepPlayOrder(", "\n"), grab("async function songAfter(", "\n}\n"),
-  "return [keepPlayOrder, songAfter];"].join("\n"))(sessionGet, sessionSet, api);
-if (kept) keepPlayOrder(kept.map((id) => ({ id })));
-songAfter(after).then((next) => console.log(JSON.stringify({ next: next && next.id, asked })));
+const [keepPlayOrder, songAfter, upcomingSongs] = new Function(
+  "sessionGet", "sessionSet", "api", "TV", "playlistsSync", [
+  grab("let orderRevision =", "// The song that was opened last"),
+  "return [keepPlayOrder, songAfter, upcomingSongs];"].join("\n"))(sessionGet, sessionSet, api, tv,
+  async () => synced ? [{id: playlist, songs: synced.map(id => ({id}))}] : []);
+if (kept) keepPlayOrder(kept.map((id) => ({ id })), playlist);
+if (preview) upcomingSongs(after).then(songs =>
+  console.log(JSON.stringify({ids: songs.map(s => s.id), asked})));
+else songAfter(after, step).then((next) =>
+  console.log(JSON.stringify({ next: next && next.id, asked })));
 """
 
 
-def after(song, kept=None, listed=(), stored=None):
+def after(song, kept=None, listed=(), stored=None, preview=False, **options):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed: cannot run the page's JavaScript")
-    data = {"kept": kept, "after": song,
+    data = {**options, "preview": preview, "kept": kept, "after": song,
             "listed": [{"id": i, "status": st} for i, st in listed]}
     if stored is not None:
         data["stored"] = stored
@@ -56,9 +65,48 @@ def test_after_the_last_the_first():
 
 def test_from_elsewhere_all_the_ready_songs():
     got = after("x", kept=["a", "b"], listed=[("x", "ready"), ("y", "processing"), ("z", "ready")])
-    assert got == {"next": "z", "asked": ["/api/songs", "/api/songs/z"]}
+    assert got == {"next": "z", "asked": ["/api/songs"]}
     assert after("q", stored="{not json", listed=[("q", "ready"), ("r", "ready")])["next"] == "r"
 
 
 def test_nothing_when_it_is_the_only_song():
     assert after("a", kept=["a"])["next"] is None
+
+
+def test_queue_follows_the_saved_shuffle_and_wraps_without_repeating_the_current_song():
+    kept = ["b", "e", "a", "d"]
+    listed = [(i, "ready") for i in "abcde"]
+    assert after("e", kept, listed, preview=True) == {
+        "ids": ["a", "d", "b"], "asked": ["/api/songs"]}
+    assert after("a", ["a"], listed, preview=True)["ids"] == []
+
+
+def test_queue_and_autoplay_skip_deleted_and_unready_songs():
+    listed = [("a", "ready"), ("b", "processing"), ("c", "ready"), ("d", "ready")]
+    for kept in (["d", "a", "deleted", "b", "c"], ["d", "a", "b", "c"], None):
+        queue = after("a", kept, listed, preview=True)["ids"]
+        assert queue == ["c", "d"]
+        assert after("a", kept, listed)["next"] == queue[0]
+
+
+def test_tv_single_song_shelf_and_stale_orders_continue_through_ready_library():
+    listed = [("a", "ready"), ("b", "ready"), ("c", "processing"), ("d", "ready")]
+    for kept in (["b"], ["b", "deleted", "c"], None):
+        assert after("b", kept, listed, tv=True, preview=True)["ids"] == ["d", "a"]
+        assert after("b", kept, listed, tv=True)["next"] == "d"
+        assert after("b", kept, listed, tv=True, step=-1)["next"] == "a"
+    assert after("b", ["b"], [("b", "ready")], tv=True)["next"] is None
+
+
+def test_tv_playlist_updates_and_shuffle_wrap_in_both_directions():
+    listed = [(i, "ready") for i in "abcd"]
+    for options, expected in [
+        ({}, ["d", "a"]),
+        ({"playlist": "party", "synced": ["b", "a", "deleted", "c"]}, ["a", "c"]),
+        ({"playlist": "party", "synced": ["a", "c"]}, ["c", "a"]),
+        ({"playlist": "party", "synced": ["b"]}, []),
+    ]:
+        args = dict(kept=["a", "b", "d"], listed=listed, tv=True, **options)
+        assert after("b", preview=True, **args)["ids"] == expected
+        assert after("b", **args)["next"] == (expected[0] if expected else None)
+        assert after("b", step=-1, **args)["next"] == (expected[-1] if expected else None)

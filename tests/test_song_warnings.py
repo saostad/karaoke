@@ -18,28 +18,28 @@ const grab = (start, end) => {
   if (at < 0) throw new Error(`${start} not found in app.js`);
   return src.slice(at, src.indexOf(end, at) + end.length);
 };
-const songRow = new Function([
+const { song, open, artist, web } = JSON.parse(process.argv[2]);
+const songRow = new Function("WEB", [
   grab("const esc =", ");\n"), grab("const fmt =", "\n};\n"), grab("const STEP_LABEL", "};\n"),
   grab("const ICON =", "\n};\n"), grab("const icon =", ";\n"), grab("const warnCount", ";\n"),
   grab("const foundLine", ";\n"), grab("function artHue(", "\n}\n"),
   grab("function artStyle(", "\n}\n"), grab("const artImg", ";\n"), grab("const songPic", ";\n"),
   grab("const AGO =", ";\n"), grab("function whenAgo(", "\n}\n"),
   grab("function playsText(", "\n}\n"),
-  "const BIG_SCREEN = true, WEB = false;", grab("function songRow(", "\n}\n"),
-  "return songRow;"].join("\n"))();
-const { song, open } = JSON.parse(process.argv[2]);
-console.log(songRow(song, open));
+  "const BIG_SCREEN = false, TV_BUTTONS = !WEB;", grab("function songRow(", "\n}\n"),
+  "return songRow;"].join("\n"))(web);
+console.log(songRow(song, open, false, null, artist));
 """
 
 
-def row(notices, warnings_open=False):
+def row(notices, warnings_open=False, *, artist=False, web=False):
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed: cannot run the page's JavaScript")
     song = {"id": "abc", "title": "Song", "artist": "Singer", "duration": 60, "status": "ready",
             "has_video": False, "error": None, "source_url": None, "notices": notices}
-    out = subprocess.run([node, "-e", RUNNER, str(APP_JS),
-                          json.dumps({"song": song, "open": warnings_open})],
+    args = {"song": song, "open": warnings_open, "artist": artist, "web": web}
+    out = subprocess.run([node, "-e", RUNNER, str(APP_JS), json.dumps(args)],
                          capture_output=True, text=True, encoding="utf-8", check=True)
     return out.stdout
 
@@ -64,3 +64,14 @@ def test_opened_warnings_stay_open_when_the_list_is_redrawn():
     html = row(["2 lines unclear"], warnings_open=True)
     assert 'aria-expanded="true" aria-label="1 warning about' in html
     assert 'class="warnings"' in html and 'class="warnings" hidden' not in html
+
+
+def test_artist_tracks_have_separate_play_and_warning_targets_and_a_menu():
+    html = row(["Review <timing>"], warnings_open=True, artist=True)
+    assert 'href="#/play/abc"' in html and 'class="song-pic"' not in html
+    assert html.index("</a>") < html.index('data-act="warnings"')
+    assert 'aria-expanded="true"' in html and "Review &lt;timing&gt;" in html
+    assert 'data-act="more"' in html and 'data-act="playlist"' in html
+    assert 'data-act="delete"' not in html
+    assert 'data-act="tv"' in html
+    assert 'data-act="tv"' not in row([], artist=True, web=True)

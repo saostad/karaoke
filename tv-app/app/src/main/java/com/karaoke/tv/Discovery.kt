@@ -21,7 +21,7 @@ object Discovery {
     }
 
     fun <T : Track> rows(songs: List<T>, day: Int, recent: List<String>,
-                         playlists: List<Row<T>>, audioOnly: Boolean = false): List<Row<T>> {
+                         playlists: List<Row<T>>, audioOnly: Boolean = false, varietySeed: Int = 0): List<Row<T>> {
         if (songs.isEmpty()) return emptyList()
         val byId = songs.associateBy { it.id }
         val sorted = songs.sortedBy { it.id }
@@ -41,34 +41,64 @@ object Discovery {
         val videos = songs.filter { it.video }
         val short = songs.filter { it.seconds > 0 && it.seconds < 180 }
         val quick = songs.filter { it.seconds > 0 && it.seconds <= 240 }
-        // Fisher-Yates with the same unsigned 32-bit seed on Android and the web.
-        val mix = sorted.toMutableList()
-        var seed = day
-        for (i in mix.lastIndex downTo 1) {
-            seed = seed * 1664525 + 1013904223
-            val j = ((seed.toLong() and 0xffffffffL) % (i + 1)).toInt()
-            java.util.Collections.swap(mix, i, j)
+        // Same seeded shuffle and first-screen diversity weights as home.js.
+        val singers = songs.associate { it.id to it.artist.trim().lowercase().ifEmpty { it.id } }
+        val shown = mutableMapOf<String, Int>()
+        val leading = mutableMapOf<String, Int>()
+        fun varied(key: String, tracks: List<T>): List<T> {
+            val list = tracks.sortedBy { it.id }.toMutableList()
+            var seed = day xor varietySeed
+            for (ch in key) seed = seed * 31 + ch.code
+            for (i in list.lastIndex downTo 1) {
+                seed = seed * 1664525 + 1013904223
+                val j = (((seed.toLong() and 0xffffffffL) * (i + 1)) ushr 32).toInt()
+                java.util.Collections.swap(list, i, j)
+            }
+            val used = mutableMapOf<String, Int>()
+            var last: String? = null
+            for (i in 0 until minOf(20, list.size)) {
+                var best = i
+                var lowest = Int.MAX_VALUE
+                for (j in i until list.size) {
+                    val id = list[j].id
+                    val who = singers.getValue(id)
+                    val score = 8 * (shown[id] ?: 0) + 4 * (used[who] ?: 0) +
+                        (if (last == who) 6 else 0) + (if (i < 5) leading[who] ?: 0 else 0)
+                    if (score < lowest) { best = j; lowest = score }
+                    if (score == 0) break
+                }
+                java.util.Collections.swap(list, i, best)
+                last = singers.getValue(list[i].id)
+                used[last] = (used[last] ?: 0) + 1
+            }
+            return list
         }
         return buildList {
             fun row(key: String, title: String, tracks: List<T>) {
-                if (tracks.isNotEmpty()) add(Row(key, title, tracks))
+                if (tracks.isEmpty()) return
+                add(Row(key, title, tracks))
+                tracks.take(20).forEachIndexed { i, track ->
+                    shown[track.id] = (shown[track.id] ?: 0) + if (i < 5) 2 else 1
+                    val who = singers[track.id] ?: track.id
+                    if (i < 5) leading[who] = (leading[who] ?: 0) + 1
+                }
             }
             row("picks", "Pick of the day", daily)
             row("again", "Sing again", recent.distinct().mapNotNull(byId::get).take(20))
             row("new", "Recently added", songs.take(20))
-            if (spotlight != null) add(spotlight.copy(songs = spotlight.songs.sortedByDescending { it.video }))
+            if (spotlight != null) row(spotlight.key, spotlight.title, spotlight.songs.sortedByDescending { it.video })
             if (videos.isNotEmpty()) {
-                row("videos", if (audioOnly) "From music videos" else "Music videos", rotate(videos))
-                row("audio", "Audio tracks", songs.filterNot { it.video })
+                row("videos", if (audioOnly) "From music videos" else "Music videos", varied("videos", videos))
+                row("audio", "Audio tracks", varied("audio", songs.filterNot { it.video }))
             }
-            addAll(playlists.filter { it.songs.isNotEmpty() })
-            row("short", "Under 3 minutes", short)
-            if (quick.size != short.size) row("quick", "Quick sings", quick)
-            row("long", "Epic classics", songs.filter { it.seconds >= 300 })
-            if (songs.size > 1) row("mix", "Rediscover", mix.take(20))
+            playlists.forEach { row(it.key, it.title, it.songs) }
+            row("short", "Under 3 minutes", varied("short", short))
+            if (quick.size != short.size) row("quick", "Quick sings", varied("quick", quick))
+            row("long", "Epic classics", varied("long", songs.filter { it.seconds >= 300 }))
+            if (songs.size > 1) row("mix", "Rediscover", varied("mix", sorted).take(20))
             val languages = songs.filter { it.language.isNotBlank() }.groupBy { it.language }
             for ((name, tracks) in languages.toSortedMap()) {
-                if (tracks.size < songs.size) row("lang:$name", name, tracks)
+                if (tracks.size < songs.size) row("lang:$name", name, varied("lang:$name", tracks))
             }
             row("library", "All songs", songs)
             if (!audioOnly) addAll(artists.filter { it !== spotlight })
