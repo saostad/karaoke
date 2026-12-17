@@ -2694,14 +2694,6 @@ class VideoSync {
   }
 }
 
-// A panel that opens upwards from the player's controls gets the room above them, no more:
-// past it, the panel scrolls instead of going off the top of a phone's screen.
-function fitAbove(panel) {
-  if (getComputedStyle(panel).position !== "absolute") { panel.style.maxHeight = ""; return; }  // hung from the top
-  const room = panel.offsetParent?.getBoundingClientRect().top ?? innerHeight;
-  panel.style.maxHeight = `${Math.max(200, Math.floor(room - 8))}px`;
-}
-
 // The player's 🎧 button and panel: which output the singer's headphones and the audience
 // use, the headphones' volume and timing. Remembered in this browser, as outputs belong to
 // the computer it runs on. Returns { open(), close() }.
@@ -4990,7 +4982,6 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
     if (recording && nativeRec) badge.innerHTML = `${icon("record")} Recording${usedMic ? " · " + esc(usedMic) : ""}`;
     meterEl.hidden = !recording;
     if (panel.hidden) return;
-    fitAbove(panel);
     const head = `<h3>${take && !recording && !stopping ? "Your recording" : "Record your singing"}</h3>`;
     if (unsupported) { panel.innerHTML = `${head}<p>${unsupported}</p>`; return; }
     if (recording) { panel.innerHTML = `${head}<p>Recording. Press ■ or R to stop.</p>`; return; }
@@ -5454,6 +5445,8 @@ function backgroundPanel(song, button, panel, changed, player) {
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
+  back: "M15.4 4.6 8 12l7.4 7.4 1.4-1.4-6-6 6-6z",
+  edit: "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.42l-2.33-2.33a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.83-1.83z",
   star: "M12 2L15 8.6 22.5 9.5 17 14.7 18.5 22 12 18.3 5.5 22 7 14.7 1.5 9.5 9 8.6Z",
   filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
@@ -6467,11 +6460,13 @@ async function viewPlayer(id) {
   </div>` : `<div class="stage" id="stage">
     <div class="back" id="back"></div>
     <div class="stage-top">
-      <a class="btn" href="#/">←</a>
-      <div class="t"><div dir="auto"><strong>${esc(song.title)}</strong> <span class="muted">${esc(song.artist || "")}</span></div>
-        <div class="muted small" title="Where these lyrics came from">${esc(provenance(song.lyrics))}</div></div>
+      <a class="btn" href="#/" aria-label="Back to songs">${icon("back")}</a>
+      <div class="t" title="${esc(provenance(song.lyrics))}">
+        <strong dir="auto">${esc(song.title)}</strong>
+        <div class="muted small" dir="auto">${esc(song.artist || "")}</div>
+      </div>
       <button class="btn" id="plAdd" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>
-      ${WEB ? "" : `<a class="btn" href="#/edit/${id}">✎ Lyrics</a>`}
+      ${WEB ? "" : `<a class="btn edit-lyrics" href="#/edit/${id}" aria-label="Edit lyrics">${icon("edit")} Lyrics</a>`}
     </div>
     <div class="singing-area">
       <div class="mic-meter" id="micMeter" role="group" aria-label="Live microphone gain" hidden>
@@ -6495,22 +6490,42 @@ async function viewPlayer(id) {
         <p class="muted small">Safari on iPhone can't hide its bars for a web page. To fill the whole screen,
           add Karaoke to your Home Screen: tap Share, then <b>Add to Home Screen</b>, and open Karaoke from there.</p>
       </div>
-      <input type="range" class="seek" id="seek" min="0" max="1000" value="0">
-      <div class="row">
-        <button class="play-btn" id="play" disabled>▶</button>
-        <span id="clock" class="muted small">0:00</span>
-        <span class="spacer"></span>
-        <span class="ctl-group singer" id="vocals" title="0 = pure karaoke, 100 = original singer">🎤 Singer ${singerControl(Math.round(savedVocals * 100))}</span>
-        <button class="fs-btn" id="rec" title="Record your singing (R)" aria-label="Record your singing (R)" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}><span class="rec-dot"></span><span class="rec-label">REC</span></button>
-        <span class="ctl-group" title="Move the song lower or higher, to fit your voice (semitones)">Key
-          <button id="keyMinus" aria-label="Key lower">−</button><span id="keyVal">0</span><button id="keyPlus" aria-label="Key higher">+</button></span>
-        <span class="ctl-group" title="Move lyrics earlier/later if they are out of sync">Sync
-          <button id="offMinus">−</button><span id="offVal">${offsetMs} ms</span><button id="offPlus">+</button></span>
-        <button class="fs-btn" id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}</button>
-        <button class="fs-btn" id="bg" title="Background" aria-label="Background">${icon("background")}</button>
-        <button class="auto-switch" id="auto"><span class="auto-track" aria-hidden="true"><i></i></span>Autoplay</button>
-        <button class="fs-btn" id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}</button>
-        <button class="fs-btn" id="fs" aria-label="Full screen" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}>${icon(fsElement() ? "windowed" : "fullscreen")}</button>
+      <div class="player-deck">
+        <div class="timeline">
+          <span id="clock">0:00</span>
+          <input type="range" class="seek" id="seek" aria-label="Song position" min="0" max="1000" value="0">
+          <span id="dur">${fmt(song.duration)}</span>
+        </div>
+        <div class="transport">
+          <button id="rec" title="Record your singing (R)" aria-label="Record your singing (R)" ${!PHONE_APP || typeof window.KaraokeTV?.startRecording === "function" ? "" : "hidden"}><span class="rec-dot"></span><span class="rec-label">REC</span></button>
+          <div class="playback">
+            <button id="rew" aria-label="Back 10 seconds" title="Back 10 seconds">${icon("restart")}<span>10</span></button>
+            <button class="play-btn" id="play" aria-label="Play" disabled>${icon("play")}</button>
+            <button id="ff" aria-label="Forward 10 seconds" title="Forward 10 seconds">${icon("restart")}<span>10</span></button>
+          </div>
+          <button class="auto-switch" id="auto"><span class="auto-track" aria-hidden="true"><i></i></span>Autoplay</button>
+        </div>
+        <div class="mixer">
+          <div class="singer" id="vocals" title="0 = pure karaoke, 100 = original singer">
+            <span>${icon("mic")} Singer</span>${singerControl(Math.round(savedVocals * 100))}
+          </div>
+          <div class="stepper" title="Move the song lower or higher, to fit your voice (semitones)">
+            <button id="keyMinus" aria-label="Key lower">${icon("minus")}</button>
+            <span>Key<b id="keyVal">0</b></span>
+            <button id="keyPlus" aria-label="Key higher">${icon("plus")}</button>
+          </div>
+          <div class="stepper" title="Move lyrics earlier/later if they are out of sync">
+            <button id="offMinus" aria-label="Lyrics earlier">${icon("minus")}</button>
+            <span>Sync<b id="offVal">${offsetMs} ms</b></span>
+            <button id="offPlus" aria-label="Lyrics later">${icon("plus")}</button>
+          </div>
+        </div>
+        <div class="player-tools">
+          <button id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}<span>Headphones</span></button>
+          <button id="bg" title="Background" aria-label="Background">${icon("background")}<span>Background</span></button>
+          <button id="ex" title="Save as video" aria-label="Save as video" ${WEB ? "hidden" : ""}>${icon("save")}<span>Save video</span></button>
+          <button id="fs" aria-label="Full screen" ${fsEnabled() || (!PHONE_APP && !INSTALLED) ? "" : "hidden"}>${icon(fsElement() ? "windowed" : "fullscreen")}<span>Full screen</span></button>
+        </div>
       </div>
     </div>
   </div>`;
@@ -6591,11 +6606,13 @@ async function viewPlayer(id) {
     window.KaraokeTV?.keepAwake?.(player.playing);  // the app keeps the phone's screen on
     syncWakeLock();
     syncMediaSession();
+    const label = player.playing ? "Pause" : "Play";
+    playBtn.innerHTML = icon(player.playing ? "pause" : "play");
+    playBtn.setAttribute("aria-label", label);
     if (TV) {
-      playBtn.innerHTML = icon(player.playing ? "pause" : "play");
-      playBtn.dataset.label = player.playing ? "Pause" : "Play";
+      playBtn.dataset.label = label;
       stage.classList.toggle("paused", !player.playing);
-    } else { playBtn.textContent = player.playing ? "❚❚" : "▶"; wake(); }
+    } else wake();
   }
   function showVocals() {
     backdrop.setSinger(player.gainV.gain.value);
@@ -6739,8 +6756,16 @@ async function viewPlayer(id) {
     }
     // Only what changed: every write makes the browser draw again, which a TV can't do 60
     // times a second next to a video.
-    const time = TV ? fmt(t) : `${fmt(t)} / ${fmt(player.duration)}`;
-    if (time !== shownTime) { shownTime = time; clock.textContent = time; }
+    const time = fmt(t);
+    if (time !== shownTime) {
+      shownTime = time;
+      clock.textContent = time;
+      if (!TV) {
+        const duration = fmt(player.duration);
+        if ($("dur").textContent !== duration) $("dur").textContent = duration;
+        seekEl.setAttribute("aria-valuetext", `${time} of ${duration}`);
+      }
+    }
     // The light part of the bar: what is loaded. The sound always is, before the song starts.
     const ready = Math.min(1, backdrop.loadedUntil() / player.duration).toFixed(2);
     if (ready !== shownReady) {
@@ -6975,7 +7000,7 @@ async function viewPlayer(id) {
   }
   function showFullScreen() {
     const on = !!fsElement();
-    $("fs").innerHTML = icon(on ? "windowed" : "fullscreen");
+    $("fs").innerHTML = icon(on ? "windowed" : "fullscreen") + `<span>${on ? "Exit full screen" : "Full screen"}</span>`;
     $("fs").title = `${on ? "Exit full screen" : "Full screen"} (F)`;
     $("fs").setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
   }
@@ -7079,7 +7104,9 @@ async function viewPlayer(id) {
       location.hash = "#/"; return true;
     };
   } else {
+    $("rew").onclick = acts.seekbackward;
     playBtn.onclick = toggle;
+    $("ff").onclick = acts.seekforward;
     seekEl.oninput = () => seekTo((seekEl.value / 1000) * player.duration);
     $("keyMinus").onclick = () => nudgeKey(-1);
     $("keyPlus").onclick = () => nudgeKey(1);
