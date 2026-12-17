@@ -1,5 +1,6 @@
 package com.karaoke.tv.car
 
+import com.karaoke.tv.Discovery
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -15,9 +16,12 @@ class CarError(message: String, cause: Throwable? = null) : Exception(message, c
  * `gone`: a downloaded song that is no longer on the website (still kept).
  * `md5`: each file's MD5 as the website lists it (also its ETag there); empty from older websites.
  */
-data class Kept(val id: String, val title: String, val artist: String, val duration: Double,
+data class Kept(override val id: String, val title: String, override val artist: String, val duration: Double,
                 val gone: Boolean, val dir: File, val savedAt: Long = 0L,
-                val pinned: Boolean = true, val md5: Map<String, String> = emptyMap()) {
+                val pinned: Boolean = true, val md5: Map<String, String> = emptyMap(),
+                override val language: String = "", override val video: Boolean = false,
+                override val cover: Boolean = false) : Discovery.Track {
+    override val seconds get() = duration
     val instrumental get() = File(dir, "instrumental.mp3")
     val vocals get() = File(dir, "vocals.mp3")
     val song get() = File(dir, "song.json")
@@ -26,16 +30,21 @@ data class Kept(val id: String, val title: String, val artist: String, val durat
 
 /** A song as the website lists it (catalog.json), with each file's MD5. */
 data class Listed(val id: String, val title: String, val artist: String, val duration: Double,
-                  val md5: Map<String, String> = emptyMap()) {
+                  val md5: Map<String, String> = emptyMap(),
+                  val language: String = "", val video: Boolean = false, val cover: Boolean = false) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
         .put("duration", duration).put("md5", JSONObject(md5))
+        .put("language", language).put("source_video", video).put("cover", cover)
 
     companion object {
-        fun of(o: JSONObject): Listed {
+        fun of(o: JSONObject, languages: Map<String, String> = emptyMap()): Listed {
             val m = o.optJSONObject("md5")
             val md5 = m?.keys()?.asSequence()?.associateWith { m.optString(it) }?.filterValues { it.isNotEmpty() }
-            return Listed(o.getString("id"), o.optString("title"), o.optString("artist"),
-                o.optDouble("duration", 0.0), md5 ?: emptyMap())
+            // Android's optString can turn JSON null into a singer called "null".
+            return Listed(o.getString("id"), o.optString("title"), if (o.isNull("artist")) "" else o.optString("artist"),
+                o.optDouble("duration", 0.0), md5 ?: emptyMap(),
+                if (o.isNull("language")) "" else o.optString("language").let { languages[it] ?: it },
+                o.optBoolean("source_video"), o.optBoolean("cover") || o.optString("singer_picture").isNotBlank())
         }
     }
 }
@@ -121,7 +130,8 @@ class Store(private val root: File) {
     fun song(id: String): Kept? = songsJson().optJSONObject(id)?.let { kept(id, it) }
 
     private fun kept(id: String, o: JSONObject) = Kept(id, o.optString("title"), o.optString("artist"),
-        o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id), o.optLong("saved_at", 0L))
+        o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id), o.optLong("saved_at", 0L),
+        language = o.optString("language"), video = o.optBoolean("source_video"), cover = o.optBoolean("cover"))
 
     fun etag(id: String, file: String): String? =
         songsJson().optJSONObject(id)?.optJSONObject("files")?.optString(file)?.takeIf { it.isNotEmpty() }
@@ -136,12 +146,14 @@ class Store(private val root: File) {
 
     /** A song is now on the phone, with these files (name: ETag). */
     @Synchronized fun saved(id: String, title: String, artist: String, duration: Double,
-                            files: Map<String, String>) {
+                            files: Map<String, String>, language: String = "",
+                            video: Boolean = false, cover: Boolean = false) {
         val next = JSONObject(index.toString())
         val songs = next.optJSONObject("songs") ?: JSONObject().also { next.put("songs", it) }
         val prevSavedAt = songs.optJSONObject(id)?.optLong("saved_at", 0L)?.takeIf { it > 0L }
         songs.put(id, JSONObject().put("title", title).put("artist", artist)
             .put("duration", duration).put("saved_at", prevSavedAt ?: System.currentTimeMillis())
+            .put("language", language).put("source_video", video).put("cover", cover)
             .put("files", JSONObject(files)))
         write(next)
     }
@@ -171,12 +183,12 @@ class Store(private val root: File) {
 
     /** The ETag of the song list last seen on [site], to ask whether it changed. */
     fun listedEtag(site: String): String? =
-        library.takeIf { it.optString("site") == site && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+        library.takeIf { it.optString("site") == site && it.optInt("version") == 2 && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
 
     /** The website's song list, as just seen. */
     @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>) {
         root.mkdirs()
-        val next = JSONObject().put("site", site).put("etag", etag ?: "")
+        val next = JSONObject().put("version", 2).put("site", site).put("etag", etag ?: "")
             .put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
         val tmp = File(root, "library.json.part")
         tmp.writeText(next.toString())
@@ -197,8 +209,8 @@ class Store(private val root: File) {
         val listed = listed()
         val ids = listed.map { it.id }.toSet()
         merged = listed.map { l ->
-            kept[l.id]?.copy(md5 = l.md5) ?: Kept(l.id, l.title, l.artist, l.duration, gone = false,
-                dir = dir(l.id), pinned = false, md5 = l.md5)
+            (kept[l.id] ?: Kept(l.id, l.title, l.artist, l.duration, gone = false, dir = dir(l.id), pinned = false))
+                .copy(artist = l.artist, md5 = l.md5, language = l.language, video = l.video, cover = l.cover)
         } + kept.values.filter { it.id !in ids }
         mergedById = merged.associateBy { it.id }
         mergedFor = key

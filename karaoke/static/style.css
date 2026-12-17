@@ -152,7 +152,14 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .media-art .card-tv { position: absolute; right: 7px; top: 7px; width: 32px; height: 32px;
   background: rgb(0 0 0 / .62); backdrop-filter: blur(4px); }
 
-/* Spotlight Hero card */
+/* The TV's daily banner, with a compact cover on phones. */
+#homeFeed { --sung: #ffd54a; --text: #f6f4fb; }
+#homeFeed a:focus-visible, #homeFeed button:focus-visible { outline: 2px solid var(--sung); outline-offset: -2px; }
+.hero-dots { display: flex; gap: 5px; position: absolute; bottom: 13px; right: 16px; }
+.hero-dots i { background: rgb(255 255 255 / .35); width: 6px; height: 6px; border-radius: 50%; }
+.hero-dots .on { background: var(--sung); }
+.hero-eyebrow .ic { vertical-align: -2px; font-size: 14px; }
+
 .hero-card { position: relative; display: flex; align-items: center; gap: 16px; padding: 16px;
   border-radius: 16px; margin-bottom: 20px; overflow: hidden;
   background: linear-gradient(135deg, hsl(var(--h1) 58% 26% / .95), hsl(var(--h2) 55% 14% / .98));
@@ -167,6 +174,7 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .hero-shuffle { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; padding: 0;
   display: grid; place-items: center; border-radius: 50%; font-size: 15px; color: #fff;
   background: rgb(0 0 0 / .28); border: 1px solid rgb(255 255 255 / .22); cursor: pointer; }
+.hero-shuffle .ic { width: 22px; height: 22px; transform: rotate(-90deg); }
 .hero-shuffle:hover, .hero-shuffle:focus-visible { background: rgb(0 0 0 / .45); }
 .hero-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase;
   color: var(--sung); }
@@ -185,10 +193,26 @@ body:not(.tv-on) .tv-only { display: none !important; }
   .hero-actions .btn, .hero-actions button { padding: 6px 12px; font-size: 13px; }
 }
 
+@media (min-width: 720px) {
+  .hero-card { flex-direction: row-reverse; padding: 24px 72px 24px 30px; gap: 24px;
+    background: radial-gradient(ellipse at 90% 20%, hsl(var(--h2) 65% 38% / .6), transparent 70%),
+                linear-gradient(105deg, #0d0a1c, hsl(var(--h1) 60% 20%)); }
+  .hero-art { width: 32%; height: auto; aspect-ratio: 16 / 9; }
+  .hero-body { padding-right: 0; }
+  .hero-title { font-size: clamp(24px, 3vw, 36px); letter-spacing: -.025em; }
+  .hero-sub { font-size: 15px; }
+  .hero-actions { margin-top: 16px; }
+  .hero-shuffle { right: 18px; top: calc(50% - 19px); width: 38px; height: 38px; }
+  .hero-dots { bottom: 9px; right: 23%; transform: translateX(50%); }
+}
+@media (max-width: 480px) {
+  .hero-dots { left: 55px; right: auto; transform: translateX(-50%); bottom: 7px; }
+}
+
 /* Horizontal shelves (carousels) */
 .shelf { margin-bottom: 22px; }
 .shelf-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-.shelf-head h2 { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -.015em; }
+.shelf-head h2 { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -.015em; }
 /* Home's "In progress": folded to its counts until the heading is tapped */
 .queue-toggle { width: 100%; min-height: 0; padding: 4px 0; margin-bottom: 2px; border: 0; background: none;
   color: inherit; text-align: left; cursor: pointer; align-items: center; }
@@ -197,7 +221,7 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .queue-toggle[aria-expanded=true] .queue-more .ic { transform: rotate(180deg); }
 .queue-sum { margin-bottom: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-err { color: var(--err, #ff6b6b); }
-.shelf-link { font-size: 13px; font-weight: 600; color: var(--muted); background: none; border: 0;
+.shelf-link { flex: none; font-size: 13px; font-weight: 600; color: var(--muted); background: none; border: 0;
   padding: 2px 6px; min-height: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .shelf-link:hover { color: var(--text); }
 .shelf-row { display: flex; gap: 12px; overflow-x: auto; padding: 2px 2px 6px;

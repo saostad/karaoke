@@ -85,7 +85,7 @@ def test_only_ready_songs_are_published_without_videos_or_private_paths(library)
                             if k.endswith(".json")}
     text = json.dumps(everything, ensure_ascii=False)
     assert "/inbox/" not in text and str(library.root) not in text  # where files are here
-    assert all(not s["has_video"] for s in catalog["songs"])
+    assert all(s["source_video"] and not s["has_video"] for s in catalog["songs"])
     song = json.loads(files["songs/rose.json"].read())
     assert song["background"] == "glow" and song["lyrics"]["data"]["lines"]
     assert json.loads(files["songs/pol.json"].read())["background"] == "aurora"  # the default
@@ -138,6 +138,7 @@ def test_pages_are_marked_and_leave_out_the_desktop_app_icons(tmp_path):
     (out / "old").mkdir(parents=True)
     web.pages(out)
     assert '<html lang="en" data-mode="web">' in (out / "index.html").read_text(encoding="utf-8")
+    assert (out / "home.js").exists()
     assert (out / "web.js").exists() and (out / "app.js").exists()
     assert not (out / "tray-icon.png").exists() and not (out / "old").exists()
     assert '<html lang="en">' in (STATIC / "index.html").read_text(encoding="utf-8")  # untouched

@@ -2,6 +2,7 @@ package com.karaoke.tv.car
 
 import java.io.File
 import java.nio.file.Files
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -25,21 +26,28 @@ class CarBrowseTest {
         assertEquals(listOf("s3", "s1", "s2"), store.songs().map { it.id })
     }
 
-    @Test fun homeShowsRecentlyPlayedFirstThenNewestRemaining() {
-        val songs = listOf(
-            song("s3", "Zebra", "Mahasti"),
-            song("s2", "Bia", "Mahasti"),
-            song("s1", "Aadat", "Siavash"),
-        )
-        // Before anything has been played: newest-first, no section split
-        val initial = CarBrowse.homeEntries(songs, emptyList())
-        assertEquals(listOf("s3", "s2", "s1"), initial.map { it.song.id })
-        assertEquals(listOf(null, null, null), initial.map { it.group })
-
-        // After playing s1: "Recently played" section at top, then "Latest songs" newest-first
-        val afterPlay = CarBrowse.homeEntries(songs, listOf("s1"))
-        assertEquals(listOf("s1", "s3", "s2"), afterPlay.map { it.song.id })
-        assertEquals(listOf("Recently played", "Latest songs", "Latest songs"), afterPlay.map { it.group })
+    @Test fun homeMatchesWebAndKeepsFolderOrderWhenSelectingASong() {
+        val fixture = JSONObject(File("../../tests/home_rows.json").readText())
+        val store = Store(root)
+        store.setSite("https://karaoke.example.com", null)
+        store.setListed(store.site, "tag", Sync.listedOf(fixture))
+        val songs = Store(root).library()
+        val recent = fixture.getJSONArray("recent")
+        val rows = CarBrowse.categories(songs, (0 until recent.length()).map { recent.getString(it) },
+            fixture.getJSONArray("playlists").toString(), fixture.getInt("day"))
+        val expected = fixture.getJSONArray("expected")
+        assertEquals(expected.length(), rows.size)
+        rows.forEachIndexed { i, row ->
+            val want = expected.getJSONArray(i)
+            assertEquals(want.getString(0), row.key)
+            assertEquals(want.getString(1), row.title)
+            assertEquals(want.getString(2), row.songs.joinToString("") { it.id })
+            val selection = CarBrowse.selection(row.key, row.songs.last().id)
+            assertEquals(row.songs.last().id, CarBrowse.songId(selection))
+            assertEquals(row.songs, CarBrowse.queue(selection, rows))
+        }
+        assertNull(CarBrowse.queue(CarBrowse.selection("long", "f"), rows))
+        assertEquals(emptyList<Any>(), CarBrowse.categories(emptyList(), emptyList(), null, 0))
     }
 
     @Test fun recentsArtistsAndLibraryOrderCorrectly() {

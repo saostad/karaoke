@@ -75,7 +75,16 @@ class CarServiceTest {
         assertEquals(listOf("Home", "Recents", "Artists", "Library"), tabs.map { it.mediaMetadata.title.toString() })
         assertTrue(tabs.all { it.mediaMetadata.isBrowsable == true })
 
-        val songs = on { browser.getChildren(CarBrowse.TAB_LIBRARY, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        assertTrue(home.first().mediaMetadata.isPlayable == true)
+        val short = home.single { it.mediaMetadata.title.toString() == "Under 3 minutes" }
+        assertTrue(short.mediaMetadata.isBrowsable == true)
+        val quick = on { browser.getChildren(short.mediaId, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        assertEquals(setOf("aa11", "bb22"), quick.map { CarBrowse.songId(it.mediaId) }.toSet())
+
+        val library = on { browser.getChildren(CarBrowse.TAB_LIBRARY, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        assertTrue(library.first().mediaId == CarBrowse.DOWNLOADED)
+        val songs = library.filter { it.mediaMetadata.isPlayable == true }
         assertEquals(listOf("La Prueba", "Segunda"), songs.map { it.mediaMetadata.title.toString() })
         assertTrue(songs.all { it.mediaMetadata.isPlayable == true })
 
@@ -84,7 +93,7 @@ class CarServiceTest {
         assertEquals(1, recentItems.size)
 
         // Android Auto plays a song by its id: the list plays from it on.
-        on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare(); browser.play() }
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId(quick.first().mediaId).build()); browser.prepare(); browser.play() }
         val titles = mutableSetOf<String>()
         var tracks = 0
         val until = System.currentTimeMillis() + 5000

@@ -4,6 +4,7 @@ import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
+import android.content.SharedPreferences
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
@@ -30,6 +31,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.karaoke.tv.Discovery
 import com.karaoke.tv.R
 import java.io.FileNotFoundException
 import java.util.concurrent.Executors
@@ -80,8 +82,13 @@ class CarService : MediaLibraryService() {
         }
         return p.isPlaying
     }
+    private val playlistListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "playlists") notifyHome(playableSongs())
+    }
+    private var homeDay = Discovery.today()
     private val refreshTick = object : Runnable {
         override fun run() {
+            if (homeDay != Discovery.today()) notifyHome(playableSongs())
             refresh(force = true)
             main.postDelayed(this, resources.getInteger(R.integer.car_refresh_seconds) * 1000L)
         }
@@ -121,6 +128,7 @@ class CarService : MediaLibraryService() {
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
         session = MediaLibrarySession.Builder(this, player, Library())
             .setMediaButtonPreferences(buttons()).build()
+        prefs.registerOnSharedPreferenceChangeListener(playlistListener)
         main.post(refreshTick)
     }
 
@@ -167,10 +175,26 @@ class CarService : MediaLibraryService() {
         }
     }
 
+    private fun categories(songs: List<Kept> = playableSongs()) =
+        CarBrowse.categories(songs, recentIds(), prefs.getString("playlists", null), Discovery.today())
+
+    private var previousFolders = emptySet<String>()
+
+    private fun notifyHome(songs: List<Kept>, historyOnly: Boolean = false) {
+        homeDay = Discovery.today()
+        val rows = categories(songs)
+        val sizes = rows.drop(1).associate { (CarBrowse.CATEGORY + it.key) to it.songs.size }
+        session?.notifyChildrenChanged(CarBrowse.TAB_HOME, sizes.size + (rows.firstOrNull()?.songs?.size ?: 0), null)
+        val changed = if (historyOnly) setOf(CarBrowse.CATEGORY + "again") else previousFolders + sizes.keys
+        for (id in changed) session?.notifyChildrenChanged(id, sizes[id] ?: 0, null)
+        previousFolders = sizes.keys
+    }
+
     private fun libraryChanged() {
         val s = session ?: return
         val songs = playableSongs()
-        for (id in listOf(CarBrowse.TAB_HOME, CarBrowse.TAB_RECENTS, CarBrowse.TAB_ARTISTS,
+        notifyHome(songs)
+        for (id in listOf(CarBrowse.TAB_RECENTS, CarBrowse.TAB_ARTISTS,
                 CarBrowse.TAB_LIBRARY, CarBrowse.DOWNLOADED)) s.notifyChildrenChanged(id, songs.size, null)
         for (a in CarBrowse.artists(songs)) s.notifyChildrenChanged(a.id, a.songs.size, null)
     }
@@ -182,6 +206,7 @@ class CarService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(playlistListener)
         main.removeCallbacks(refreshTick)
         main.removeCallbacks(playTick)
         heard() // a song played up to here may count
@@ -208,8 +233,9 @@ class CarService : MediaLibraryService() {
         }
         editor.apply()
         if (recordHistory) {
-            val count = playableSongs().size
-            session?.notifyChildrenChanged(CarBrowse.TAB_HOME, count, null)
+            val songs = playableSongs()
+            notifyHome(songs, historyOnly = true)
+            val count = CarBrowse.recents(songs, recentIds()).size
             session?.notifyChildrenChanged(CarBrowse.TAB_RECENTS, count, null)
             session?.notifyChildrenChanged(CarBrowse.RECENT_ROOT, if (count > 0) 1 else 0, null)
         }
@@ -269,6 +295,17 @@ class CarService : MediaLibraryService() {
         tabItem(CarBrowse.TAB_LIBRARY, "Library", R.drawable.ic_car_library, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
     )
 
+    private fun categoryItem(row: Discovery.Row<Kept>): MediaItem {
+        val first = row.songs.first()
+        val art = if (hasPicture(first)) CarArt.uri(this, first.id) else iconUri(R.drawable.ic_music_note)
+        return MediaItem.Builder().setMediaId(CarBrowse.CATEGORY + row.key).setMediaMetadata(MediaMetadata.Builder()
+            .setTitle(row.title)
+            .setSubtitle(if (row.songs.size == 1) "1 song" else "${row.songs.size} songs")
+            .setArtworkUri(art).setIsBrowsable(true).setIsPlayable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            .setExtras(gridExtras("Browse categories")).build()).build()
+    }
+
     private fun artistItem(group: CarBrowse.ArtistGroup): MediaItem {
         val art = group.songs.firstNotNullOfOrNull { k -> k.thumb?.let { CarArt.uri(this, k.id) } }
         val subtitle = if (group.songs.size == 1) "1 song" else "${group.songs.size} songs"
@@ -298,8 +335,8 @@ class CarService : MediaLibraryService() {
 
     private fun hasPicture(k: Kept) = k.thumb != null || (!k.pinned && (k.md5.isEmpty() || "thumb.jpg" in k.md5))
 
-    private fun item(k: Kept, groupTitle: String? = null): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
-        .setMediaId(k.id)
+    private fun item(k: Kept, groupTitle: String? = null, mediaId: String = k.id): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
+        .setMediaId(mediaId)
         .setMediaMetadata(MediaMetadata.Builder()
             .setTitle(k.title).setArtist(k.artist)
             .setArtworkUri(if (hasPicture(k)) CarArt.uri(this, k.id) else null)
@@ -381,8 +418,17 @@ class CarService : MediaLibraryService() {
                         prefs.getString(PREF_LAST_SONG, null), prefs.getLong(PREF_LAST_POS_MS, 0L))
                     if (plan != null) listOf(item(plan.songs[plan.startIndex])) else emptyList()
                 }
-                parentId == CarBrowse.TAB_HOME ->
-                    CarBrowse.homeEntries(playableSongs(), recentIds()).map { item(it.song, it.group) }
+                parentId == CarBrowse.TAB_HOME -> {
+                    val rows = categories()
+                    val daily = rows.firstOrNull()
+                    daily?.songs.orEmpty().map { item(it, daily?.title, CarBrowse.selection("picks", it.id)) } +
+                        rows.drop(1).map(::categoryItem)
+                }
+                parentId.startsWith(CarBrowse.CATEGORY) -> {
+                    val key = parentId.removePrefix(CarBrowse.CATEGORY)
+                    categories().firstOrNull { it.key == key }?.songs.orEmpty()
+                        .map { item(it, mediaId = CarBrowse.selection(key, it.id)) }
+                }
                 parentId == CarBrowse.TAB_RECENTS ->
                     CarBrowse.recents(playableSongs(), recentIds()).map { item(it) }
                 parentId == CarBrowse.TAB_ARTISTS ->
@@ -400,7 +446,8 @@ class CarService : MediaLibraryService() {
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
             val found = tabs().firstOrNull { it.mediaId == mediaId }
-                ?: store.find(mediaId)?.let { item(it) }
+                ?: store.find(CarBrowse.songId(mediaId))?.let { item(it, mediaId = mediaId) }
+                ?: categories().firstOrNull { CarBrowse.CATEGORY + it.key == mediaId }?.let(::categoryItem)
             return Futures.immediateFuture(found?.let { LibraryResult.ofItem(it, null) }
                 ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
         }
@@ -429,18 +476,19 @@ class CarService : MediaLibraryService() {
         override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
                                      mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            val all = songs()
             val asked = mediaItems.singleOrNull()
+            val selected = asked?.mediaId?.takeIf(CarBrowse::isSelection)
+            val all = selected?.let { CarBrowse.queue(it, categories()) }?.map { item(it) } ?: songs()
             val query = asked?.requestMetadata?.searchQuery
             val wanted = when {
                 query != null -> find(query).firstOrNull()?.mediaId ?: all.firstOrNull()?.mediaId // "play some karaoke"
-                asked != null -> asked.mediaId
+                asked != null -> CarBrowse.songId(asked.mediaId)
                 else -> null
             }
             if (wanted != null && all.any { it.mediaId == wanted }) {
                 return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(all, all.indexOfFirst { it.mediaId == wanted }, C.TIME_UNSET))
             }
-            val resolved = mediaItems.mapNotNull { store.find(it.mediaId)?.let { k -> item(k) } }
+            val resolved = mediaItems.mapNotNull { store.find(CarBrowse.songId(it.mediaId))?.let { k -> item(k) } }
             if (resolved.isEmpty()) Log.e(LOG, "the car asked for songs that are not on the phone or the website: ${mediaItems.map { it.mediaId }}")
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(resolved, 0, startPositionMs))
         }
@@ -448,7 +496,7 @@ class CarService : MediaLibraryService() {
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
                                      mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> =
             Futures.immediateFuture(mediaItems.flatMap { m ->
-                m.requestMetadata.searchQuery?.let { find(it) } ?: listOfNotNull(store.find(m.mediaId)?.let { item(it) })
+                m.requestMetadata.searchQuery?.let { find(it) } ?: listOfNotNull(store.find(CarBrowse.songId(m.mediaId))?.let { item(it) })
             }.toMutableList())
     }
 

@@ -320,7 +320,10 @@ class Service:
             choices["singers"].append({"key": singer, "name": name.get(singer, singer),
                                        "count": 0})
         shown = {s["id"] for s in in_lang if not singer or keys[s["id"]] == singer}
-        return [s for s in songs if s["status"] != "ready" or s["id"] in shown], choices
+        # Home chips and shelves need the same inferred language and singer as the filters.
+        return [s | {"language": langs[s["id"]], "singer": keys[s["id"]]}
+                if s["id"] in shown else s
+                for s in songs if s["status"] != "ready" or s["id"] in shown], choices
 
     # singers' pictures (singers.py) ------------------------------------------------------
     def singer_pictures(self, songs: list[dict[str, Any]], choices: dict[str, Any],

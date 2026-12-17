@@ -50,6 +50,24 @@ class SyncTest {
     private val sync = Sync(store, site)
     private fun song(catalog: List<Listed>, id: String) = catalog.first { it.id == id }
 
+    @Test fun aMissingArtistDoesNotBecomeAnArtistNamedNullOnDownloadedSongs() {
+        store.saved("ab12", "Song", "null", 60.0, emptyMap())
+        site.files["/catalog.json"] = """{"songs":[{"id":"ab12","title":"Song","artist":null}]}"""
+        sync.refresh(SITE)
+        assertEquals("", store.library().single().artist)
+    }
+
+    @Test fun downloadedSongsKeepTheirCategoriesWhenRemovedFromTheSite() {
+        site.files["/catalog.json"] = """{"songs":[{"id":"ab12","language":"es","source_video":true}],
+            "languages":[{"code":"es","name":"Spanish"}]}"""
+        sync.keep(SITE, sync.catalog(SITE).single())
+        site.files["/catalog.json"] = """{"songs":[]}"""
+        sync.refresh(SITE)
+        val song = Store(root).library().single()
+        assertTrue(song.gone && song.video)
+        assertEquals("Spanish", song.language)
+    }
+
     @Test fun aSongIsKeptWithItsFilesAndOnlyChangesComeAgain() {
         val catalog = sync.catalog(SITE)
         assertTrue(sync.keep(SITE, song(catalog, "ab12")))

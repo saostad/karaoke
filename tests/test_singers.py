@@ -169,6 +169,7 @@ def test_the_web_player_gets_only_pictures_anyone_may_share(service, monkeypatch
     def published():
         files, catalog, _ = web.songs_files(service)
         cat = json.loads(catalog.data)
+        assert all(s["cover"] for s in cat["songs"])
         return ({f.key for f in files if f.key.startswith("singers/")},
                 {s["id"]: s.get("singer_picture") for s in cat["songs"]})
 

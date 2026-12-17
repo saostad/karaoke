@@ -1,0 +1,31 @@
+{
+  "day": 100,
+  "languages": [{"code":"en","name":"English"}, {"code":"fa","name":"Persian"}],
+  "songs": [
+    {"id":"g", "artist":"Ada", "duration":0, "language":"en"},
+    {"id":"f", "artist":"B/C", "duration":179.9, "language":"fa", "source_video":true},
+    {"id":"e", "artist":"ada", "duration":180, "language":"en", "source_video":true},
+    {"id":"d", "artist":"Ada", "duration":240, "language":"en"},
+    {"id":"c", "artist":"Ada", "duration":240.5, "language":"fa"},
+    {"id":"b", "artist":"B/C", "duration":299.9, "language":"fa"},
+    {"id":"a", "artist":"Jay", "duration":300, "language":null}
+  ],
+  "recent": ["b","missing","b","e"],
+  "playlists": [{"id":"1","name":"Party","songs":["e","missing","a"]}],
+  "expected": [
+    ["picks", "Pick of the day", "cfa"],
+    ["again", "Sing again", "be"],
+    ["new", "Recently added", "gfedcba"],
+    ["artist:ada", "Ada", "egdc"],
+    ["videos", "From music videos", "fe"],
+    ["audio", "Audio tracks", "gdcba"],
+    ["playlist-1", "Party", "ea"],
+    ["short", "Under 3 minutes", "f"],
+    ["quick", "Quick sings", "fed"],
+    ["long", "Epic classics", "a"],
+    ["mix", "Rediscover", "cebfdga"],
+    ["lang:English", "English", "ged"],
+    ["lang:Persian", "Persian", "fcb"],
+    ["library", "All songs", "gfedcba"]
+  ]
+}

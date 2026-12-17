@@ -109,7 +109,7 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
             if (e is IOException) throw CarError("“$title” was not downloaded: the connection broke. Try again.", e)
             throw e
         }
-        store.saved(id, title, song.artist, song.duration, files)
+        store.saved(id, title, song.artist, song.duration, files, song.language, song.video, song.cover)
         return changed
     }
 
@@ -122,8 +122,15 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
         /** The website's songs; one it lists oddly is left out (the rest still play). */
         fun listedOf(catalog: JSONObject): List<Listed> {
             val songs = catalog.getJSONArray("songs")
+            val names = mutableMapOf<String, String>()
+            catalog.optJSONArray("languages")?.let { languages ->
+                for (i in 0 until languages.length()) {
+                    val lang = languages.optJSONObject(i) ?: continue
+                    names[lang.optString("code")] = lang.optString("name")
+                }
+            }
             return (0 until songs.length()).mapNotNull { i ->
-                songs.optJSONObject(i)?.let { runCatching { Listed.of(it) }.getOrNull() }?.takeIf { ID.matches(it.id) }
+                songs.optJSONObject(i)?.let { runCatching { Listed.of(it, names) }.getOrNull() }?.takeIf { ID.matches(it.id) }
             }
         }
 

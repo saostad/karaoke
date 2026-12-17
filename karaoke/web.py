@@ -193,6 +193,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
         listed.append({
             "id": sid, "title": song["title"], "artist": song["artist"],
             "duration": song["duration"], "has_video": False, "status": "ready", "notices": [],
+            "source_video": bool(song["has_video"]),
             "language": svc.language_of(song), "singer": singer_key(song["artist"]),
             "youtube": youtube_id(song["source_url"]),  # the website says it is here already
             "find": {"title": search.words_of(song["title"]),
@@ -205,6 +206,10 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
         })
     ids = {s["id"] for s in listed}
     _, choices = svc.filter_songs([s for s in ready if s["id"] in ids])
+    # Keep the daily pick pool identical even when a local picture must stay off the web.
+    covers = {k for k, singer in svc.db.singers().items() if singer["picture"]}
+    for item in listed:
+        item["cover"] = item["singer"] in covers
     # Singers' pictures: those anyone may share, unless all were allowed in Settings.
     svc.singer_pictures(listed, choices, web=True)
     for pic in sorted({x["picture"] for x in choices["singers"] if x.get("picture")}):

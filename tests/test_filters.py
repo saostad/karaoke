@@ -55,6 +55,9 @@ def test_songs_by_language_and_singer(service):
             res = c.get("/api/songs", params=params).json()
             return sorted(s["id"] for s in res["songs"]), res["filters"]
 
+        songs = {s["id"]: s for s in c.get("/api/songs").json()["songs"]}
+        assert songs["old"]["language"] == "fa"
+        assert songs["old"]["singer"] == "dariush"
         ids, filters = listed()
         assert len(ids) == 6
         assert filters["languages"] == [{"code": "fa", "name": "Persian", "count": 3},

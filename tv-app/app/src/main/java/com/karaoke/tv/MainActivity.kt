@@ -878,7 +878,10 @@ class MainActivity : Activity() {
 
     /** The TV's home screen asks the page (window.karaokeHome in karaoke/static/app.js). */
     private val homeActions = object : TvHome.Actions {
-        override fun play(song: TvHome.Song) = page("play(${JSONObject.quote(song.id)}, ${JSONObject.quote(song.playlist)})")
+        override fun play(song: TvHome.Song) {
+            val order = org.json.JSONArray(home?.playOrder(song).orEmpty())
+            page("play(${JSONObject.quote(song.id)}, ${JSONObject.quote(song.playlist)}, $order)")
+        }
         override fun find() = page("find()")
         override fun filter() = page("filter()")
         override fun add() = page("add()")
@@ -955,6 +958,14 @@ class MainActivity : Activity() {
                     Log.w(LOG, "the page lost the server; looking for it again")
                     search(lost = true)
                 }
+            }
+        }
+
+        /** Keep private playlist names and IDs on this phone, outside the public catalogue. */
+        @JavascriptInterface
+        fun carPlaylists(json: String) {
+            if (!isTv && json.length <= 1_000_000) {
+                getSharedPreferences("car", MODE_PRIVATE).edit().putString("playlists", json).apply()
             }
         }
 

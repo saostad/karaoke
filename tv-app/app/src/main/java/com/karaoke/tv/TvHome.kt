@@ -38,10 +38,13 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import java.util.Calendar
 import java.util.Date
 import kotlin.math.roundToInt
 import org.json.JSONObject
+
+// Older pages provide only the formatted m:ss time.
+private fun parseDuration(duration: String) = (duration.substringBefore(':').toIntOrNull() ?: 0) * 60.0 +
+    (duration.substringAfter(':').toIntOrNull() ?: 0)
 
 /** Native TV discovery screen. The page supplies the catalogue and handles playback and dialogs.
  * Only the shelves near focus and the visible cards on each shelf have Android views. */
@@ -58,10 +61,13 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     }
 
     class Song(
-        val id: String, val title: String, val artist: String, val duration: String,
-        val ready: Boolean, val video: Boolean, val prepPct: Int, val prepText: String,
+        override val id: String, val title: String, override val artist: String, val duration: String,
+        val ready: Boolean, override val video: Boolean, val prepPct: Int, val prepText: String,
         val hue: Int, val thumb: String, val alt: String, val playlist: String,
-    ) {
+        override val language: String = "",
+        override val seconds: Double = parseDuration(duration),
+    ) : Discovery.Track {
+        override val cover get() = alt.isNotBlank()
         val isAdd get() = id == ADD
     }
 
@@ -159,7 +165,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private val clockTimer = object : Runnable {
         override fun run() {
             clock.text = DateFormat.getTimeFormat(activity).format(Date())
-            if (source.isNotEmpty() && today() != day) rebuild()
+            if (source.isNotEmpty() && Discovery.today() != day) rebuild()
             main.postDelayed(this, 15_000)
         }
     }
@@ -369,7 +375,8 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
                     val p = s.optJSONObject("prep")
                     Song(s.getString("id"), s.optString("title"), s.optString("artist"), s.optString("duration"),
                         s.optBoolean("ready"), s.optBoolean("video"), p?.optInt("pct") ?: 0, p?.optString("text").orEmpty(),
-                        s.optInt("hue"), s.optString("thumb"), s.optString("alt"), s.optString("playlist"))
+                        s.optInt("hue"), s.optString("thumb"), s.optString("alt"), s.optString("playlist"),
+                        s.optString("language"), s.optDouble("seconds", parseDuration(s.optString("duration"))))
                 })
         }
         val filter = o.optString("filter", "All songs")
@@ -391,17 +398,15 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         if (!filtered) rebuild()
     }
 
-    private fun today(): Int {
-        val cal = Calendar.getInstance()
-        return ((cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)) / 86_400_000L).toInt()
-    }
+    fun playOrder(song: Song): List<String> = groups.getOrNull(at)?.songs.orEmpty()
+        .filter { it.ready }.map { it.id }.takeIf { song.id in it }.orEmpty()
 
     private fun rebuild() {
         val old = groups
         val oldGrid = grid
         val was = songAt(at, col)?.id
         val shelf = currentShelf()
-        day = today()
+        day = Discovery.today()
         groups = HomeShelves.build(source, filtered, day, if (needsRecent) recent else emptyList())
         artistsBtn.visibility = if (groups.any { it.key.startsWith(HomeShelves.ARTIST) }) View.VISIBLE else View.GONE
         libraryBtn.visibility = if (groups.any { it.key == HomeShelves.LIBRARY } && !filtered && anyReady) View.VISIBLE else View.GONE

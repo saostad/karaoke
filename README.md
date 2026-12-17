@@ -360,6 +360,18 @@ After an update on the computer, the TV, the phones and other browsers load the 
 themselves the next time they show the song list. They never do in the middle of a song or while
 you type.
 
+### Home
+
+**Pick of the day** starts the same way on the phone, computer, web player, TV and Android
+Auto when they have the same songs. Use the arrow on the banner for more picks.
+**Sing again** uses this device's history. **Recently added** shows the newest songs, and
+**Rediscover** gives you a new mix each day. Artists with four or more songs can be featured.
+
+Choose a language, **Music videos**, **Audio tracks** or a length to narrow the list.
+**Under 3 minutes** is the shortest set, **Quick sings** goes up to four minutes and
+**Epic classics** starts at five. The categories depend on the available songs. On the web
+and in the car, **From music videos** plays the audio from those songs.
+
 ### Singing
 
 Press **▶ Sing**. The **🎤 Singer** slider sets how much of the original voice you hear (0 = pure
@@ -723,6 +735,12 @@ brought up to date when the web player's songs change: lyrics fixed on the compu
 come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
 kept from playing (downloaded ones stay).
 
+In Android Auto, **Home** starts with playable daily picks. Open a category below them to
+choose a song and keep playing from that category. **Recents**, **Artists** and **Library**
+are still separate tabs. When the phone app syncs playlists with the computer, it saves their
+names and song IDs on the phone for Android Auto. Only songs available in the car appear.
+The playlist names and membership stay off the public website.
+
 In the car, open **Karaoke** in Android Auto. A song plays the music with the
 singer's voice (**Singer louder / quieter** on the car's screen; it starts at 15% and remembers what you
 choose). Picking a song plays the list from there, one after another. "Play *song* on Karaoke" works
@@ -758,15 +776,16 @@ this way stays there for 10 minutes. While you record your singing, leaving the 
 recording and pauses the song (the microphone stops).
 
 The Android TV home screen starts with a playable **Pick of the day**. Press ◀ ▶ for more
-of today's mix, then ▼ for **Recently added**, a featured singer, **Music videos**, playlists
-and **Under 3 minutes**. Rows appear when the library has matching songs. **Sing again**
-uses recent plays on this TV, including local history when connected to an older server.
+of today's mix, then ▼ to browse the Home categories, languages and playlists. Use ◀ ▶
+within any row. **Sing again** uses recent plays on this TV, including local history when
+connected to an older server.
 
 Each singer has one horizontal row. **Artists** jumps to the singer rows, and **All songs**
-jumps straight to the full catalogue in larger libraries. Use **Filter** for a specific
+jumps straight to the full catalogue. Use **Filter** for a specific
 singer or language. Clear the filter to return to the discovery rows.
 
-Android builds the rows in `HomeShelves.kt` and draws them in `TvHome.kt`. The server page
+Android TV and Android Auto build the categories in `Discovery.kt`. The TV draws the rows in
+`TvHome.kt`. The browser screens use the same rules in `home.js`. The server page
 (`viewTvLibrary` in `app.js`) supplies the catalogue and handles Search, Filter, Add song
 and playback. Browsers and older apps without the native home screen use the page's own grid.
 

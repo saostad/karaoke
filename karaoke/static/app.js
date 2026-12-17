@@ -1,5 +1,6 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
+import { categories, categoryName, fromVideo, homeRows, localDay, matchesType } from "./home.js";
 import { webServer } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -499,20 +500,21 @@ const mediaCard = (s) => `<a class="media-card" href="#/play/${s.id}" data-song-
   <span class="media-sub" dir="auto">${esc(s.artist || (s.has_video ? "Music video" : "Karaoke"))}</span>
 </a>`;
 
-function heroCardHtml(s) {
+function heroCardHtml(s, index, count) {
   const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Music video" : "Audio karaoke"].filter(Boolean).map(esc).join(" · ");
   return `<div class="hero-card" style="${artStyle(s)}" data-hero-id="${s.id}">
     <span class="hero-art" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>
     <div class="hero-body">
-      <div class="hero-eyebrow">Pick of the moment</div>
-      <div class="hero-title" dir="auto">${esc(s.title)}</div>
+      <div class="hero-eyebrow">${icon("star")} ${index ? "Today’s mix" : "Pick of the day"}</div>
+      <div class="hero-title" aria-live="polite" dir="auto">${esc(s.title)}</div>
       <div class="hero-sub" dir="auto">${meta}</div>
       <div class="hero-actions">
         <a class="btn hero-play" href="#/play/${s.id}">▶ Sing now</a>
         ${TV_BUTTONS ? `<button class="hero-ghost tv-only" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
       </div>
     </div>
-    <button class="hero-shuffle" id="heroShuffle" title="Show another pick" aria-label="Show another pick">${icon("restart")}</button>
+    ${count > 1 ? `<button class="hero-shuffle" id="heroShuffle" title="Next daily pick" aria-label="Next daily pick, currently ${index + 1} of ${count}">${icon("chevron")}</button>
+      <span class="hero-dots" aria-hidden="true">${Array.from({ length: count }, (_, i) => `<i class="${i === index ? "on" : ""}"></i>`).join("")}</span>` : ""}
   </div>`;
 }
 
@@ -716,7 +718,11 @@ function playlistsGet() {
   } catch (e) { console.warn("[karaoke] playlists unreadable", e); return []; }
 }
 function playlistsSave(list) {
-  try { localStorage.setItem("karaoke.playlists", JSON.stringify(list)); }
+  try {
+    localStorage.setItem("karaoke.playlists", JSON.stringify(list));
+    if (PHONE_APP) window.KaraokeTV.carPlaylists?.(JSON.stringify(list.map((p) =>
+      ({ id: p.id, name: p.name, songs: p.songs.map((s) => s.id) }))));
+  }
   catch (e) { report(e, "Could not save the playlists on this device"); }
 }
 // Changed here and not sent to the server yet: { id: number of changes }, and the deleted ids.
@@ -1180,7 +1186,7 @@ async function viewHome() {
   const chipsEl = document.getElementById("homeChips");
   const warningsOpen = new Set();
   let timer = null, alive = true, activeChip = "all", lastSongs = [], lastFilters = null;
-  let heroSongId = null, rediscoverIds = null, lastFeedKey = "";
+  let pickIndex = 0, mixSeed, queues = new Map(), lastFeedKey = "";
 
   const tools = mountHeaderTools(() => { clearTimeout(timer); load(); });
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); load(); });
@@ -1192,102 +1198,84 @@ async function viewHome() {
   });
 
   function filteredReady() {
-    const ready = lastSongs.filter((s) => s.status === "ready");
-    if (activeChip === "all") return ready;
-    if (activeChip === "video") return ready.filter((s) => s.has_video);
-    if (activeChip === "audio") return ready.filter((s) => !s.has_video);
-    if (activeChip.startsWith("lang:")) {
-      const code = activeChip.slice(5);
-      return ready.filter((s) => s.language === code);
-    }
-    return ready;
+    return lastSongs.filter((s) => s.status === "ready" && (activeChip.startsWith("lang:")
+      ? s.language === activeChip.slice(5) : matchesType(s, activeChip)));
   }
 
   function renderChips() {
     const ready = lastSongs.filter((s) => s.status === "ready");
     const chips = [{ id: "all", label: "All" }];
-    for (const lang of lastFilters?.languages || []) {
-      chips.push({ id: `lang:${lang.code}`, label: lang.name });
+    for (const lang of lastFilters?.languages || []) chips.push({ id: "lang:" + lang.code, label: lang.name });
+    for (const [id, category] of Object.entries(categories)) {
+      if (ready.some(category.matches) && (id !== "audio" || ready.some(fromVideo))) {
+        chips.push({ id, label: categoryName(id, WEB) });
+      }
     }
-    if (!WEB && ready.some((s) => s.has_video)) chips.push({ id: "video", label: "Music Videos" });
-    if (!WEB && ready.some((s) => s.has_video) && ready.some((s) => !s.has_video)) chips.push({ id: "audio", label: "Audio" });
     if (!chips.some((c) => c.id === activeChip)) activeChip = "all";
-    chipsEl.innerHTML = chips.map((c) =>
+    const html = chips.map((c) =>
       `<button class="chip" data-chip="${esc(c.id)}" aria-pressed="${c.id === activeChip}">${esc(c.label)}</button>`
     ).join("");
+    if (chipsEl.innerHTML !== html) chipsEl.innerHTML = html;
   }
 
-  function renderFeed(force = false) {
-    const ready = filteredReady();
-    const byId = new Map(ready.map((s) => [s.id, s]));
-    const rec = recentIds();
-    const key = `${activeChip}|${ready.map((s) => s.id).join(",")}|${rec.slice(0, 6).join(",")}|${heroSongId}|${rediscoverIds?.join(",")}`;
-    if (!force && key === lastFeedKey) return;
+  function renderFeed() {
+    const ready = filteredReady(), recent = recentIds(), playlists = playlistsGet(), day = localDay();
+    const key = JSON.stringify([day, activeChip, recent, playlists, lastFilters, mixSeed,
+      ready.map((s) => [s.id, s.title, s.artist, s.duration, fromVideo(s), s.language, s.singer_picture])]);
+    if (key === lastFeedKey) return;
     lastFeedKey = key;
-
     if (!ready.length) {
       feedEl.innerHTML = `<div class="card muted">${WEB ? "No songs have been published here yet."
         : "No songs yet. Tap <b>+ Add</b> above to paste a YouTube link or upload music files."}</div>`;
       if (!WEB && !lastSongs.length) tools.setAddOpen(true);
       return;
     }
-
     keepPlayOrder(ready);
-    // 1. Jump back in (6 quick horizontal cards: recently sung + newest)
-    const quick = [];
-    for (const rid of rec) { if (byId.has(rid) && quick.length < 6) quick.push(byId.get(rid)); }
-    for (const s of ready) { if (quick.length < 6 && !quick.some((q) => q.id === s.id)) quick.push(s); }
-
-    // 2. Pick of the moment (random featured song, stable until shuffled)
-    if (!heroSongId || !byId.has(heroSongId)) {
-      const pool = ready.filter((s) => !quick.slice(0, 2).some((q) => q.id === s.id));
-      const pick = (pool.length ? pool : ready)[Math.floor(Math.random() * (pool.length ? pool.length : ready.length))];
-      heroSongId = pick.id;
+    const rows = homeRows(ready, { recent, playlists, languages: lastFilters?.languages, day, web: WEB, mixSeed });
+    queues = new Map(rows.map((row) => [row.key, row.songs]));
+    const picks = queues.get("picks");
+    pickIndex %= picks.length;
+    const lang = activeChip.startsWith("lang:") ? activeChip.slice(5) : "";
+    const type = activeChip !== "all" && !lang ? activeChip : "";
+    const link = (href, label = "See all →") => `<a class="shelf-link" href="${esc(href)}">${label}</a>`;
+    function library(options = {}) {
+      const params = new URLSearchParams({ sort: "newest", ...options });
+      if (lang) params.set("lang", lang);
+      if (type) params.set("type", type);
+      return "#/library?" + params;
     }
-    const hero = byId.get(heroSongId);
-
-    // 3. Recently added
-    const newest = ready.slice(0, 16);
-
-    // 4. Music Videos shelf
-    const videos = activeChip === "audio" ? [] : ready.filter((s) => s.has_video).slice(0, 16);
-
-    // 5. Quick Sings (< 4 min)
-    const shortSongs = ready.filter((s) => s.duration > 0 && s.duration <= 240).slice(0, 16);
-
-    // 6. Rediscover (shuffled random gems)
-    if (!rediscoverIds || !rediscoverIds.some((rid) => byId.has(rid))) {
-      rediscoverIds = shuffled(ready).slice(0, 16).map((s) => s.id);
-    }
-    const rediscover = rediscoverIds.map((rid) => byId.get(rid)).filter(Boolean);
-
-    // 7. Popular artists
-    const artistsHtml = lastFilters?.singers?.length ? artistCardsHtml(lastFilters.singers, ready, 16) : "";
-
-    feedEl.innerHTML = `
-      <div class="quick-grid">${quick.map(quickCard).join("")}</div>
-      ${hero ? heroCardHtml(hero) : ""}
-      ${shelfHtml("Recently added", newest.map(mediaCard).join(""), {
-        action: `<a class="shelf-link" href="#/library">See all →</a>`,
-      })}
-      ${artistsHtml ? shelfHtml("Popular artists", artistsHtml, {
-        action: `<a class="shelf-link" href="#/search">Browse all →</a>`,
-      }) : ""}
-      ${videos.length ? shelfHtml("Music videos", videos.map(mediaCard).join(""), {
-        action: `<a class="shelf-link" href="#/library?type=video">See all →</a>`,
-      }) : ""}
-      ${shortSongs.length >= 3 ? shelfHtml("Quick sings", shortSongs.map(mediaCard).join(""), {
-        action: `<a class="shelf-link" href="#/library?sort=short">See all →</a>`,
-      }) : ""}
-      ${rediscover.length >= 4 ? shelfHtml("Rediscover", rediscover.map(mediaCard).join(""), {
-        action: `<button class="shelf-link" id="reshuffleHome">${icon("restart")} Shuffle</button>`,
-      }) : ""}`;
+    const counts = new Map();
+    for (const s of ready) counts.set(s.singer, (counts.get(s.singer) || 0) + 1);
+    const singers = (lastFilters?.singers || []).filter((a) => counts.has(a.key))
+      .map((a) => ({ ...a, count: counts.get(a.key) }));
+    const artists = shelfHtml("Popular artists", artistCardsHtml(singers, ready, 16), {
+      action: link("#/search", "Browse all →"),
+    });
+    feedEl.innerHTML = rows.map((r) => {
+      const attr = `data-home-row="${esc(r.key)}"`;
+      if (r.key === "picks") return `<div ${attr}>${heroCardHtml(picks[pickIndex], pickIndex, picks.length)}</div>`;
+      if (r.key === "library") return "";
+      // The chips already give direct access to languages and the selected category.
+      if (r.language || (r.type && (type || r.songs.length === ready.length))) return "";
+      let action = "";
+      if (r.key === "new") action = link(library(), "All songs →");
+      if (r.featured && r.songs[0].singer) action = link(library({ singer: r.songs[0].singer }), "Artist →");
+      if (r.playlist) action = link("#/playlist/" + r.playlist, "Playlist →");
+      if (r.type) action = link(library({ type: r.type }));
+      if (r.key === "mix") action = `<button class="shelf-link" id="reshuffleHome">${icon("restart")} Shuffle</button>`;
+      const compact = r.key === "again" || (r.key === "new" && !queues.has("again"));
+      const cards = compact
+        ? `<section class="shelf"><div class="shelf-head"><h2>${esc(r.title)}</h2>${action}</div>
+            <div class="quick-grid">${r.songs.slice(0, 6).map(quickCard).join("")}</div></section>`
+        : shelfHtml(r.title, r.songs.slice(0, 20).map(mediaCard).join(""), { action });
+      return `<div ${attr}>${cards}</div>` + (r.key === "new" ? artists : "");
+    }).join("");
   }
 
   async function load() {
     clearTimeout(timer);
     try {
-      const res = await api("/api/songs");
+      const [res] = await Promise.all([api("/api/songs"), playlistsSync()]);
       if (!alive) return;
       lastSongs = res.songs;
       lastFilters = res.filters;
@@ -1332,11 +1320,13 @@ async function viewHome() {
   chipsEl.onclick = (ev) => {
     const btn = ev.target.closest("[data-chip]");
     if (!btn) return;
+    if (activeChip === btn.dataset.chip) return;
     activeChip = btn.dataset.chip;
-    heroSongId = null;
-    rediscoverIds = null;
+    pickIndex = 0;
+    mixSeed = undefined;
     renderChips();
-    renderFeed(true);
+    chipsEl.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+    renderFeed();
   };
 
   document.getElementById("surpriseBtn").onclick = () => {
@@ -1351,19 +1341,27 @@ async function viewHome() {
     const tvBtn = ev.target.closest("[data-hero-tv]");
     if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv); return; }
     if (ev.target.closest("#heroShuffle")) {
-      const ready = filteredReady().filter((s) => s.id !== heroSongId);
-      if (ready.length) heroSongId = ready[Math.floor(Math.random() * ready.length)].id;
-      renderFeed(true);
+      const picks = queues.get("picks");
+      pickIndex = (pickIndex + 1) % picks.length;
+      const banner = ev.target.closest("[data-home-row]");
+      banner.innerHTML = heroCardHtml(picks[pickIndex], pickIndex, picks.length);
+      banner.querySelector("#heroShuffle").focus({ preventScroll: true });
       return;
     }
     if (ev.target.closest("#reshuffleHome")) {
-      rediscoverIds = shuffled(filteredReady()).slice(0, 16).map((s) => s.id);
-      renderFeed(true);
+      mixSeed = Math.floor(Math.random() * 4294967296);
+      renderFeed();
+      feedEl.querySelector("#reshuffleHome")?.focus({ preventScroll: true });
       return;
     }
+    const row = ev.target.closest("[data-home-row]");
+    if (row && ev.target.closest("a[href^='#/play/']")) keepPlayOrder(queues.get(row.dataset.homeRow));
     const artistBtn = ev.target.closest("[data-artist]");
     if (artistBtn) {
-      location.hash = `#/library?singer=${encodeURIComponent(artistBtn.dataset.artist)}`;
+      const params = new URLSearchParams({ singer: artistBtn.dataset.artist });
+      if (activeChip.startsWith("lang:")) params.set("lang", activeChip.slice(5));
+      else if (activeChip !== "all") params.set("type", activeChip);
+      location.hash = "#/library?" + params;
       return;
     }
   });
@@ -1409,14 +1407,13 @@ async function viewSearch() {
       const sample = ready.find((s) => s.language === lang.code);
       cats.push({ title: lang.name, sub: `${lang.count} songs`, href: `#/library?lang=${encodeURIComponent(lang.code)}`, sample });
     }
-    const videos = ready.filter((s) => s.has_video);
-    const audios = ready.filter((s) => !s.has_video);
-    const shortOnes = ready.filter((s) => s.duration > 0 && s.duration <= 240);
-    const longOnes = ready.filter((s) => s.duration >= 300);
-    if (!WEB && videos.length) cats.push({ title: "Music Videos", sub: `${videos.length} videos`, href: "#/library?type=video", sample: videos[0] });
-    if (!WEB && audios.length) cats.push({ title: "Audio Tracks", sub: `${audios.length} songs`, href: "#/library?type=audio", sample: audios[0] });
-    if (shortOnes.length) cats.push({ title: "Quick Sings", sub: `${shortOnes.length} under 4 min`, href: "#/library?sort=short", sample: shortOnes[0] });
-    if (longOnes.length) cats.push({ title: "Epic Classics", sub: `${longOnes.length} over 5 min`, href: "#/library?sort=long", sample: longOnes[0] });
+    for (const [type, category] of Object.entries(categories)) {
+      const songs = ready.filter(category.matches);
+      if (!songs.length) continue;
+      const hint = { quick: " · up to 4 min", long: " · 5 min or more" }[type] || "";
+      cats.push({ title: categoryName(type, WEB), sub: `${songs.length} ${songs.length === 1 ? "song" : "songs"}${hint}`,
+        href: `#/library?type=${type}`, sample: songs[0] });
+    }
     if (ready.length) cats.push({ title: "Newest First", sub: "Freshly added", href: "#/library?sort=newest", sample: ready[0] });
     if (ready.length >= 2) cats.push({ title: "Surprise Mix", sub: "Shuffled karaoke", href: "#/library?mix=1", sample: ready[Math.floor(Math.random() * ready.length)] });
 
@@ -1490,7 +1487,7 @@ async function viewLibrary(qs = "") {
   const params = new URLSearchParams(qs || "");
   const initLang = params.get("lang");
   const initSinger = params.get("singer");
-  let typeMode = params.get("type") || "all";  // all | video | audio
+  let typeMode = params.get("type") || "all";
   let sortMode = params.get("sort") || "newest";  // newest | title | short | long | most | least
   let isMix = params.get("mix") === "1";
   let mixOrder = null;
@@ -1539,10 +1536,11 @@ async function viewLibrary(qs = "") {
 
   function renderChips() {
     const items = [];
-    if (!WEB) {
-      items.push({ k: "type:all", label: "All", on: typeMode === "all" && !isMix });
-      items.push({ k: "type:video", label: "Videos", on: typeMode === "video" });
-      items.push({ k: "type:audio", label: "Audio", on: typeMode === "audio" });
+    items.push({ k: "type:all", label: "All", on: typeMode === "all" && !isMix });
+    for (const type of Object.keys(categories)) {
+      if (type === typeMode || (!WEB && ["video", "audio"].includes(type))) {
+        items.push({ k: "type:" + type, label: categoryName(type, WEB), on: typeMode === type });
+      }
     }
     items.push({ k: "sort:newest", label: "Newest", on: sortMode === "newest" && !isMix });
     items.push({ k: "sort:title", label: "A–Z", on: sortMode === "title" && !isMix });
@@ -1600,9 +1598,7 @@ async function viewLibrary(qs = "") {
   }
 
   function applySortAndType(songs) {
-    let out = [...songs];
-    if (typeMode === "video") out = out.filter((s) => s.has_video);
-    else if (typeMode === "audio") out = out.filter((s) => !s.has_video);
+    const out = songs.filter((s) => matchesType(s, typeMode));
     if (isMix) {
       const byId = new Map(out.map((s) => [s.id, s]));
       if (!mixOrder || !mixOrder.some((id) => byId.has(id))) {
@@ -1644,7 +1640,7 @@ async function viewLibrary(qs = "") {
       } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
 
       const list = res.found
-        ? foundSongs(res).filter(({ song }) => (typeMode === "video" ? song.has_video : typeMode === "audio" ? !song.has_video : true))
+        ? foundSongs(res).filter(({ song }) => matchesType(song, typeMode))
         : applySortAndType(sortMode === "newest" && !isMix && !filter.singer ? lastFirst(songs, last) : songs).map((song) => ({ song, line: null }));
       lastList = list.map((x) => x.song);
       countEl.textContent = list.length ? `${list.length}` : "";
@@ -5458,6 +5454,7 @@ function backgroundPanel(song, button, panel, changed, player) {
 // ---------- TV ----------
 // Material-style icons (24px grid).
 const ICON = {
+  star: "M12 2L15 8.6 22.5 9.5 17 14.7 18.5 22 12 18.3 5.5 22 7 14.7 1.5 9.5 9 8.6Z",
   filter: "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
   play: "M8 5v14l11-7z",
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
@@ -5638,7 +5635,7 @@ async function viewTvLibrary() {
 
   const adder = document.getElementById("adder"), addBtn = document.getElementById("tvAdd");
   addBtn.onclick = openAdder;
-  let selectedGroup = null;
+  let selectedGroup = null, shelfOrders = new Map();
   const byId = (id) => (id === ADD_CARD.id ? ADD_CARD : songs.find((x) => x.id === id));
   let knownIds = new Set();  // songs there were when "Add a new song" opened
 
@@ -5674,10 +5671,10 @@ async function viewTvLibrary() {
     }, 260);
   }
 
-  function card(song, line = null, playlist = "") {
+  function card(song, line = null) {
     const ready = song.status === "ready";
     const prep = ready ? null : preparing(song);
-    return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}"${playlist ? ` data-pl="${playlist}"` : ""}>
+    return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}">
       <div class="tvc-art" style="${artStyle(song)}">
         <div class="tvl-record"></div>${artImg(song)}
         ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
@@ -6086,20 +6083,17 @@ async function viewTvLibrary() {
       return;
     }
     showNews();
-    const inOrder = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
-    keepPlayOrder(inOrder);
-    order = inOrder;
-    // The native home builds Recently added from this order. showHome restores focus separately.
-    const ready = NATIVE ? inOrder : lastFirst(inOrder, last);
+    const ready = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
+    keepPlayOrder(ready);
+    order = ready;
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     // Each playlist is a row of its songs (the ones ready here), in its order; above all songs.
     const lists = filter.on ? [] : playlists.map((p) => ({ ...p, ready: p.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") }))
       .filter((p) => p.ready.length);
-    // Only show a full shelf of recent songs, and only if there are more songs to explore.
-    const recent = filter.on || ready.length <= perRow ? []
-      : recentIds().map(byId).filter((x) => x?.status === "ready").slice(0, perRow);
-    const again = recent.length === perRow ? recent : [];
-    const key = JSON.stringify([again.map((x) => x.id), ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
+    const again = filter.on ? [] : recentIds().map(byId).filter((x) => x?.status === "ready");
+    const key = JSON.stringify([localDay(), again.map((x) => x.id),
+      ready.map((x) => [x.id, x.title, x.artist, x.duration, x.language, fromVideo(x), x.singer_picture]),
+      busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
       playlists.map((p) => [p.id, p.name, p.songs.map((x) => x.id)]), perRow]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
@@ -6120,8 +6114,10 @@ async function viewTvLibrary() {
       ...(busy.length ? [{ key: "busy", title: "Being prepared", songs: busy }] : []),
     ];
     if (NATIVE) {
+      const languages = new Map((filters?.languages || []).map((l) => [l.code, l.name]));
       const item = (x, playlist = "") => (x === ADD_CARD ? { id: ADD_CARD.id } : {
         id: x.id, title: x.title, artist: x.artist || "", duration: x.duration ? fmt(x.duration) : "",
+        language: languages.get(x.language) || "", seconds: x.duration || 0,
         ready: x.status === "ready", video: !!x.has_video, prep: x.status === "ready" ? null : preparing(x),
         hue: artHue(x.id + x.title), thumb: `/media/${x.id}/thumb.jpg`, alt: x.singer_picture || "", playlist });
       window.KaraokeHome.home(JSON.stringify({
@@ -6133,10 +6129,15 @@ async function viewTvLibrary() {
       firstShow = false;
       return;
     }
-    const groups = shelves.map((g) => ({
+    const browse = filter.on || !ready.length ? shelves : [
+      ...homeRows(ready, { recent: recentIds(), playlists, languages: filters?.languages, web: WEB, allArtists: true }),
+      ...shelves.filter((g) => g.key === "busy"),
+    ];
+    shelfOrders = new Map(browse.map((g) => [g.key, g.songs]));
+    const groups = browse.map((g) => ({
       key: g.key,
       head: `<h2>${g.playlist ? icon("playlist") : ""}<b dir="auto">${esc(g.title)}</b><span>${esc(g.count || "")}</span></h2>`,
-      cards: g.songs.map((x) => x === ADD_CARD ? addCard : card(x, null, g.playlist)), ids: g.songs.map((x) => x.id),
+      cards: g.songs.map((x) => x === ADD_CARD ? addCard : card(x)), ids: g.songs.map((x) => x.id),
     }));
     rows.innerHTML = `<div class="tvl-ring" id="tvRing"></div>`;
     shown.clear(); heads.clear();
@@ -6179,8 +6180,8 @@ async function viewTvLibrary() {
     const c = e.target.closest(".tvc");
     if (!c) return;
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
-    const list = c.dataset.pl && playlists.find((p) => p.id === c.dataset.pl);
-    keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);
+    const line = model.lines[+c.closest(".tvl-cards").dataset.i];
+    keepPlayOrder((shelfOrders.get(model.sections[line.section].key) || order).filter((x) => x.status === "ready"));
     sing(byId(c.dataset.id));
   };
   function sing(song) {
@@ -6237,9 +6238,10 @@ async function viewTvLibrary() {
   }
   // What the TV app's home screen asks for (NATIVE).
   if (NATIVE) window.karaokeHome = {
-    play(id, playlist) {
+    play(id, playlist, ids) {
       const list = playlist && playlists.find((p) => p.id === playlist);
-      keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);  // autoplay goes on down that list
+      if (ids?.includes(id)) sessionSet("playOrder", JSON.stringify(ids));
+      else keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);
       sing(byId(id));
     },
     find: () => openFinder(),

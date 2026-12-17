@@ -1,5 +1,8 @@
 package com.karaoke.tv.car
 
+import com.karaoke.tv.Discovery
+import org.json.JSONArray
+
 /**
  * Pure browse & playback-resumption logic for Android Auto (no Android dependencies, so unit tests
  * verify tabs, ordering, artist grouping, recent history, and startup resumption directly).
@@ -13,11 +16,12 @@ object CarBrowse {
     const val TAB_LIBRARY = "tab:library"
     const val DOWNLOADED = "folder:offline"
     const val ARTIST_PREFIX = "artist:"
+    const val CATEGORY = "category:"
+    private const val TRACK = "track:"
     const val MAX_RECENTS = 50
-    const val HOME_RECENT_LIMIT = 8
+    private val playlistId = Regex("[a-zA-Z0-9_]+")
     private const val UNKNOWN_ARTIST = "Unknown artist"
 
-    data class HomeEntry(val song: Kept, val group: String?)
     data class ArtistGroup(val id: String, val name: String, val songs: List<Kept>)
     data class ResumePlan(val songs: List<Kept>, val startIndex: Int, val positionMs: Long)
 
@@ -31,15 +35,30 @@ object CarBrowse {
 
     fun serializeRecents(ids: List<String>): String = ids.joinToString(",")
 
-    /** Home tab: recently played songs first ("Recently played"), then newest-first ("Latest songs"). */
-    fun homeEntries(songs: List<Kept>, recentIds: List<String>): List<HomeEntry> {
+    /** Playlist metadata comes only from this phone. Drop songs absent from the car catalogue. */
+    fun categories(songs: List<Kept>, recent: List<String>, raw: String?, day: Int): List<Discovery.Row<Kept>> {
         val byId = songs.associateBy { it.id }
-        val recent = recentIds.mapNotNull { byId[it] }.take(HOME_RECENT_LIMIT)
-        if (recent.isEmpty()) return songs.map { HomeEntry(it, null) }
-        val seen = recent.map { it.id }.toSet()
-        val rest = songs.filter { it.id !in seen }
-        return recent.map { HomeEntry(it, "Recently played") } +
-            rest.map { HomeEntry(it, "Latest songs") }
+        val lists = runCatching { JSONArray(raw ?: "[]") }.getOrElse { JSONArray() }
+        val playlists = (0 until lists.length()).mapNotNull { i ->
+            val list = lists.optJSONObject(i) ?: return@mapNotNull null
+            val ids = list.optJSONArray("songs") ?: return@mapNotNull null
+            val id = list.optString("id")
+            if (!playlistId.matches(id)) return@mapNotNull null
+            Discovery.Row("playlist-$id", list.optString("name"),
+                (0 until ids.length()).mapNotNull { byId[ids.optString(it)] })
+        }
+        return Discovery.rows(songs, day, recent, playlists, audioOnly = true)
+    }
+
+    // Media3 can return only the selected media ID. Carry the folder through the selection,
+    // then put the original song IDs into the player for vocals, lyrics, history and caching.
+    fun selection(key: String, songId: String) = "$TRACK$key/$songId"
+    fun isSelection(id: String) = id.startsWith(TRACK)
+    fun songId(id: String) = if (id.startsWith(TRACK)) id.substringAfterLast('/') else id
+    fun queue(id: String, rows: List<Discovery.Row<Kept>>): List<Kept>? {
+        if (!id.startsWith(TRACK) || '/' !in id) return null
+        val key = id.removePrefix(TRACK).substringBeforeLast('/')
+        return rows.firstOrNull { it.key == key && it.songs.any { song -> song.id == songId(id) } }?.songs
     }
 
     /** Recents tab: played songs most-recent-first, falling back to newest-added if none played. */
