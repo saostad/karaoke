@@ -127,7 +127,10 @@ On the isolated vocals of a 5-minute Mahasti song, cut into the same sung passag
 | --- | --- |
 | BuzzASR/persian | Best. All passages transcribed, repeated choruses right, closest to the real lyrics |
 | Whisper large-v3 | Often answers "موسیقی" (music) instead of lyrics; needs retries; more misheard words |
-| saostad/cohere-transcribe-2.0-fa / -nano-fa | Loops and mishears on singing (trained on ~134 h of read speech, no music) |
+| Persian Cohere [2B](https://huggingface.co/saostad/cohere-transcribe-2.0-fa) and [Nano](https://huggingface.co/saostad/cohere-transcribe-2.0-nano-fa), original speech checkpoints | Repeated phrases and misheard vocals in this earlier comparison |
+
+For isolated Persian vocals, see the optional singing adapters for [Nano v2](https://huggingface.co/saostad/cohere-transcribe-2.0-nano-fa#persian-singing-adapter) and [2B](https://huggingface.co/saostad/cohere-transcribe-2.0-fa#persian-singing-adapter).
+These optional PEFT weights were evaluated separately. The historical comparison above used the speech models.
 
 Also reviewed: Qwen3-ASR (handles singing, but Farsi FLEURS WER ≈ 30% and its aligner has no
 Persian), Meta Omnilingual ASR (Persian, no timestamps), gooya-v1.4 (top of the Open Persian
