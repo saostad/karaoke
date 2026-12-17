@@ -5608,7 +5608,9 @@ async function viewTvLibrary() {
       <div class="tvl-head">
         <header class="tvl-top">
           <div class="tvl-brand"><img class="tvl-logo" src="/icon.svg" alt="">Karaoke</div>
-          <div class="tvl-right"><button class="tvl-find" id="tvFilter">${icon("filter")}<span id="tvFilterText">All songs</span></button>
+          <div class="tvl-right">
+            <button class="tvl-find" id="tvAdd" hidden>${icon("plus")}Add song</button>
+            <button class="tvl-find" id="tvFilter">${icon("filter")}<span id="tvFilterText">All songs</span></button>
             <button class="tvl-find" id="tvFind">${icon("search")}Search</button>
             <div class="tvl-clock" id="tvClock">${clockText()}</div></div>
         </header>
@@ -5634,32 +5636,31 @@ async function viewTvLibrary() {
   songEnded = false;
   let clockTimer = null;
 
-  const adder = document.getElementById("adder");
+  const adder = document.getElementById("adder"), addBtn = document.getElementById("tvAdd");
+  addBtn.onclick = openAdder;
+  let selectedGroup = null;
   const byId = (id) => (id === ADD_CARD.id ? ADD_CARD : songs.find((x) => x.id === id));
   let knownIds = new Set();  // songs there were when "Add a new song" opened
 
   function showHero(song) {
     if (!song || song.id === heroId) return;
     heroId = song.id;
-    if (song.id === ADD_CARD.id) {
-      hero.innerHTML = `
-        <div class="tvl-eyebrow">${icon("plus")}From your phone</div>
-        <h1 class="tvl-title">${songs.some((x) => x.status === "ready") ? "Add a new song" : "Add your first song"}</h1>
-        <div class="tvl-line"><div class="tvl-meta"><span>Scan a code with your phone and paste a YouTube link</span></div>
-        <div class="tvl-hint"><span class="key">OK</span> Show the code</div></div>`;
-      clearTimeout(backTimer);
-      backs.forEach((el) => el.classList.remove("on"));
-      return;
-    }
-    const ready = song.status === "ready";
-    const prep = ready ? null : preparing(song);
+    const add = song.id === ADD_CARD.id, ready = song.status === "ready";
+    const prep = add || ready ? null : preparing(song);
     const kind = song.has_video ? "Music video" : "Audio";
+    const title = add ? "Add your first song" : song.title;
+    const meta = add ? ["Scan a code with your phone and paste a YouTube link"]
+      : [song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean);
     hero.innerHTML = `
-      <div class="tvl-eyebrow">${icon(song.has_video ? "video" : "note")}${ready ? `${kind} karaoke` : "Being prepared on the server"}</div>
-      <h1 class="tvl-title" dir="auto">${esc(song.title)}</h1>
-      <div class="tvl-line"><div class="tvl-meta" dir="auto">${[song.artist, song.duration ? fmt(song.duration) : ""].filter(Boolean).map((m) => `<span>${esc(m)}</span>`).join("")}</div>
-      ${ready ? `<div class="tvl-hint"><span class="key">OK</span> Sing this song</div>`
-        : `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`}</div>`;
+      <div class="tvl-eyebrow">${icon(add ? "plus" : song.has_video ? "video" : "note")}${add ? "From your phone" : ready ? `${kind} karaoke` : "Being prepared"}</div>
+      <h1 class="tvl-title" dir="auto">${esc(title)}</h1>
+      <div class="tvl-meta">${meta.map((m) => `<span dir="auto">${esc(m)}</span>`).join("")}</div>
+      ${prep ? `<div class="tvl-prep"><div class="bar"><i style="width:${prep.pct}%"></i></div><span>${esc(prep.text)}</span></div>`
+        : `<div class="tvl-hint"><span class="key">OK</span>${add ? "Show QR code" : "Sing now"}</div>`}`;
+    // Scale long titles down before resorting to an ellipsis. Keep the artist and cue still.
+    const heading = hero.querySelector("h1");
+    if (heading.scrollWidth > heading.clientWidth)
+      heading.style.fontSize = `${Math.max(2.6, 4.5 * heading.clientWidth / heading.scrollWidth)}rem`;
     // Cross-fade the backdrop to this song's artwork (or its generated colours), once the
     // selection rests: a big picture for every song passed on the way would make moving slow.
     clearTimeout(backTimer);
@@ -5667,8 +5668,8 @@ async function viewTvLibrary() {
       if (heroId !== song.id) return;
       backLayer ^= 1;
       const next = backs[backLayer], prev = backs[backLayer ^ 1];  // also while a song plays
-      next.setAttribute("style", artStyle(song));
-      next.innerHTML = artImg(song);
+      next.setAttribute("style", add ? "--h1:260;--h2:310" : artStyle(song));
+      next.innerHTML = `<div class="tvl-record"></div>${add ? "" : artImg(song)}`;
       next.classList.add("on"); prev.classList.remove("on");
     }, 260);
   }
@@ -5678,7 +5679,7 @@ async function viewTvLibrary() {
     const prep = ready ? null : preparing(song);
     return `<button class="tvc ${ready ? "" : "busy"}" data-id="${song.id}"${playlist ? ` data-pl="${playlist}"` : ""}>
       <div class="tvc-art" style="${artStyle(song)}">
-        <span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}
+        <div class="tvl-record"></div>${artImg(song)}
         ${ready ? `<span class="tvc-dur">${fmt(song.duration)}</span>`
           : `<span class="tvc-busy"><span>${esc(prep.text)}</span><span class="bar"><i style="width:${prep.pct}%"></i></span></span>`}
       </div>
@@ -5723,7 +5724,8 @@ async function viewTvLibrary() {
   function closeAdder() {
     adder.hidden = true; adder.innerHTML = "";
     if (NATIVE) { window.KaraokeHome.showHome(":add"); return; }
-    pick(cardOf(ADD_CARD.id) || firstCard(), "auto");
+    if (!addBtn.hidden) addBtn.focus({ preventScroll: true });
+    else pick(cardOf(ADD_CARD.id) || firstCard(), "auto");
   }
   function showNews(problem = "") {
     const el = document.getElementById("tvaNews");
@@ -5949,6 +5951,7 @@ async function viewTvLibrary() {
     if (picking()) closePicker();
     else if (adding()) closeAdder();
     else if (finding()) closeFinder();
+    else if (document.activeElement?.matches(".tvl-find")) pick(cardOf(heroId) || firstCard());
     else if (scroller.parentElement.classList.contains("deep")) pick(firstCard());
     else return false;
     return true;
@@ -5986,19 +5989,21 @@ async function viewTvLibrary() {
       rows.insertBefore(el, ring()); heads.set(s, el);
     }
   }
-  // The card of a song (the first, if it is in a playlist too), put in the page first.
-  const cardOf = (id) => {
-    const at = model.where.get(id);
+  // A song may appear in several shelves. Stay in the same one across a refresh or playback.
+  const cardOf = (id, group = selectedGroup) => {
+    const positions = model.where.get(id);
+    const at = positions?.get(group) ?? positions?.values().next().value;
     if (at == null) return null;
     render(at);
     return shown.get(at).querySelector(`.tvc[data-id="${CSS.escape(id)}"]`);
   };
   // The first song, not "Add a new song" in front of it.
-  const firstCard = () => cardOf([...model.where.keys()].find((id) => id !== ADD_CARD.id) ?? ADD_CARD.id);
+  const firstCard = () => cardOf([...model.where.keys()].find((id) => id !== ADD_CARD.id) ?? ADD_CARD.id, null);
   function showRow(card, behavior) {
     const line = card.closest(".tvl-cards");
     if (!line) return;
     const ln = model.lines[+line.dataset.i];
+    selectedGroup = model.sections[ln.section].key;
     render(+line.dataset.i);
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const y = Math.max(0, ln.first ? model.sections[ln.section].top - 1.4 * rem : ln.top - .7 * rem);  // the line before is just out of sight
@@ -6015,10 +6020,17 @@ async function viewTvLibrary() {
   }
   // Show a card and select it.
   const pick = (card, behavior = "smooth") => { if (!card) return; showRow(card, behavior); card.focus({ preventScroll: true }); };
-  // ◀ ▶ along the line, ▲ ▼ to the line before or after it (the next list's, past the last).
+  // ◀ ▶ continue across line breaks within a list. ▲ ▼ can also change lists.
   function step(dir, el) {
     const line = el.closest(".tvl-cards"), cards = [...line.children], col = cards.indexOf(el);
-    if (dir === "left" || dir === "right") return cards[col + (dir === "left" ? -1 : 1)];
+    if (dir === "left" || dir === "right") {
+      const delta = dir === "left" ? -1 : 1;
+      if (cards[col + delta]) return cards[col + delta];
+      const at = +line.dataset.i, to = at + delta;
+      if (model.lines[to]?.section !== model.lines[at].section) return null;
+      render(to);
+      return delta < 0 ? shown.get(to).lastElementChild : shown.get(to).firstElementChild;
+    }
     const to = +line.dataset.i + (dir === "up" ? -1 : 1);
     if (to < 0) return findBtn;
     if (to >= model.lines.length) return null;
@@ -6037,13 +6049,16 @@ async function viewTvLibrary() {
     const out = { sections: [], lines: [], where: new Map() };
     let y = 1.4 * rem;
     groups.forEach((g, s) => {
-      out.sections.push({ head: g.head, top: y });
+      out.sections.push({ key: g.key, head: g.head, top: y });
       const top = y + headH - 0.8 * rem;  // the line's padding: room for the frame
       const n = Math.max(1, Math.ceil(g.cards.length / perRow));
       for (let k = 0; k < n; k++) {
         const i = out.lines.length;
         out.lines.push({ section: s, first: k === 0, top: top + k * lineH, cards: g.cards.slice(k * perRow, (k + 1) * perRow) });
-        for (const id of g.ids.slice(k * perRow, (k + 1) * perRow)) if (!out.where.has(id)) out.where.set(id, i);
+        for (const id of g.ids.slice(k * perRow, (k + 1) * perRow)) {
+          if (!out.where.has(id)) out.where.set(id, new Map());
+          out.where.get(id).set(g.key, i);
+        }
       }
       y = top + n * lineH + 2.4 * rem;
     });
@@ -6074,23 +6089,36 @@ async function viewTvLibrary() {
     const inOrder = songs.filter((x) => x.status === "ready").sort((a, b) => b.created_at - a.created_at);
     keepPlayOrder(inOrder);
     order = inOrder;
-    const ready = lastFirst(inOrder, last);
+    // The native home builds Recently added from this order. showHome restores focus separately.
+    const ready = NATIVE ? inOrder : lastFirst(inOrder, last);
     const busy = songs.filter((x) => ["queued", "processing"].includes(x.status));
     // Each playlist is a row of its songs (the ones ready here), in its order; above all songs.
     const lists = filter.on ? [] : playlists.map((p) => ({ ...p, ready: p.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") }))
       .filter((p) => p.ready.length);
-    const key = JSON.stringify([ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
+    // Only show a full shelf of recent songs, and only if there are more songs to explore.
+    const recent = filter.on || ready.length <= perRow ? []
+      : recentIds().map(byId).filter((x) => x?.status === "ready").slice(0, perRow);
+    const again = recent.length === perRow ? recent : [];
+    const key = JSON.stringify([again.map((x) => x.id), ready.map((x) => x.id), busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
       playlists.map((p) => [p.id, p.name, p.songs.map((x) => x.id)]), perRow]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
-    const onFindBtn = document.activeElement === findBtn || document.activeElement === filterBtn || picking();
+    addBtn.hidden = WEB || !ready.length;
+    const onFindBtn = document.activeElement?.matches(".tvl-find:not([hidden])") || picking();
     const focusedId = (rows.contains(document.activeElement) && document.activeElement.dataset.id) || heroId || last;
     // More rows can be below the screen.
     const count = [ready.length && `${ready.length} ${ready.length === 1 ? "song" : "songs"}`, busy.length && `${busy.length} being prepared`].filter(Boolean).join(" · ");
-    const all = [...(WEB ? [] : [ADD_CARD]), ...ready];
+    // Older Android clients need the add card in the payload. Newer ones move it to the toolbar.
+    const all = !WEB && (NATIVE || !ready.length) ? [ADD_CARD, ...ready] : ready;
     const songsOf = (p) => `${p.ready.length} ${p.ready.length === 1 ? "song" : "songs"}`;
     const mainTitle = filter.on ? filterName(filter, filters) : ready.length ? "Ready to sing" : "No songs to sing yet";
     const mainCount = filter.on && !ready.length ? "None ready. Choose another in Filter" : count;
+    const shelves = [
+      ...(again.length ? [{ key: "again", title: "Sing again", songs: again }] : []),
+      ...lists.map((p) => ({ key: `playlist-${p.id}`, title: p.name, count: songsOf(p), playlist: p.id, songs: p.ready })),
+      { key: "library", title: mainTitle, count: mainCount, songs: all },
+      ...(busy.length ? [{ key: "busy", title: "Being prepared", songs: busy }] : []),
+    ];
     if (NATIVE) {
       const item = (x, playlist = "") => (x === ADD_CARD ? { id: ADD_CARD.id } : {
         id: x.id, title: x.title, artist: x.artist || "", duration: x.duration ? fmt(x.duration) : "",
@@ -6099,23 +6127,17 @@ async function viewTvLibrary() {
       window.KaraokeHome.home(JSON.stringify({
         perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
         playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: p.songs.map((r) => r.id) })),  // the quick menu's
-        groups: [
-          ...lists.map((p) => ({ title: p.name, count: songsOf(p), playlist: true, songs: p.ready.map((x) => item(x, p.id)) })),
-          { title: mainTitle, count: mainCount, songs: all.map((x) => item(x)) },
-          ...(busy.length ? [{ title: "Being prepared", count: "", songs: busy.map((x) => item(x)) }] : []),
-        ],
+        groups: shelves.map((g) => ({ ...g, playlist: !!g.playlist, songs: g.songs.map((x) => item(x, g.playlist)) })),
       }));
       if (firstShow && !adding() && !finding() && !picking()) window.KaraokeHome.showHome(last || ":first");
       firstShow = false;
       return;
     }
-    const groups = [
-      ...lists.map((p) => ({ head: `<h2><span class="tvl-pl" dir="auto">${icon("playlist")}${esc(p.name)}</span><span>${songsOf(p)}</span></h2>`,
-        cards: p.ready.map((x) => card(x, null, p.id)), ids: p.ready.map((x) => x.id) })),
-      { head: `<h2>${esc(mainTitle)}<span>${mainCount}</span></h2>`,
-        cards: all.map((x) => (x === ADD_CARD ? addCard : card(x))), ids: all.map((x) => x.id) },
-      ...(busy.length ? [{ head: "<h2>Being prepared</h2>", cards: busy.map((x) => card(x)), ids: busy.map((x) => x.id) }] : []),
-    ];
+    const groups = shelves.map((g) => ({
+      key: g.key,
+      head: `<h2>${g.playlist ? icon("playlist") : ""}<b dir="auto">${esc(g.title)}</b><span>${esc(g.count || "")}</span></h2>`,
+      cards: g.songs.map((x) => x === ADD_CARD ? addCard : card(x, null, g.playlist)), ids: g.songs.map((x) => x.id),
+    }));
     rows.innerHTML = `<div class="tvl-ring" id="tvRing"></div>`;
     shown.clear(); heads.clear();
     model = lay(groups);
@@ -6124,6 +6146,7 @@ async function viewTvLibrary() {
     if (!target) return;
     showRow(target, "auto");
     if (!adding() && !finding() && !onFindBtn) target.focus({ preventScroll: true });
+    else ring().classList.remove("on");
     showHero(byId(target.dataset.id));
   }
   // The lines are placed for one size of screen: a window made larger or smaller lays them out again.
@@ -6146,7 +6169,7 @@ async function viewTvLibrary() {
     pick(cardOf(heroId) || firstCard());
   };
   scroller.addEventListener("focusin", (e) => {
-    if (e.target === findBtn || e.target === filterBtn) { document.getElementById("tvRing")?.classList.remove("on"); return; }
+    if (e.target.matches(".tvl-find")) { document.getElementById("tvRing")?.classList.remove("on"); return; }
     const c = e.target.closest(".tvc");
     if (!c) { refocus(); return; }
     showRow(c, "smooth");
@@ -6157,7 +6180,7 @@ async function viewTvLibrary() {
     if (!c) return;
     if (c.dataset.id === ADD_CARD.id) { openAdder(); return; }
     const list = c.dataset.pl && playlists.find((p) => p.id === c.dataset.pl);
-    if (list) keepPlayOrder(list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready"));  // autoplay goes on down the playlist
+    keepPlayOrder(list ? list.songs.map((r) => byId(r.id)).filter((x) => x?.status === "ready") : order);
     sing(byId(c.dataset.id));
   };
   function sing(song) {
@@ -6176,10 +6199,11 @@ async function viewTvLibrary() {
     const dir = DPAD[e.key], el = document.activeElement;
     if (!dir) return;
     e.preventDefault();
-    if (el === findBtn || el === filterBtn) {
+    if (el.matches(".tvl-find")) {
+      const buttons = [addBtn, filterBtn, findBtn].filter((b) => !b.hidden);
       if (dir === "down") pick(cardOf(heroId) || firstCard());
-      else if (dir === "left" && el === findBtn) filterBtn.focus({ preventScroll: true });
-      else if (dir === "right" && el === filterBtn) findBtn.focus({ preventScroll: true });
+      else if (dir === "left" || dir === "right")
+        buttons[buttons.indexOf(el) + (dir === "left" ? -1 : 1)]?.focus({ preventScroll: true });
       return;
     }
     if (!rows.contains(el)) { refocus(); return; }
@@ -6187,6 +6211,9 @@ async function viewTvLibrary() {
     if (e.repeat && performance.now() - lastMove < 110) return;
     const to = step(dir, el);
     if (to === findBtn) { findBtn.focus({ preventScroll: true }); return; }
+    if (!to && dir === "left" && !addBtn.hidden && el.closest(".tvl-cards")?.dataset.i === "0") {
+      addBtn.focus({ preventScroll: true }); return;
+    }
     if (to) lastMove = performance.now();
     pick(to);
   };

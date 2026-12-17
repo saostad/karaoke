@@ -754,12 +754,18 @@ notifications; without them the song still goes on, but the buttons don't show. 
 this way stays there for 10 minutes. While you record your singing, leaving the app stops the
 recording and pauses the song (the microphone stops).
 
-On the TV the song list is drawn by the app itself, not by the web page, so moving through it
-is as smooth as the TV's own home screen: the song's name stays at the top over its picture, the
-lists slide one line at a time under it, and a frame glides to the song. The page still decides
-what is in the lists (playlists, the filter, the songs being prepared) and does Search, Filter,
-Add a new song and the player (`tv-app/.../TvHome.kt`, and `viewTvLibrary` in `app.js`; a
-browser, or an older TV app, gets the page's own list).
+The Android TV home screen starts with a playable **Pick of the day**. Press ◀ ▶ for more
+of today's mix, then ▼ for **Recently added**, a featured singer, **Music videos**, playlists
+and **Under 3 minutes**. Rows appear when the library has matching songs. **Sing again**
+uses recent plays on this TV, including local history when connected to an older server.
+
+Each singer has one horizontal row. **Artists** jumps to the singer rows, and **All songs**
+jumps straight to the full catalogue in larger libraries. Use **Filter** for a specific
+singer or language. Clear the filter to return to the discovery rows.
+
+Android builds the rows in `HomeShelves.kt` and draws them in `TvHome.kt`. The server page
+(`viewTvLibrary` in `app.js`) supplies the catalogue and handles Search, Filter, Add song
+and playback. Browsers and older apps without the native home screen use the page's own grid.
 
 On the TV, leaving the app (Home, another app, the screen going off) pauses the song, and
 nothing plays in the background or starts until you're back; press OK to go on. A song also
@@ -769,14 +775,16 @@ falling behind.
 
 | Remote button | What it does |
 | --- | --- |
-| D-pad + OK on the song list | Pick a song; it starts playing. The songs are in rows of four (Settings → Display: 3 to 6). **Search** and **Filter** are above them (▲ from the first row). **Add a new song** (left of the first song) shows a QR code |
+| D-pad + OK on the song list | ◀ ▶ browse one row. ▲ ▼ change rows and remember your place in each. OK starts the song. Four cards fit across by default (Settings → Display allows 3 to 6). |
+| ▲ from the daily pick | Reach **Search**, **Filter**, **Add song**, **All songs** and **Artists**. Press ◀ from the daily pick for a shortcut to **Add song**. |
 | OK held on a song (or Menu) | Its menu: Play, Add to playlist, Delete from the library |
 | OK | Play / pause |
 | ◀ ▶ (or ⏪ ⏩) | Back / forward 10 s |
 | ▲ ▼ | Control bar: ← Songs, ⏮ Start, play/pause, 🎤 singer −/+, sync −/+, background |
 | Back | Close the control bar, then back to the song list; far down in the list, up to the first song |
 
-**Guests can add songs from the TV:** choose **Add a new song** in the song list and scan the QR
+**Guests can add songs from the TV.** Choose **Add song** at the top (or **Add a new song**
+in an empty library) and scan the QR
 code with a phone on the same network. It opens a page on the server (`/add`) to paste a YouTube
 link; the song joins the queue, and the page and the TV show its progress. The page has no
 settings, editing or deleting, but it is not a lock: anyone on your network can open the other

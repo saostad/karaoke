@@ -79,6 +79,7 @@ import java.util.Collections
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -893,6 +894,15 @@ class MainActivity : Activity() {
         val h = home ?: return
         h.server = server
         h.focus(focus)
+        // Older servers already keep recent plays in this TV's WebView but omit them from home().
+        if (h.needsRecent) {
+            val origin = server
+            web.evaluateJavascript("JSON.parse(localStorage.getItem('karaoke.recent') || '[]').slice(0,20)") { data ->
+                if (server != origin || !homeShown || data == null) return@evaluateJavascript
+                val ids = try { JSONArray(data) } catch (_: JSONException) { return@evaluateJavascript }
+                h.setRecent(List(ids.length()) { ids.optString(it) })
+            }
+        }
         if (!homeShown) {
             h.view.visibility = View.VISIBLE
             h.start()

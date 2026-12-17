@@ -651,39 +651,53 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 
 /* ---- library ---- */
 .tvl { position: fixed; inset: 0; overflow: hidden; }
-.tvl-back { position: absolute; top: 0; right: 0; width: 56rem; height: 31.5rem; transition: opacity .4s var(--tv-ease); }
-.tvl-backimg { position: absolute; inset: 0; opacity: 0; transition: opacity .6s var(--tv-ease); }
+.tvl-back { position: absolute; top: 0; right: 0; width: 64rem; height: 36rem; }
+.tvl-backimg { position: absolute; inset: 0; opacity: 0; transition: opacity .5s var(--tv-ease); }
 .tvl-backimg.on { opacity: 1; }
 .tvl-back::after { content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, var(--tv-bg) 0%, rgb(7 6 12 / .85) 22%, rgb(7 6 12 / .2) 60%, rgb(7 6 12 / .35) 100%),
-              linear-gradient(0deg, var(--tv-bg) 0%, rgb(7 6 12 / .6) 28%, transparent 60%); }
-.tvl-top { position: absolute; top: 2.4rem; left: 4rem; right: 4rem; display: flex;
+  background: linear-gradient(90deg, var(--tv-bg), rgb(7 6 12 / .86) 20%, rgb(7 6 12 / .16) 60%, transparent),
+              linear-gradient(0deg, var(--tv-bg), rgb(7 6 12 / .85) 20%, transparent 55%, rgb(7 6 12 / .15) 80%, rgb(7 6 12 / .8)); }
+/* A record with a label in the song's colours shows through when neither photo is available. */
+.tvl-record { position: absolute; top: 50%; left: 50%; width: 48%; aspect-ratio: 1; border-radius: 50%;
+  transform: translate(-50%, -50%); box-shadow: 0 .5rem 1.8rem #0007, inset 0 0 0 .1rem #fff3;
+  background: radial-gradient(circle, #100f17 3%, hsl(var(--h2) 85% 68%) 3.5%, hsl(var(--h1) 85% 58%) 23%, transparent 23.5%),
+    repeating-radial-gradient(circle, transparent 0 2.1%, #ffffff14 2.3% 2.8%),
+    conic-gradient(#100e18, #484657 12%, #15121e 20%, #080710 35%, #191625 50%, #484657 62%, #100e18 75%, #100e18); }
+.tvl-backimg .tvl-record { left: 64%; top: 47%; width: 43%; }
+.tvl-top { position: absolute; top: 2.3rem; left: 4rem; right: 4rem; display: flex;
   align-items: center; justify-content: space-between; }
-.tvl-brand { display: flex; align-items: center; gap: .9rem; font-size: 1.8rem; font-weight: 800;
-  letter-spacing: .02em; }
-.tvl-logo { width: 3.2rem; height: 3.2rem; }
-.tvl-right { display: flex; align-items: center; gap: 2.4rem; }
-body.tv .tvl-find { display: flex; align-items: center; gap: .7rem; height: 3.2rem; padding: 0 1.6rem; border-radius: 2rem;
-  font-size: 1.3rem; font-weight: 700; background: var(--tv-glass); transition: transform .15s var(--tv-ease), background .15s, color .15s; }
+.tvl-brand { display: flex; align-items: center; gap: .9rem; font-size: 2rem; font-weight: 800; }
+.tvl-logo { width: 3.3rem; height: 3.3rem; }
+.tvl-right { display: flex; align-items: center; gap: 1rem; }
+body.tv .tvl-find { display: flex; align-items: center; gap: .7rem; height: 3.2rem; padding: 0 1.45rem; border-radius: 2rem;
+  font-size: 1.3rem; font-weight: 700; background: rgb(20 18 30 / .76); box-shadow: inset 0 0 0 .08rem #ffffff36;
+  transition: transform .15s var(--tv-ease), background .15s, color .15s; }
+body.tv .tvl-find[hidden] { display: none; }
+#tvFilterText { max-width: 22rem; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); transform: scale(1.06); }
-.tvl-clock { font-size: 1.6rem; font-weight: 600; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
+.tvl-clock { margin-left: 1rem; font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; text-shadow: 0 .1rem .4rem #000; }
 /* The title area stays; the lines of songs slide under it (app.js showRow). */
 .tvl-scroll { position: absolute; inset: 0; z-index: 2; overflow: hidden; }
-.tvl-view { position: absolute; top: 15.6rem; right: 0; bottom: 0; left: 0; overflow: hidden; }
-.tvl-head { position: relative; height: 17rem; }
-.tvl-hero { position: absolute; top: 6.8rem; left: 4rem; width: 62rem; }
-.tvl-eyebrow { display: flex; align-items: center; gap: .6rem; font-size: 1.05rem; font-weight: 700;
+.tvl-view { position: absolute; top: 23.5rem; right: 0; bottom: 0; left: 0; overflow: hidden; }
+.tvl-head { position: relative; height: 23.5rem; }
+.tvl-hero { position: absolute; top: 8.3rem; left: 4rem; width: 51rem; }
+.tvl-eyebrow { display: flex; align-items: center; gap: .6rem; font-size: 1.1rem; font-weight: 800;
   letter-spacing: .14em; text-transform: uppercase; color: var(--tv-gold); }
-.tvl-title { margin: .3rem 0 0; font-size: 3rem; line-height: 1.25; font-weight: 800;
-  display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
-.tvl-line { display: flex; align-items: center; gap: 2.4rem; margin-top: .6rem; white-space: nowrap; }
-.tvl-meta { display: flex; gap: 1.4rem; font-size: 1.35rem; color: var(--tv-muted); }
-.tvl-meta span + span::before { content: "•"; margin-inline-end: 1.4rem; color: var(--tv-faint); }
-.tvl-hint { display: flex; align-items: center; gap: .8rem; font-size: 1.2rem;
-  color: var(--tv-muted); }
+.tvl-eyebrow .ic { font-size: 1.55rem; }
+.tvl-title { margin: .35rem 0 0; font-size: 4.5rem; line-height: 5.65rem; height: 5.65rem; font-weight: 800;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.tvl-meta { display: flex; gap: 1rem; font-size: 1.65rem; line-height: 2.4rem; height: 2.4rem; color: #dedce6; }
+.tvl-meta span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvl-meta span + span { flex: none; }
+.tvl-meta span + span::before { content: "•"; margin-inline-end: 1rem; color: var(--tv-faint); }
+.tvl-hint, .tvl-prep { display: inline-flex; align-items: center; gap: .9rem; height: 3.35rem; margin-top: 1.35rem; }
+.tvl-hint { padding: 0 1.6rem 0 1.1rem; border-radius: 2rem; font-size: 1.4rem; font-weight: 800;
+  color: var(--tv-bg); background: var(--tv-gold); }
+.tvl-hint .key { color: var(--tv-gold); background: var(--tv-bg); }
+.tvl-top:focus-within + .tvl-hero .tvl-hint { visibility: hidden; }
 .key { display: inline-grid; place-items: center; min-width: 2.6rem; height: 1.9rem; padding: 0 .6rem;
   border-radius: .5rem; font-size: .95rem; font-weight: 800; color: var(--tv-bg); background: var(--tv-text); }
-.tvl-prep { display: flex; align-items: center; gap: 1rem; font-size: 1.2rem; color: var(--tv-muted); }
+.tvl-prep { font-size: 1.35rem; color: var(--tv-text); }
 .tvl-prep .bar, .tvc-busy .bar { flex: none; width: 12rem; height: .35rem; border-radius: 1rem;
   background: var(--tv-glass); overflow: hidden; }
 .tvl-prep .bar i, .tvc-busy .bar i { display: block; height: 100%; background: var(--tv-gold); border-radius: inherit; }
@@ -696,13 +710,13 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
 .tvl-probe { top: 0; visibility: hidden; }
 .tvl-grid.tvl-cards { padding-block: .8rem; }
 .tvl-ring { position: absolute; top: 0; left: 0; z-index: 3; border-radius: 1rem; pointer-events: none; opacity: 0;
-  box-shadow: inset 0 0 0 .28rem var(--tv-text), 0 1.4rem 3rem rgb(0 0 0 / .55), 0 0 2.4rem rgb(255 213 74 / .2);
-  will-change: transform; transition: transform .3s cubic-bezier(.2, .8, .2, 1), opacity .2s; }
+  box-shadow: 0 0 0 .18rem var(--tv-bg), 0 0 0 .46rem var(--tv-gold), 0 .5rem 2rem rgb(255 213 74 / .22);
+  will-change: transform; transition: transform .24s var(--tv-ease), opacity .2s; }
 .tvl-ring.on { opacity: 1; }
-.tvl-row h2 { display: flex; justify-content: space-between; margin: 0 4rem 1.1rem; font-size: 1.35rem; font-weight: 700; color: var(--tv-muted); }
-.tvl-row h2 span { font-size: 1.15rem; font-weight: 600; }
-.tvl-row h2 .tvl-pl { display: inline-flex; align-items: center; gap: .6rem; min-width: 0; font-size: inherit; font-weight: inherit; color: var(--tv-text); }
-.tvl-row h2 .tvl-pl .ic { flex: none; width: 1.5rem; height: 1.5rem; color: var(--tv-gold); }
+.tvl-row h2 { display: flex; align-items: center; gap: .7rem; margin: 0 4rem 1.15rem; font-size: 1.75rem; line-height: 2.25rem; }
+.tvl-row h2 b { font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tvl-row h2 span { margin-left: auto; flex: none; font-size: 1.2rem; font-weight: 600; color: var(--tv-muted); }
+.tvl-row h2 .ic { color: var(--tv-gold); }
 .tvl-grid { display: grid; grid-template-columns: repeat(var(--per-row), minmax(0, 1fr)); gap: 1.6rem 1.8rem; padding: 0 4rem; }
 .tvc { min-width: 0; display: flex; flex-direction: column; align-items: stretch;
   justify-content: flex-start; gap: 0; text-align: start; border-radius: 1rem; }
@@ -724,7 +738,12 @@ body.tv .tvl-find:focus { background: var(--tv-text); color: var(--tv-bg); trans
   color: var(--tv-muted); transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
 .tvc-sub { font-size: 1.05rem; color: var(--tv-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   transition: transform .3s cubic-bezier(.2, .8, .2, 1); }
+.tvl-cards .tvc-title { margin-top: .9rem; font-size: 1.35rem; color: #dedce6; }
+.tvl-cards .tvc-sub { font-size: 1.15rem; color: var(--tv-muted); min-height: 1.6rem; }
+.tvl-cards .tvc-art { opacity: .82; transition: opacity .2s; }
+.tvl-cards .tvc:focus .tvc-art { opacity: 1; }
 .tvc:focus .tvc-title { color: var(--tv-text); }
+.tvl-cards .tvc:focus .tvc-title { color: var(--tv-gold); }
 .tvs .tvc:focus .tvc-title, .tvs .tvc:focus .tvc-sub { transform: translateY(.5rem); }
 .tvc.add .tvc-art { background: linear-gradient(135deg, rgb(167 139 250 / .28), rgb(167 139 250 / .1)); }
 .tvc.add .tvc-gen { font-size: 4.4rem; color: var(--tv-text); }
