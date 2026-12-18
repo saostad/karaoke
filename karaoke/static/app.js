@@ -6885,8 +6885,9 @@ async function viewPlayer(id) {
     const sung = (i) => lineHtml(i, gone || (i < idx && clearAt[i] < Infinity) ? "past gone" : "past");
     if (count) {  // countdown in the current line's place, the line to sing right under it
       const dots = Array.from({ length: countFrom }, (_, k) => `<i class="${k < count ? "on" : ""}"></i>`).join("");
+      const label = TV ? "" : `<span class="cd-label">Get ready</span>`;
       lyricsEl.innerHTML = sung(idx)
-        + `<div class="lyric-line cd" data-key="cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span><span class="cd-label">Get ready</span></div>`
+        + `<div class="lyric-line cd" data-key="cd"><span class="cd-num">${count}</span><span class="cd-dots">${dots}</span>${label}</div>`
         + lineHtml(idx + 1, "") + lineHtml(idx + 2, "later");
       wordEls = [];
       return;
@@ -7083,6 +7084,7 @@ async function viewPlayer(id) {
   function stopUpNext() {
     if (!upNext) return;
     clearInterval(upNext.timer); upNext.el.remove(); upNext = null;
+    stage.classList.remove("between-songs");
   }
   function goToTrack(trackId) {
     stopUpNext();
@@ -7114,9 +7116,22 @@ async function viewPlayer(id) {
     if (!left || (!TV && (!PHONE_APP || bgPlay) && document.hidden)) { go(); return true; }
     const el = document.createElement("div");
     el.className = "up-next";
-    el.innerHTML = `<div class="muted small">Next song</div><div class="up-title" dir="auto">${esc(next.title)}</div>
-      <div class="muted small" dir="auto">${esc(next.artist || "")}</div>
-      <div class="row"><button class="primary" data-up="now">${icon("play")} Play now <span class="up-left">${left}</span></button><button data-up="stop">Stop</button></div>`;
+    const timer = `<span class="up-left">${left}</span>`;
+    const heading = TV ? `<div class="up-heading"><strong>${icon("queue")} Up next</strong>
+        <span>Starts in ${timer}s</span></div>
+      <div class="up-progress" aria-hidden="true"><i style="animation-duration:${left}s"></i></div>`
+      : `<div class="muted small">Next song</div>`;
+    el.innerHTML = `${heading}<div class="up-title" id="upTitle" dir="auto">${esc(next.title)}</div>
+      ${next.artist ? `<div class="up-artist muted small" dir="auto">${esc(next.artist)}</div>` : ""}
+      <div class="row">
+        <button class="primary" data-up="now">${icon("play")} Play now${TV ? "" : " " + timer}</button>
+        <button data-up="stop">${TV ? icon("stop") : ""}Stop</button>
+      </div>`;
+    if (TV) {
+      stage.classList.add("between-songs");
+      el.setAttribute("role", "dialog");
+      el.setAttribute("aria-labelledby", "upTitle");
+    }
     stage.append(el);
     upNext = { el, timer: setInterval(() => {
       left -= 1;
