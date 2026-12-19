@@ -100,4 +100,40 @@ class CarBrowseTest {
         assertEquals(1, nearEnd.startIndex)
         assertEquals(0L, nearEnd.positionMs)
     }
+
+    @Test fun categoryAndArtistArtworkPreferRealPhotosAndStayDistinct() {
+        val noArt = Kept("s1", "Audio Only", "Unknown", 120.0, false, File(root, "s1"), pinned = false,
+            md5 = mapOf("song.json" to "a"))
+        val singerOnly = Kept("s2", "Man Amadeam", "Googoosh", 200.0, false, File(root, "s2"), pinned = false,
+            md5 = mapOf("song.json" to "b"), singerPicture = "/singers/032e0f48cb46-a3a960.jpg")
+        val withThumb = Kept("s3", "Gheysar", "Dariush", 210.0, false, File(root, "s3"), pinned = false,
+            md5 = mapOf("song.json" to "c", "thumb.jpg" to "deadbeef1234"))
+
+        // Category picks real thumb even if first song has none; sibling categories avoid reusing same art.
+        val used = mutableSetOf<String>()
+        assertEquals("s3", CarBrowse.pickCategoryArtSong(listOf(noArt, singerOnly, withThumb), used)?.id)
+        assertEquals("s2", CarBrowse.pickCategoryArtSong(listOf(noArt, singerOnly, withThumb), used)?.id)
+        // Falls back to reusing real art before returning null, and returns null when none exist.
+        assertEquals("s3", CarBrowse.pickCategoryArtSong(listOf(noArt, withThumb), used)?.id)
+        assertNull(CarBrowse.pickCategoryArtSong(listOf(noArt), used))
+
+        // Artist art prefers singer portrait, then online/local song thumbnail, else generated card.
+        assertEquals(CarBrowse.ArtistArt.Singer("/singers/032e0f48cb46-a3a960.jpg"),
+            CarBrowse.pickArtistArt(CarBrowse.ArtistGroup("artist:googoosh", "Googoosh", listOf(noArt, singerOnly))))
+        assertEquals(CarBrowse.ArtistArt.Song(withThumb),
+            CarBrowse.pickArtistArt(CarBrowse.ArtistGroup("artist:dariush", "Dariush", listOf(noArt, withThumb))))
+        assertEquals(CarBrowse.ArtistArt.Card,
+            CarBrowse.pickArtistArt(CarBrowse.ArtistGroup("artist:unknown", "Unknown", listOf(noArt))))
+
+        // Stable art version tag changes when artwork upgrades from card -> singer -> thumb.
+        assertEquals("card", CarBrowse.songArtTag(noArt))
+        assertEquals("s-032e0f48cb46-a3a960", CarBrowse.songArtTag(singerOnly))
+        assertEquals("m-deadbeef", CarBrowse.songArtTag(withThumb))
+
+        // Monogram skips punctuation and handles Persian and Latin cleanly.
+        assertEquals("A", CarBrowse.monogram("Ashvan [ GuitarMusics.com ]"))
+        assertEquals("W", CarBrowse.monogram("[www.DarvishMusic.Com]"))
+        assertEquals("ه", CarBrowse.monogram("هوش مصنوعی"))
+        assertEquals("", CarBrowse.monogram("..."))
+    }
 }

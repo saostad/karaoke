@@ -24,6 +24,73 @@ object CarBrowse {
 
     data class ArtistGroup(val id: String, val name: String, val songs: List<Kept>)
     data class ResumePlan(val songs: List<Kept>, val startIndex: Int, val positionMs: Long)
+    sealed class ArtistArt {
+        data class Singer(val path: String) : ArtistArt()
+        data class Song(val song: Kept) : ArtistArt()
+        object Card : ArtistArt()
+    }
+
+    /** Whether a song has its own thumbnail (downloaded locally, or listed on the website). */
+    fun hasSongThumb(k: Kept): Boolean =
+        k.thumb != null || "thumb.jpg" in k.md5 || (!k.pinned && k.md5.isEmpty())
+
+    /** Stable hue (0..359) matching static/app.js artHue() for songs/artists without photos. */
+    fun artHue(seed: String): Int {
+        var h = 0
+        var i = 0
+        while (i < seed.length) {
+            val cp = Character.codePointAt(seed, i)
+            h = (h * 31 + cp) % 360
+            i += Character.charCount(cp)
+        }
+        return if (h < 0) h + 360 else h
+    }
+
+    /** First meaningful letter or digit for a fallback card medallion (handles Persian & Latin). */
+    fun monogram(primary: String, fallback: String = ""): String {
+        for (source in listOf(primary, fallback)) {
+            var i = 0
+            while (i < source.length) {
+                val cp = Character.codePointAt(source, i)
+                if (Character.isLetterOrDigit(cp)) {
+                    val ch = String(Character.toChars(cp))
+                    return if (cp < 128) ch.uppercase(java.util.Locale.ROOT) else ch
+                }
+                i += Character.charCount(cp)
+            }
+        }
+        return ""
+    }
+
+    /** Short artwork version tag so Android Auto refreshes cached art when a real photo appears. */
+    fun songArtTag(k: Kept): String = when {
+        k.thumb != null -> "t-${k.thumb!!.lastModified()}"
+        "thumb.jpg" in k.md5 -> "m-${k.md5["thumb.jpg"]!!.take(8)}"
+        k.singerPicture.isNotBlank() -> "s-${k.singerPicture.substringAfterLast('/').removeSuffix(".jpg")}"
+        !k.pinned && k.md5.isEmpty() -> "legacy"
+        else -> "card"
+    }
+
+    /**
+     * Picks the best song cover for a Home category tile: prefers a real song thumbnail, then a
+     * singer portrait, and avoids reusing an image already shown on another category tile.
+     */
+    fun pickCategoryArtSong(songs: List<Kept>, usedKeys: MutableSet<String>): Kept? {
+        val freshThumb = songs.firstOrNull { hasSongThumb(it) && "song:${it.id}" !in usedKeys }
+        if (freshThumb != null) { usedKeys += "song:${freshThumb.id}"; return freshThumb }
+        val freshSinger = songs.firstOrNull { it.singerPicture.isNotBlank() && "singer:${it.singerPicture}" !in usedKeys }
+        if (freshSinger != null) { usedKeys += "singer:${freshSinger.singerPicture}"; return freshSinger }
+        return songs.firstOrNull { hasSongThumb(it) } ?: songs.firstOrNull { it.singerPicture.isNotBlank() }
+    }
+
+    /** Picks the best artwork for an Artists-tab entry: singer portrait, else song thumbnail, else card. */
+    fun pickArtistArt(group: ArtistGroup): ArtistArt {
+        val singerPic = group.songs.firstOrNull { it.singerPicture.isNotBlank() }?.singerPicture
+        if (singerPic != null) return ArtistArt.Singer(singerPic)
+        val withThumb = group.songs.firstOrNull { hasSongThumb(it) }
+        if (withThumb != null) return ArtistArt.Song(withThumb)
+        return ArtistArt.Card
+    }
 
     /** Parse stored comma-separated recent song IDs (most recent first). */
     fun parseRecents(raw: String?): List<String> =

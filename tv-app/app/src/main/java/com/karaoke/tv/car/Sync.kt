@@ -30,16 +30,16 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
      * Ask the website for its songs (catalog.json) with the ETag of the list last seen: true if
      * it changed (then saved, and kept songs no longer there are marked), false if not.
      */
-    fun refresh(site: String): Boolean {
+    fun refresh(site: String, forPhone: Boolean = false): Boolean {
         val out = ByteArrayOutputStream()
-        val had = store.listedEtag(site)
+        val had = store.listedEtag(site)?.takeUnless { forPhone && store.catalog() == null }
         val got = try {
             web.get("$site/catalog.json", had) { it.copyTo(out) }
         } catch (e: IOException) {
             throw CarError("Can't reach ${host(site)}. Check the internet connection.", e)
         }
         if (got.status == 304 && had != null) {
-            if (store.site != site) store.setSite(site, null)
+            if (!forPhone && store.site != site) store.setSite(site, null)
             return false
         }
         if (got.status == 404) throw CarError("${host(site)} has no songs yet, or it is not a Karaoke web player.")
@@ -51,10 +51,15 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
         }
         val listed = listedOf(catalog)
         val ordered = listed.map { it.id }
-        store.setSite(site, catalog.optJSONObject("settings"), ordered)
-        store.setListed(site, got.etag, listed)
-        val there = ordered.toSet()
-        store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
+        if (listed.size != catalog.getJSONArray("songs").length()) throw CarError("The song list is incomplete.")
+        synchronized(store) {
+            // A phone refresh may finish after a different site was selected for Android Auto.
+            if (forPhone && store.site != site) return false
+            store.setSite(site, catalog.optJSONObject("settings"), ordered)
+            store.setListed(site, got.etag, listed, out.toByteArray())
+            val there = ordered.toSet()
+            store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
+        }
         return true
     }
 
@@ -109,7 +114,7 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
             if (e is IOException) throw CarError("“$title” was not downloaded: the connection broke. Try again.", e)
             throw e
         }
-        store.saved(id, title, song.artist, song.duration, files, song.language, song.video, song.cover)
+        store.saved(id, title, song.artist, song.duration, files, song.language, song.video, song.cover, song.singerPicture)
         return changed
     }
 

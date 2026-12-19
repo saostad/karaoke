@@ -13,6 +13,11 @@
     <!-- Android Auto (car/): downloading songs from the web player, and playing them. -->
     <integer name="car_connect_timeout_ms">10000</integer>
     <integer name="car_read_timeout_ms">30000</integer>
+    <!-- Artwork fetched for Android Auto browse cards (short timeouts so scrolling stays responsive). -->
+    <integer name="car_art_connect_timeout_ms">4000</integer>
+    <integer name="car_art_read_timeout_ms">6000</integer>
+    <!-- Generated fallback artwork cards for songs, artists, and categories without a photo (pixels, square). -->
+    <integer name="car_art_px">512</integer>
     <!-- The singer's voice when a song starts in the car, and each press of Louder/Quieter
          (percent of the original), as on the other screens (static/app.js). -->
     <integer name="car_singer_start">15</integer>

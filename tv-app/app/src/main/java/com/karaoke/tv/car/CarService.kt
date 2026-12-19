@@ -127,7 +127,11 @@ class CarService : MediaLibraryService() {
             { store.rules }, LyricCard(resources.getInteger(R.integer.car_card_px)),
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
         session = MediaLibrarySession.Builder(this, player, Library())
-            .setMediaButtonPreferences(buttons()).build()
+            .setMediaButtonPreferences(buttons())
+            // Android Auto interpolates the progress bar locally; periodic position ticks trigger
+            // Android Auto's browse-screen scroll-reset bug while music is playing.
+            .setPeriodicPositionUpdateEnabled(false)
+            .build()
         prefs.registerOnSharedPreferenceChangeListener(playlistListener)
         main.post(refreshTick)
     }
@@ -154,13 +158,16 @@ class CarService : MediaLibraryService() {
             main.post { libraryChanged() }
             val listed = store.listed().associateBy { it.id }
             carWork.execute {
+                var updated = false
                 for (k in store.songs()) {
                     val song = listed[k.id] ?: continue
-                    try { sync.keep(site, song) } catch (e: Exception) {
+                    try {
+                        if (sync.keep(site, song)) updated = true
+                    } catch (e: Exception) {
                         Log.w(LOG, "a downloaded song could not be brought up to date (song=${k.id}): ${e.message}")
                     }
                 }
-                main.post { libraryChanged() }
+                if (updated) main.post { libraryChanged() }
             }
         }
     }
@@ -184,7 +191,11 @@ class CarService : MediaLibraryService() {
         homeDay = Discovery.today()
         val rows = categories(songs)
         val sizes = rows.drop(1).associate { (CarBrowse.CATEGORY + it.key) to it.songs.size }
-        session?.notifyChildrenChanged(CarBrowse.TAB_HOME, sizes.size + (rows.firstOrNull()?.songs?.size ?: 0), null)
+        // Don't invalidate the Home grid on every song change unless the folder list actually changed;
+        // otherwise Android Auto resets the driver's Home scroll position back to the top.
+        if (!historyOnly || sizes.keys != previousFolders) {
+            session?.notifyChildrenChanged(CarBrowse.TAB_HOME, sizes.size + (rows.firstOrNull()?.songs?.size ?: 0), null)
+        }
         val changed = if (historyOnly) setOf(CarBrowse.CATEGORY + "again") else previousFolders + sizes.keys
         for (id in changed) session?.notifyChildrenChanged(id, sizes[id] ?: 0, null)
         previousFolders = sizes.keys
@@ -264,9 +275,15 @@ class CarService : MediaLibraryService() {
         if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
     }
 
+    private fun listExtras(groupTitle: String? = null): Bundle = Bundle().apply {
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+        if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+    }
+
     private fun rootParams(): LibraryParams = LibraryParams.Builder().setExtras(Bundle().apply {
         putBoolean(EXTRA_CONTENT_STYLE_SUPPORTED, true)
-        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
         putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
         putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
         putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
@@ -279,35 +296,40 @@ class CarService : MediaLibraryService() {
         .appendPath(resources.getResourceEntryName(resId))
         .build()
 
-    private fun tabItem(id: String, title: String, iconRes: Int, mediaType: Int): MediaItem =
+    private fun tabItem(id: String, title: String, iconRes: Int, mediaType: Int, extras: Bundle): MediaItem =
         MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder()
             .setTitle(title)
             .setArtworkUri(iconUri(iconRes))
             .setIsBrowsable(true).setIsPlayable(false)
             .setMediaType(mediaType)
-            .setExtras(gridExtras())
+            .setExtras(extras)
             .build()).build()
 
     private fun tabs(): List<MediaItem> = listOf(
-        tabItem(CarBrowse.TAB_HOME, "Home", R.drawable.ic_car_home, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-        tabItem(CarBrowse.TAB_RECENTS, "Recents", R.drawable.ic_car_recents, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-        tabItem(CarBrowse.TAB_ARTISTS, "Artists", R.drawable.ic_car_artists, MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS),
-        tabItem(CarBrowse.TAB_LIBRARY, "Library", R.drawable.ic_car_library, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
+        tabItem(CarBrowse.TAB_HOME, "Home", R.drawable.ic_car_home, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, gridExtras()),
+        tabItem(CarBrowse.TAB_RECENTS, "Recents", R.drawable.ic_car_recents, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listExtras()),
+        tabItem(CarBrowse.TAB_ARTISTS, "Artists", R.drawable.ic_car_artists, MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS, listExtras()),
+        tabItem(CarBrowse.TAB_LIBRARY, "Library", R.drawable.ic_car_library, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, listExtras()),
     )
 
-    private fun categoryItem(row: Discovery.Row<Kept>): MediaItem {
-        val first = row.songs.first()
-        val art = if (hasPicture(first)) CarArt.uri(this, first.id) else iconUri(R.drawable.ic_music_note)
+    private fun categoryItem(row: Discovery.Row<Kept>, usedArt: MutableSet<String> = mutableSetOf()): MediaItem {
+        val representative = CarBrowse.pickCategoryArtSong(row.songs, usedArt)
+        val art = if (representative != null) CarArt.songUri(this, representative)
+            else CarArt.cardUri(this, "category", row.key, row.title)
         return MediaItem.Builder().setMediaId(CarBrowse.CATEGORY + row.key).setMediaMetadata(MediaMetadata.Builder()
             .setTitle(row.title)
             .setSubtitle(if (row.songs.size == 1) "1 song" else "${row.songs.size} songs")
             .setArtworkUri(art).setIsBrowsable(true).setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-            .setExtras(gridExtras("Browse categories")).build()).build()
+            .setExtras(listExtras("Browse categories")).build()).build()
     }
 
     private fun artistItem(group: CarBrowse.ArtistGroup): MediaItem {
-        val art = group.songs.firstNotNullOfOrNull { k -> k.thumb?.let { CarArt.uri(this, k.id) } }
+        val art = when (val picked = CarBrowse.pickArtistArt(group)) {
+            is CarBrowse.ArtistArt.Singer -> CarArt.singerUri(this, picked.path, group.name)
+            is CarBrowse.ArtistArt.Song -> CarArt.songUri(this, picked.song)
+            CarBrowse.ArtistArt.Card -> CarArt.cardUri(this, "artist", group.id, group.name)
+        }
         val subtitle = if (group.songs.size == 1) "1 song" else "${group.songs.size} songs"
         return MediaItem.Builder().setMediaId(group.id).setMediaMetadata(MediaMetadata.Builder()
             .setTitle(group.name)
@@ -315,7 +337,7 @@ class CarService : MediaLibraryService() {
             .setArtworkUri(art)
             .setIsBrowsable(true).setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_ARTIST)
-            .setExtras(gridExtras())
+            .setExtras(listExtras())
             .build()).build()
     }
 
@@ -333,13 +355,11 @@ class CarService : MediaLibraryService() {
         return stem(k, "vocals.mp3", MediaItem.Builder().setMediaId("${k.id}/vocals")).build()
     }
 
-    private fun hasPicture(k: Kept) = k.thumb != null || (!k.pinned && (k.md5.isEmpty() || "thumb.jpg" in k.md5))
-
     private fun item(k: Kept, groupTitle: String? = null, mediaId: String = k.id): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
         .setMediaId(mediaId)
         .setMediaMetadata(MediaMetadata.Builder()
             .setTitle(k.title).setArtist(k.artist)
-            .setArtworkUri(if (hasPicture(k)) CarArt.uri(this, k.id) else null)
+            .setArtworkUri(CarArt.songUri(this, k))
             .setDurationMs((k.duration * 1000).toLong())
             .setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(Bundle().apply {
@@ -356,15 +376,19 @@ class CarService : MediaLibraryService() {
 
     private fun offlineSongs(): List<Kept> = playableSongs().filter { CarCache.offline(this, it) }
 
-    private fun downloadedFolder(count: Int): MediaItem =
-        MediaItem.Builder().setMediaId(CarBrowse.DOWNLOADED).setMediaMetadata(MediaMetadata.Builder()
+    private fun downloadedFolder(offline: List<Kept>): MediaItem {
+        val count = offline.size
+        val art = CarBrowse.pickCategoryArtSong(offline, mutableSetOf())?.let { CarArt.songUri(this, it) }
+            ?: CarArt.cardUri(this, "offline", CarBrowse.DOWNLOADED, "Without internet", preferNote = true)
+        return MediaItem.Builder().setMediaId(CarBrowse.DOWNLOADED).setMediaMetadata(MediaMetadata.Builder()
             .setTitle("Without internet")
             .setSubtitle(if (count == 1) "1 song on this phone" else "$count songs on this phone")
-            .setArtworkUri(iconUri(R.drawable.ic_car_library))
+            .setArtworkUri(art)
             .setIsBrowsable(true).setIsPlayable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
-            .setExtras(gridExtras())
+            .setExtras(listExtras())
             .build()).build()
+    }
 
     private fun songs(): List<MediaItem> = playableSongs().map { item(it) }
 
@@ -421,8 +445,10 @@ class CarService : MediaLibraryService() {
                 parentId == CarBrowse.TAB_HOME -> {
                     val rows = categories()
                     val daily = rows.firstOrNull()
+                    previousFolders = rows.drop(1).map { CarBrowse.CATEGORY + it.key }.toSet()
+                    val usedArt = mutableSetOf<String>()
                     daily?.songs.orEmpty().map { item(it, daily?.title, CarBrowse.selection("picks", it.id)) } +
-                        rows.drop(1).map(::categoryItem)
+                        rows.drop(1).map { categoryItem(it, usedArt) }
                 }
                 parentId.startsWith(CarBrowse.CATEGORY) -> {
                     val key = parentId.removePrefix(CarBrowse.CATEGORY)
@@ -436,7 +462,7 @@ class CarService : MediaLibraryService() {
                 parentId.startsWith(CarBrowse.ARTIST_PREFIX) ->
                     CarBrowse.artistSongs(playableSongs(), parentId).map { item(it) }
                 parentId == CarBrowse.TAB_LIBRARY ->
-                    listOf(downloadedFolder(offlineSongs().size)) +
+                    listOf(downloadedFolder(offlineSongs())) +
                         CarBrowse.libraryAlphabetical(playableSongs()).map { item(it) }
                 parentId == CarBrowse.DOWNLOADED -> offlineSongs().map { item(it) }
                 else -> return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
@@ -447,7 +473,7 @@ class CarService : MediaLibraryService() {
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
             val found = tabs().firstOrNull { it.mediaId == mediaId }
                 ?: store.find(CarBrowse.songId(mediaId))?.let { item(it, mediaId = mediaId) }
-                ?: categories().firstOrNull { CarBrowse.CATEGORY + it.key == mediaId }?.let(::categoryItem)
+                ?: categories().firstOrNull { CarBrowse.CATEGORY + it.key == mediaId }?.let { categoryItem(it) }
             return Futures.immediateFuture(found?.let { LibraryResult.ofItem(it, null) }
                 ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
         }
@@ -519,17 +545,59 @@ class CarService : MediaLibraryService() {
 class CarArt : ContentProvider() {
     override fun onCreate() = true
 
-    /** The picture of a downloaded or played song, else fetched from the website now (and kept). */
+    /**
+     * Three-tier artwork lookup so Android Auto never gets a broken image / warning triangle:
+     * 1. Song's embedded thumbnail (`thumb.jpg`), downloaded or fetched & cached.
+     * 2. Singer's portrait (`/singers/<file>.jpg`), fetched & cached.
+     * 3. Generated gradient cover card matching Karaoke's color palette, cached on disk.
+     */
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        val id = uri.lastPathSegment?.takeIf { Regex("\\w+").matches(it) } ?: throw FileNotFoundException(uri.toString())
-        val ctx = context!!
-        val store = carStore(ctx)
-        val k = store.find(id) ?: store.song(id) ?: throw FileNotFoundException(uri.toString())
-        val file = try { CarCache.thumb(ctx, store.site, k) } catch (e: Exception) {
-            Log.w("KaraokeCar", "a song's picture for the car can't be fetched (song=$id): ${e.message}")
-            null
-        } ?: throw FileNotFoundException(uri.toString())
+        val ctx = context ?: throw FileNotFoundException(uri.toString())
+        val segments = uri.pathSegments
+        val file = when {
+            segments.size == 2 && segments[0] == "song" -> songArt(ctx, segments[1])
+            segments.size == 1 -> songArt(ctx, segments[0]) // legacy /<id> URIs
+            segments.size == 2 && segments[0] == "singer" -> singerArt(ctx, segments[1], uri.getQueryParameter("label").orEmpty())
+            segments.size == 3 && segments[0] == "card" -> CarCache.artCard(
+                ctx, segments[1], segments[2],
+                primaryLabel = uri.getQueryParameter("label").orEmpty(),
+                preferNote = uri.getQueryParameter("note") == "1",
+            )
+            else -> throw FileNotFoundException(uri.toString())
+        }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    private fun songArt(ctx: Context, rawId: String): java.io.File {
+        val id = rawId.takeIf { Regex("\\w+").matches(it) } ?: throw FileNotFoundException(rawId)
+        val store = carStore(ctx)
+        val k = store.find(id) ?: store.song(id) ?: throw FileNotFoundException(id)
+        val site = store.site
+        if (CarBrowse.hasSongThumb(k)) {
+            val thumb = try { CarCache.thumb(ctx, site, k) } catch (e: Exception) {
+                Log.w("KaraokeCar", "fallback: song thumbnail unavailable, trying singer/card (song=$id, fallback=true): ${e.message}")
+                null
+            }
+            if (thumb != null) return thumb
+        }
+        if (k.singerPicture.isNotBlank()) {
+            val singer = try { CarCache.singerPicture(ctx, site, k.singerPicture) } catch (e: Exception) {
+                Log.w("KaraokeCar", "fallback: singer picture unavailable, using cover card (song=$id, fallback=true): ${e.message}")
+                null
+            }
+            if (singer != null) return singer
+        }
+        return CarCache.artCard(ctx, "song", "${k.id}${k.title}", k.artist.ifBlank { k.title }, k.title)
+    }
+
+    private fun singerArt(ctx: Context, name: String, label: String): java.io.File {
+        if (!Regex("[a-zA-Z0-9_.-]+[.]jpg").matches(name)) throw FileNotFoundException(name)
+        val store = carStore(ctx)
+        val file = try { CarCache.singerPicture(ctx, store.site, "/singers/$name") } catch (e: Exception) {
+            Log.w("KaraokeCar", "fallback: artist portrait unavailable, using monogram card (singer=$name, fallback=true): ${e.message}")
+            null
+        }
+        return file ?: CarCache.artCard(ctx, "artist", name, label)
     }
 
     override fun getType(uri: Uri) = "image/jpeg"
@@ -539,6 +607,24 @@ class CarArt : ContentProvider() {
     override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<out String>?) = 0
 
     companion object {
-        fun uri(context: Context, id: String): Uri = Uri.parse("content://${context.packageName}.carart/$id")
+        private fun base(context: Context) = Uri.Builder()
+            .scheme(ContentResolver.SCHEME_CONTENT)
+            .authority("${context.packageName}.carart")
+
+        fun songUri(context: Context, k: Kept): Uri = base(context)
+            .appendPath("song").appendPath(k.id)
+            .appendQueryParameter("v", CarBrowse.songArtTag(k))
+            .build()
+
+        fun singerUri(context: Context, path: String, label: String): Uri = base(context)
+            .appendPath("singer").appendPath(path.substringAfterLast('/'))
+            .appendQueryParameter("label", label)
+            .build()
+
+        fun cardUri(context: Context, kind: String, key: String, label: String, preferNote: Boolean = false): Uri =
+            base(context).appendPath("card").appendPath(kind).appendPath(key)
+                .appendQueryParameter("label", label)
+                .apply { if (preferNote) appendQueryParameter("note", "1") }
+                .build()
     }
 }

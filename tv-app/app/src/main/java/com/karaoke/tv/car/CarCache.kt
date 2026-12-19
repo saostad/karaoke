@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceInputStream
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.PlaceholderDataSource
@@ -17,6 +18,8 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import com.karaoke.tv.R
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import org.json.JSONObject
@@ -40,10 +43,22 @@ val carWork: ExecutorService = Executors.newSingleThreadExecutor()
 @OptIn(UnstableApi::class)
 object CarCache {
     private const val LOG = "KaraokeCar"
+    private val SINGER_PICTURE = Regex("/singers/([a-zA-Z0-9_.-]+[.]jpg)")
+    private val inflight = ConcurrentHashMap<String, Any>()
     private var audio: SimpleCache? = null
 
     private fun dir(context: Context) = File(context.applicationContext.filesDir, "car-cache")
     private fun metaDir(context: Context) = File(dir(context), "meta")
+    private fun singersDir(context: Context) = File(dir(context), "singers")
+    private fun cardsDir(context: Context) = File(dir(context), "cards")
+
+    private fun lockFor(key: String): Any = inflight.computeIfAbsent(key) { Any() }
+
+    private fun artWeb(context: Context) = HttpWeb(
+        context.resources.getInteger(R.integer.car_art_connect_timeout_ms),
+        context.resources.getInteger(R.integer.car_art_read_timeout_ms),
+        "Karaoke-Android",
+    )
 
     @Synchronized
     fun audio(context: Context): SimpleCache = audio ?: SimpleCache(
@@ -68,6 +83,23 @@ object CarCache {
             .setReadTimeoutMs(context.resources.getInteger(R.integer.car_read_timeout_ms))
             .setAllowCrossProtocolRedirects(true))
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    /** The phone's WebView reads the same downloaded files and streaming cache as Media3. */
+    fun stream(context: Context, site: String, song: Kept, name: String): Pair<java.io.InputStream, Long> {
+        val file = if (name == "vocals.mp3") song.vocals else song.instrumental
+        if (file.isFile) return file.inputStream() to file.length()
+        val spec = DataSpec.Builder().setUri(url(site, song.id, name))
+            .setKey(key(song.id, name, song.md5[name])).build()
+        val source = streaming(context).createDataSource()
+        val input = DataSourceInputStream(source, spec)
+        return try {
+            input.open()
+            input to ContentMetadata.getContentLength(audio(context).getContentMetadata(spec.key!!))
+        } catch (e: Exception) {
+            input.close()
+            throw e
+        }
+    }
 
     private fun whole(context: Context, key: String): Boolean {
         val cache = audio(context)
@@ -114,7 +146,7 @@ object CarCache {
      * A small file of a song (its lyrics, its picture) from the phone, else from the website
      * (then kept). Null if the website has none. Blocks: not on the main thread.
      */
-    private fun small(context: Context, site: String, k: Kept, name: String): File? {
+    private fun small(context: Context, site: String, k: Kept, name: String, fastArt: Boolean = false): File? {
         val md5 = k.md5[name]
         if (k.md5.isNotEmpty() && md5 == null) return null // the website lists the song without it
         val dir = File(metaDir(context), k.id)
@@ -122,20 +154,27 @@ object CarCache {
         if (file.isFile) return file
         val none = File(dir, "${md5 ?: "latest"}-$name.none")
         if (none.isFile || site.isEmpty()) return null
-        dir.mkdirs()
-        val part = File.createTempFile(name, ".part", dir)
-        try {
-            val web = HttpWeb(context.resources.getInteger(R.integer.car_connect_timeout_ms),
-                context.resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android")
-            val got = web.get(url(site, k.id, name), null) { input -> part.outputStream().use { input.copyTo(it) } }
-            if (got.status == 404) { none.createNewFile(); return null }
-            if (got.status != 200) throw CarError("The website answered with error ${got.status}.")
-            // The older copies of this file go; the new one takes their place.
-            dir.listFiles { f -> f.name.endsWith("-$name") || f.name.endsWith("-$name.none") }?.forEach { it.delete() }
-            if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
-            return file
-        } finally {
-            part.delete()
+        synchronized(lockFor("meta:${k.id}:$name:${md5 ?: "latest"}")) {
+            if (file.isFile) return file
+            if (none.isFile) return null
+            dir.mkdirs()
+            val part = File.createTempFile(name, ".part", dir)
+            try {
+                val web = if (fastArt) artWeb(context) else HttpWeb(
+                    context.resources.getInteger(R.integer.car_connect_timeout_ms),
+                    context.resources.getInteger(R.integer.car_read_timeout_ms),
+                    "Karaoke-Android",
+                )
+                val got = web.get(url(site, k.id, name), null) { input -> part.outputStream().use { input.copyTo(it) } }
+                if (got.status == 404) { none.createNewFile(); return null }
+                if (got.status != 200) throw CarError("The website answered with error ${got.status}.")
+                // The older copies of this file go; the new one takes their place.
+                dir.listFiles { f -> f.name.endsWith("-$name") || f.name.endsWith("-$name.none") }?.forEach { it.delete() }
+                if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
+                return file
+            } finally {
+                part.delete()
+            }
         }
     }
 
@@ -146,11 +185,67 @@ object CarCache {
     }
 
     /** A song's picture for the car's list: downloaded, cached, or from the website. */
-    fun thumb(context: Context, site: String, k: Kept): File? = k.thumb ?: small(context, site, k, "thumb.jpg")
+    fun thumb(context: Context, site: String, k: Kept): File? =
+        k.thumb ?: small(context, site, k, "thumb.jpg", fastArt = true)
+
+    /** A singer's portrait (/singers/<file>.jpg) cached on disk, coalesced across concurrent car requests. */
+    fun singerPicture(context: Context, site: String, path: String): File? {
+        val name = SINGER_PICTURE.matchEntire(path)?.groupValues?.get(1) ?: return null
+        val dir = singersDir(context)
+        val file = File(dir, name)
+        if (file.isFile) return file
+        val none = File(dir, "$name.none")
+        if (none.isFile || site.isEmpty()) return null
+        synchronized(lockFor("singer:$name")) {
+            if (file.isFile) return file
+            if (none.isFile) return null
+            dir.mkdirs()
+            val part = File.createTempFile("singer", ".part", dir)
+            try {
+                val got = artWeb(context).get("$site/singers/$name", null) { input ->
+                    part.outputStream().use { input.copyTo(it) }
+                }
+                if (got.status == 404) { none.createNewFile(); return null }
+                if (got.status != 200) throw CarError("The website answered with error ${got.status}.")
+                if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
+                return file
+            } finally {
+                part.delete()
+            }
+        }
+    }
+
+    /** Cached generated fallback cover card for songs, artists, or categories without a photo. */
+    fun artCard(context: Context, kind: String, seed: String, primaryLabel: String,
+                secondaryLabel: String = "", preferNote: Boolean = false): File {
+        val px = context.resources.getInteger(R.integer.car_art_px)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("v1|$px|$kind|$seed|$primaryLabel|$secondaryLabel|$preferNote".toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(24)
+        val dir = cardsDir(context)
+        val file = File(dir, "$digest.jpg")
+        if (file.isFile) return file
+        synchronized(lockFor("card:$digest")) {
+            if (file.isFile) return file
+            dir.mkdirs()
+            val part = File.createTempFile("card", ".part", dir)
+            try {
+                part.writeBytes(CarArtCard.draw(px, seed, primaryLabel, secondaryLabel, preferNote))
+                if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
+                return file
+            } finally {
+                part.delete()
+            }
+        }
+    }
 
     /** The bytes the played (not downloaded) songs take on the phone. */
-    fun bytes(context: Context): Long =
-        audio(context).cacheSpace + metaDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun bytes(context: Context): Long {
+        val extra = listOf(metaDir(context), singersDir(context), cardsDir(context))
+            .filter { it.exists() }
+            .sumOf { root -> root.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+        return audio(context).cacheSpace + extra
+    }
 
     /** Forget the played songs (downloaded ones stay): they stream from the website again. */
     @Synchronized
@@ -160,5 +255,7 @@ object CarCache {
             try { cache.removeResource(key) } catch (e: Exception) { Log.w(LOG, "a cached song file could not be removed (key=$key)", e) }
         }
         metaDir(context).deleteRecursively()
+        singersDir(context).deleteRecursively()
+        cardsDir(context).deleteRecursively()
     }
 }

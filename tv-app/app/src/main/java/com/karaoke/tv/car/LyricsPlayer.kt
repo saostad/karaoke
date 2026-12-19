@@ -74,14 +74,20 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
                    private val everyMs: Long) : ForwardingSimpleBasePlayer(exo) {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor() // the lyrics may come from the website
+    private val renderer = Executors.newSingleThreadExecutor() // draw JPEG cards off the main thread
     private var lyricsFor: String? = null
     private var lyrics: Lyrics? = null
     private var loading = false
     private var skipIntro = false // the song just started: start it near the singing once the lyrics are here
+    private var requested: Shown? = null
     private var shown: Shown? = null
     private var art: ByteArray? = null
+    private var renderGen = 0L
     private val tick = object : Runnable {
-        override fun run() { update(); main.postDelayed(this, everyMs) }
+        override fun run() {
+            update()
+            if (exo.isPlaying) main.postDelayed(this, everyMs)
+        }
     }
 
     init {
@@ -91,13 +97,27 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
                 update()
                 skipTheIntro()
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                main.removeCallbacks(tick)
+                update()
+                if (isPlaying) main.postDelayed(tick, everyMs)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
+            ) {
+                update()
+            }
         })
-        main.post(tick)
+        update()
+        if (exo.isPlaying) main.postDelayed(tick, everyMs)
     }
 
     fun stopLyrics() {
         main.removeCallbacks(tick)
         io.shutdown()
+        renderer.shutdown()
     }
 
     /** As on the other screens: start a little before the singing (Skip the intro). */
@@ -126,6 +146,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
                 if (lyricsFor != id) return@post
                 lyrics = got
                 loading = false
+                requested = null
                 shown = null
                 update()
                 skipTheIntro()
@@ -135,14 +156,39 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
 
     private fun update() {
         val id = exo.currentMediaItem?.mediaId
-        if (id != lyricsFor) load(id)
+        if (id == null) {
+            if (lyricsFor != null || shown != null || art != null) {
+                lyricsFor = null; lyrics = null; loading = false; requested = null; shown = null; art = null
+                renderGen++
+            }
+            return
+        }
+        if (id != lyricsFor) {
+            requested = null
+            load(id)
+        }
         val now = lyrics?.at(exo.currentPosition / 1000.0) ?: Shown(null, null)
-        if (now == shown && art != null) return
-        shown = now
+        if (now == requested && (art != null || renderGen > 0L)) return
+        requested = now
         val meta = exo.currentMediaItem?.mediaMetadata
-        art = card.draw(listOfNotNull(meta?.title, meta?.artist).joinToString(" · "),
-            now.now, now.next ?: if (lyrics == null && !loading && id != null) "No lyrics for this song" else null)
-        invalidateState()
+        val header = listOfNotNull(meta?.title, meta?.artist).joinToString(" · ")
+        val next = now.next ?: if (lyrics == null && !loading) "No lyrics for this song" else null
+        val gen = ++renderGen
+        if (renderer.isShutdown) return
+        renderer.execute {
+            val drawn = try {
+                card.draw(header, now.now, next)
+            } catch (e: Exception) {
+                Log.w(LOG, "fallback: lyrics card could not be drawn (song=$id, fallback=true): ${e.message}")
+                null
+            }
+            main.post {
+                if (gen != renderGen) return@post
+                shown = now
+                if (drawn != null) art = drawn
+                invalidateState()
+            }
+        }
     }
 
     override fun getState(): State {

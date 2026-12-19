@@ -79,7 +79,8 @@ class PlaysOutbox(private val load: () -> String?, private val save: (String) ->
 }
 
 /** [PlaySender] over HTTP. */
-class HttpPlaySender(private val connectMs: Int, private val readMs: Int, private val agent: String) : PlaySender {
+class HttpPlaySender(private val connectMs: Int, private val readMs: Int, private val agent: String,
+                     private val device: String = "car") : PlaySender {
     override fun send(site: String, songId: String, atMs: Long): Int {
         val c = URL("$site/played").openConnection() as HttpURLConnection
         try {
@@ -89,7 +90,7 @@ class HttpPlaySender(private val connectMs: Int, private val readMs: Int, privat
             c.doOutput = true
             c.setRequestProperty("User-Agent", agent)
             c.setRequestProperty("Content-Type", "application/json")
-            val body = JSONObject().put("id", songId).put("device", "car").put("at", atMs).toString()
+            val body = JSONObject().put("id", songId).put("device", device).put("at", atMs).toString()
             c.outputStream.use { it.write(body.toByteArray()) }
             return c.responseCode
         } finally {

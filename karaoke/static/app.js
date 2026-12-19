@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, fromVideo, homeRows, localDay, matchesType } from "./home.js";
-import { webServer } from "./web.js";
+import { webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
 let cleanup = null; // teardown for the current view
@@ -18,7 +18,82 @@ if (TV) { document.body.classList.add("tv"); document.documentElement.classList.
 // The web player (karaoke/web.py): these pages on a website, with the songs published there and
 // no Karaoke computer behind them. Only the songs and the player; web.js answers for the server.
 const WEB = document.documentElement.dataset.mode === "web";
-const webApi = WEB ? webServer() : null;
+// Android can show the last library using the bundled player before any network replies.
+const PHONE_LIBRARY = WEB && PHONE_APP && location.origin === "https://karaoke.invalid";
+let webApi = WEB ? webServer(PHONE_LIBRARY ? phoneFetch : undefined) : null;
+let phoneSource = "Cached", savedList = "";
+if (PHONE_APP && !WEB && window.KaraokeTV.rememberSongs) {
+  // A phone may have left Wi-Fi while the app was in the background.
+  window.karaokeCheckHome = async () => {
+    if (busyHere() || document.querySelector("dialog[open]")) return;
+    try { await api("/api/web", { signal: AbortSignal.timeout?.(3000) }); }
+    catch (e) { if (!e.status && !busyHere()) window.KaraokeTV.serverLost(); }
+  };
+}
+if (PHONE_LIBRARY) {
+  window.karaokeCanConnect = () => location.hash === "#/" && !busyHere() &&
+    !document.querySelector("dialog[open]") && !!document.getElementById("homeFeed");
+  window.karaokeLibraryUpdated = (source, changed) => {
+    phoneSource = source;
+    const button = document.getElementById("phoneServer");
+    if (button) button.textContent = source;
+    if (changed) {
+      webApi = webServer(phoneFetch);
+      settingsCache = null;
+      window.dispatchEvent(new Event("libraryupdated"));
+    }
+  };
+}
+
+async function phoneFetch(path, opts) {
+  if (path === "/played") {
+    window.KaraokeTV.webPlayed(JSON.parse(opts.body).id);
+    return { ok: true };
+  }
+  const res = await fetch(path, opts);
+  if (path !== "/catalog.json" || !res.ok) return res;
+  const catalog = await res.json();
+  // Home and older Android Auto lists have no lyric index. They can still be searched
+  // by title and artist until the full published catalogue is available.
+  const singers = new Map(), languages = new Set();
+  for (const s of catalog.songs) {
+    s.status = "ready";
+    s.notices ??= [];
+    s.find ??= { title: wordsOf(s.title), artist: wordsOf(s.artist), lines: [] };
+    if (s.artist) {
+      s.singer ||= s.artist;
+      singers.set(s.singer, s.artist);
+    }
+    if (s.language) languages.add(s.language);
+  }
+  catalog.singers ??= Array.from(singers, ([key, name]) => ({ key, name }));
+  catalog.languages ??= Array.from(languages, (code) => ({ code, name: code }));
+  catalog.backgrounds ??= [{ id: "original", kind: "original", label: "Song picture" }];
+  catalog.background ??= "original";
+  catalog.settings = {
+    singer_steps: "0, 1, 5, 10, 15, 20, 25, 50, 75, 100", song_list_refresh_seconds: 15,
+    player_controls_hide_seconds: 3, lead_in_seconds: 1.5, lyrics_clear_gap: 5, lyrics_clear_after: 2,
+    skip_intro: true, skip_intro_seconds: 17, autoplay_next: true, autoplay_wait_seconds: 8,
+    countdown_enabled: true, countdown_min_gap: 6, countdown_seconds: 3, background_brightness: .35,
+    ...catalog.settings,
+  };
+  return { ok: true, json: async () => catalog };
+}
+
+function rememberLibrary({ songs, filters }) {
+  if (!Array.isArray(songs)) return;
+  const list = JSON.stringify({
+    songs: songs.filter((s) => s.status === "ready").map((s) => ({
+      id: s.id, title: s.title, artist: s.artist, duration: s.duration, language: s.language,
+      singer: s.singer, singer_picture: s.singer_picture, source_video: fromVideo(s), created_at: s.created_at,
+    })),
+    singers: filters?.singers, languages: filters?.languages,
+  });
+  if (list === savedList) return;
+  savedList = list;
+  window.KaraokeTV.rememberSongs(list);
+}
+
 if (WEB) document.querySelectorAll("[data-local]").forEach((a) => a.remove());
 // The TV app asks the page to handle its Back button first: true = handled here.
 window.karaokeBack = () => false;
@@ -67,6 +142,9 @@ function toast(msg, kind = "") {
 async function api(path, opts = {}) {
   if (WEB) return webApi(path, opts);
   const init = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (PHONE_APP && (path.startsWith("/api/songs") || path === "/api/playlists") && !opts.method && !opts.json && !opts.signal && AbortSignal.timeout) {
+    init.signal = AbortSignal.timeout(6000);
+  }
   if (opts.json !== undefined) {
     init.body = JSON.stringify(opts.json);
     init.headers["Content-Type"] = "application/json";
@@ -90,6 +168,7 @@ async function api(path, opts = {}) {
     err.status = res.status;
     throw err;
   }
+  if (PHONE_APP && path === "/api/songs" && window.KaraokeTV.rememberSongs) rememberLibrary(data);
   return data;
 }
 
@@ -268,13 +347,22 @@ async function route() {
     if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer, viewPlaylists, viewPlaylist].includes(view)) break;
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
-        if (!e.status && seq === routeSeq) {
+        if (seq !== routeSeq) return;
+        if (PHONE_LIBRARY && view === viewPlayer) {
+          console.warn("[karaoke] Phone playback unavailable", e);
+          cleanup?.();
+          cleanup = null;
+          document.body.classList.remove("stage-mode");
+          $app.innerHTML = `<div class="notice">This song couldn't be loaded. Check your connection or download it in Car for offline playback. <a href="#/">Back to songs</a></div>`;
+          return;
+        }
+        if (!e.status) {
           // The server did not answer (restarted, Wi-Fi dropped): open this page again as soon
           // as it is back, instead of leaving the error until someone goes back. The apps also
           // look for the server again, which may now be at another address.
           $app.innerHTML = `<div class="notice err">${esc(e.message)} Trying again…</div>`;
           console.warn("[karaoke] page not opened; the server did not answer, trying again", e);
-          if (TV || PHONE_APP) window.KaraokeTV?.serverLost?.();
+          if (!WEB && (TV || PHONE_APP)) window.KaraokeTV?.serverLost?.();
           setTimeout(() => { if (seq === routeSeq && (location.hash || "#/") === hash) route(); }, 3000);
         } else {
           $app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -592,22 +680,133 @@ const mediaCard = (s) => `<a class="media-card" href="#/play/${s.id}" data-song-
   <span class="media-sub" dir="auto">${esc(s.artist || (s.has_video ? "Music video" : "Karaoke"))}</span>
 </a>`;
 
-function heroCardHtml(s, index, count) {
+function heroCardHtml(s, index, active) {
   const meta = [s.artist, s.duration ? fmt(s.duration) : "", s.has_video ? "Music video" : "Audio karaoke"].filter(Boolean).map(esc).join(" · ");
-  return `<div class="hero-card" style="${artStyle(s)}" data-hero-id="${s.id}">
+  return `<div class="hero-card" style="${artStyle(s)}" data-hero-id="${s.id}" ${index === active ? "" : "inert"}>
     <span class="hero-art" style="${artStyle(s)}">${icon(s.has_video ? "video" : "note")}${artImg(s)}</span>
     <div class="hero-body">
       <div class="hero-eyebrow">${icon("star")} ${index ? "Today’s mix" : "Pick of the day"}</div>
-      <div class="hero-title" aria-live="polite" dir="auto">${esc(s.title)}</div>
+      <div class="hero-title" dir="auto">${esc(s.title)}</div>
       <div class="hero-sub" dir="auto">${meta}</div>
       <div class="hero-actions">
         <a class="btn hero-play" href="#/play/${s.id}">▶ Sing now</a>
         ${TV_BUTTONS ? `<button class="hero-ghost tv-only" data-hero-tv="${s.id}">📺 On TV</button>` : ""}
       </div>
     </div>
-    ${count > 1 ? `<button class="hero-shuffle" id="heroShuffle" title="Next daily pick" aria-label="Next daily pick, currently ${index + 1} of ${count}">${icon("chevron")}</button>
-      <span class="hero-dots" aria-hidden="true">${Array.from({ length: count }, (_, i) => `<i class="${i === index ? "on" : ""}"></i>`).join("")}</span>` : ""}
   </div>`;
+}
+
+function dailyPicksHtml(picks, active) {
+  return `<div data-home-row="picks" class="hero-carousel" role="region" aria-label="Daily picks" aria-roledescription="carousel">
+    ${picks.map((s, i) => heroCardHtml(s, i, active)).join("")}
+    ${picks.length > 1 ? `<button class="hero-shuffle" id="heroShuffle" title="Next daily pick" aria-label="Next daily pick">${icon("chevron")}</button>
+      <span class="hero-dots" aria-hidden="true">${picks.map((_, i) => `<i class="${i === active ? "on" : ""}"></i>`).join("")}</span>` : ""}
+  </div>`;
+}
+
+function watchDailyPicks(banner, index, onChange) {
+  const cards = [...banner.querySelectorAll(".hero-card")];
+  if (cards.length < 2) return () => {};
+  const dots = banner.querySelectorAll(".hero-dots i");
+  const next = banner.querySelector("#heroShuffle");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let timer, finger, blockClick = false, visible = true;
+  const wrap = (step) => (index + step + cards.length) % cards.length;
+  function schedule() {
+    clearTimeout(timer);
+    if (finger || !visible || document.hidden || reduced.matches) return;
+    timer = setTimeout(() => {
+      if (appAway() || document.querySelector("dialog[open]") || banner.querySelector(":focus-visible")
+          || (matchMedia("(hover: hover)").matches && banner.matches(":hover"))) schedule();
+      else slide(1);
+    }, 5000);
+  }
+
+  // Only the visible card and its neighbour move. Even with two picks, either side loops.
+  const translate = (x) => `translateX(${x}px)`;
+  function slide(step, dx = 0, commit = true) {
+    const width = banner.clientWidth, incoming = wrap(step);
+    const move = (card, from, to) => {
+      card.style.removeProperty("transform");
+      card.style.removeProperty("visibility");
+      if (!reduced.matches) card.animate([
+        { transform: translate(from), visibility: "visible" },
+        { transform: translate(to), visibility: "visible" },
+      ], { duration: 280, easing: "cubic-bezier(.2,.75,.25,1)" });
+    };
+    move(cards[index], dx, commit ? -step * width : 0);
+    move(cards[incoming], dx + step * width, commit ? 0 : step * width);
+    if (commit) {
+      cards[index].inert = true;
+      dots[index].classList.remove("on");
+      index = incoming;
+      cards[index].inert = false;
+      dots[index].classList.add("on");
+      onChange(index);
+    }
+    schedule();
+  }
+
+  banner.ondragstart = () => false;
+  banner.onpointerdown = (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    clearTimeout(timer);
+    blockClick = false;
+    finger = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0 };
+    // Artwork can be replaced as it loads. Capture on a stable element, preserving link taps.
+    e.target.closest("a, button, .hero-card, .hero-carousel").setPointerCapture(e.pointerId);
+  };
+  banner.onpointermove = (e) => {
+    if (e.pointerId !== finger?.id) return;
+    const dx = e.clientX - finger.x;
+    if (!blockClick && Math.abs(dx) <= Math.max(10, Math.abs(e.clientY - finger.y))) return;
+    blockClick = true;
+    const width = banner.clientWidth;
+    finger.dx = Math.max(-width, Math.min(width, dx));
+    const step = dx < 0 ? 1 : -1;
+    cards.forEach((card, i) => {
+      if (i === index) card.style.transform = translate(finger.dx);
+      else if (i === wrap(step)) {
+        card.style.visibility = "visible";
+        card.style.transform = translate(finger.dx + step * width);
+      } else card.style.removeProperty("visibility");
+    });
+  };
+  banner.onpointerup = banner.onpointercancel = banner.onlostpointercapture = (e) => {
+    if (e.pointerId !== finger?.id) return;
+    const { dx } = finger;
+    finger = null;
+    if (!blockClick) { schedule(); return; }
+    slide(dx < 0 ? 1 : -1, dx, e.type === "pointerup" && Math.abs(dx) >= Math.min(55, banner.clientWidth * .12));
+  };
+  banner.addEventListener("click", (e) => {
+    if (!blockClick || !e.detail) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  next.onclick = () => slide(1);
+  next.onkeydown = (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    slide(e.key === "ArrowLeft" ? -1 : 1);
+  };
+  cards.forEach((card, i) => {
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-label", `Pick ${i + 1} of ${cards.length}`);
+  });
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    schedule();
+  });
+  observer.observe(banner);
+  document.addEventListener("visibilitychange", schedule);
+  reduced.addEventListener("change", schedule);
+  return () => {
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener("visibilitychange", schedule);
+    reduced.removeEventListener("change", schedule);
+  };
 }
 
 function artistCardsHtml(singers, songs, limit = 16) {
@@ -687,6 +886,14 @@ async function toggleConnectCard() {
 function mountHeaderTools(onChanged) {
   const host = document.getElementById("topActions");
   if (!host) return { setAddOpen: () => {}, detach: () => {} };
+  if (PHONE_LIBRARY) {
+    host.innerHTML = `<button id="phoneServer" class="lib-btn" title="Connect to home server">${phoneSource}</button>
+      <button id="car" class="lib-btn" title="Songs for the car and web player address">${icon("car")} Car</button>`;
+    host.querySelector("#phoneServer").onclick = () => window.KaraokeTV.phoneServer();
+    host.querySelector("#car").onclick = () => window.KaraokeTV.carSongs("");
+    window.addEventListener("libraryupdated", onChanged);
+    return { setAddOpen: () => {}, detach: () => window.removeEventListener("libraryupdated", onChanged) };
+  }
   if (WEB) {
     host.innerHTML = `<button id="ask" class="lib-btn primary" hidden>🎵 Request</button>`;
     askForSongs();
@@ -813,7 +1020,7 @@ function playlistsGet() {
 function playlistsSave(list) {
   try {
     localStorage.setItem("karaoke.playlists", JSON.stringify(list));
-    if (PHONE_APP) window.KaraokeTV.carPlaylists?.(JSON.stringify(list.map((p) =>
+    if (PHONE_APP && !WEB) window.KaraokeTV.carPlaylists?.(JSON.stringify(list.map((p) =>
       ({ id: p.id, name: p.name, songs: p.songs.map((s) => s.id) }))));
   }
   catch (e) { report(e, "Could not save the playlists on this device"); }
@@ -1287,8 +1494,13 @@ async function viewHome() {
   const warningsOpen = new Set();
   let timer = null, alive = true, activeChip = "all", lastSongs = [], lastFilters = null;
   let pickIndex = 0, mixSeed, queues = new Map(), lastFeedKey = "";
+  let stopPicks = () => {};
 
-  const tools = mountHeaderTools(() => { clearTimeout(timer); load(); });
+  const tools = mountHeaderTools(() => {
+    if (PHONE_LIBRARY) lastFeedKey = ""; // web artwork can now replace the offline placeholders
+    clearTimeout(timer);
+    load();
+  });
   aiBox.onclick = (ev) => aiAction(ev, () => { clearTimeout(timer); load(); });
   wireSongListActions(queueEl, warningsOpen, () => { clearTimeout(timer); load(); });
   queueEl.addEventListener("click", (ev) => {
@@ -1324,8 +1536,10 @@ async function viewHome() {
       ready.map((s) => [s.id, s.title, s.artist, s.duration, fromVideo(s), s.language, s.singer_picture])]);
     if (key === lastFeedKey) return;
     lastFeedKey = key;
+    stopPicks();
     if (!ready.length) {
-      feedEl.innerHTML = `<div class="card muted">${WEB ? "No songs have been published here yet."
+      feedEl.innerHTML = `<div class="card muted">${PHONE_LIBRARY ? "Looking for songs. Tap the connection status above to enter your home server, or open Car to set your web player address."
+        : WEB ? "No songs have been published here yet."
         : "No songs yet. Tap <b>+ Add</b> above to paste a YouTube link or upload music files."}</div>`;
       if (!WEB && !lastSongs.length) tools.setAddOpen(true);
       return;
@@ -1353,7 +1567,7 @@ async function viewHome() {
     });
     feedEl.innerHTML = rows.map((r) => {
       const attr = `data-home-row="${esc(r.key)}"`;
-      if (r.key === "picks") return `<div ${attr}>${heroCardHtml(picks[pickIndex], pickIndex, picks.length)}</div>`;
+      if (r.key === "picks") return dailyPicksHtml(picks, pickIndex);
       if (r.key === "library") return "";
       // The chips already give direct access to languages and the selected category.
       if (r.language || (r.type && (type || r.songs.length === ready.length))) return "";
@@ -1371,6 +1585,7 @@ async function viewHome() {
       return `<div ${attr}>${cards}</div>` + (r.key === "new" ? artists : "");
     }).join("");
     for (const el of feedEl.querySelectorAll("[data-home-row]")) homeShelves.set(el, queues.get(el.dataset.homeRow));
+    stopPicks = watchDailyPicks(feedEl.querySelector(".hero-carousel"), pickIndex, (i) => { pickIndex = i; });
   }
 
   async function load() {
@@ -1412,7 +1627,7 @@ async function viewHome() {
       if (alive) timer = setTimeout(load, busy.length || res.runtime?.state === "installing" ? 2000 : 12000);
     } catch (e) {
       if (!alive) return;
-      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
+      if (PHONE_APP && !WEB && !e.status) { window.KaraokeTV.serverLost(); return; }
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(load, 5000);
     }
@@ -1441,14 +1656,6 @@ async function viewHome() {
   feedEl.addEventListener("click", (ev) => {
     const tvBtn = ev.target.closest("[data-hero-tv]");
     if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv, { shelf: homeShelf(tvBtn) }); return; }
-    if (ev.target.closest("#heroShuffle")) {
-      const picks = queues.get("picks").songs;
-      pickIndex = (pickIndex + 1) % picks.length;
-      const banner = ev.target.closest("[data-home-row]");
-      banner.innerHTML = heroCardHtml(picks[pickIndex], pickIndex, picks.length);
-      banner.querySelector("#heroShuffle").focus({ preventScroll: true });
-      return;
-    }
     if (ev.target.closest("#reshuffleHome")) {
       mixSeed = Math.floor(Math.random() * 4294967296);
       renderFeed();
@@ -1468,7 +1675,7 @@ async function viewHome() {
   });
 
   const stopListening = listenForSongs();
-  cleanup = () => { alive = false; clearTimeout(timer); stopListening(); tools.detach(); };
+  cleanup = () => { alive = false; clearTimeout(timer); stopPicks(); stopListening(); tools.detach(); };
   load();
   if (!WEB) songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); load(); });
 }
@@ -1497,7 +1704,10 @@ async function viewSearch() {
   const warningsOpen = new Set();
   let alive = true, turn = 0, typing = null, allSongs = [], allFilters = null;
 
-  const tools = mountHeaderTools(() => refreshBrowse());
+  const tools = mountHeaderTools(() => {
+    refreshBrowse();
+    if (input.value.trim()) runSearch();
+  });
   roomForKeyboard(input, body);
   wireSongListActions(body, warningsOpen, () => { if (input.value.trim()) runSearch(); else refreshBrowse(); });
 
@@ -1561,7 +1771,7 @@ async function viewSearch() {
       if (!input.value.trim()) renderBrowse();
     } catch (e) {
       if (!alive) return;
-      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
+      if (PHONE_APP && !WEB && !e.status) { window.KaraokeTV.serverLost(); return; }
       report(e, "Could not load categories");
     }
   }
@@ -1819,7 +2029,7 @@ async function viewLibrary(qs = "") {
       if (alive) timer = setTimeout(refresh, busy.length || runtime?.state === "installing" ? 2000 : 10000);
     } catch (e) {
       if (asked !== turn) return;
-      if (PHONE_APP && !e.status) { window.KaraokeTV.serverLost(); return; }
+      if (PHONE_APP && !WEB && !e.status) { window.KaraokeTV.serverLost(); return; }
       report(e, "Could not load songs");
       if (alive) timer = setTimeout(refresh, 5000);
     }
@@ -5487,7 +5697,7 @@ class Backdrop {
       const levels = new Levels(await resp.arrayBuffer(), this.player.gainV.gain.value, this.cfg.visual_strength);
       if (signal.aborted) return;
       visual.levels = levels; this.drawn = "";
-    } catch (e) { if (!signal.aborted) report(e, "The animation can't move with the music"); }
+    } catch (e) { if (!signal.aborted && !PHONE_LIBRARY) report(e, "The animation can't move with the music"); }
   }
   play() {
     if (!this.vid || (this.sync && !this.file)) return;  // still loading

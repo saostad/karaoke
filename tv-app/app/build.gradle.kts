@@ -10,6 +10,9 @@ android {
     namespace = "com.karaoke.tv"
     compileSdk = 37
 
+    // The phone can open its player without downloading any HTML, JS or CSS.
+    sourceSets.getByName("main").assets.srcDir("../../karaoke/static")
+
     defaultConfig {
         applicationId = "com.karaoke.tv"
         minSdk = 24

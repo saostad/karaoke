@@ -20,7 +20,7 @@ data class Kept(override val id: String, val title: String, override val artist:
                 val gone: Boolean, val dir: File, val savedAt: Long = 0L,
                 val pinned: Boolean = true, val md5: Map<String, String> = emptyMap(),
                 override val language: String = "", override val video: Boolean = false,
-                override val cover: Boolean = false) : Discovery.Track {
+                override val cover: Boolean = false, val singerPicture: String = "") : Discovery.Track {
     override val seconds get() = duration
     val instrumental get() = File(dir, "instrumental.mp3")
     val vocals get() = File(dir, "vocals.mp3")
@@ -31,20 +31,27 @@ data class Kept(override val id: String, val title: String, override val artist:
 /** A song as the website lists it (catalog.json), with each file's MD5. */
 data class Listed(val id: String, val title: String, val artist: String, val duration: Double,
                   val md5: Map<String, String> = emptyMap(),
-                  val language: String = "", val video: Boolean = false, val cover: Boolean = false) {
+                  val language: String = "", val video: Boolean = false, val cover: Boolean = false,
+                  val singerPicture: String = "") {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
         .put("duration", duration).put("md5", JSONObject(md5))
         .put("language", language).put("source_video", video).put("cover", cover)
+        .put("singer_picture", singerPicture)
 
     companion object {
+        private val SINGER_PICTURE = Regex("/singers/[a-zA-Z0-9_.-]+[.]jpg")
+
         fun of(o: JSONObject, languages: Map<String, String> = emptyMap()): Listed {
             val m = o.optJSONObject("md5")
             val md5 = m?.keys()?.asSequence()?.associateWith { m.optString(it) }?.filterValues { it.isNotEmpty() }
+            val singerPicture = if (o.isNull("singer_picture")) ""
+                else o.optString("singer_picture").trim().takeIf { SINGER_PICTURE.matches(it) } ?: ""
             // Android's optString can turn JSON null into a singer called "null".
             return Listed(o.getString("id"), o.optString("title"), if (o.isNull("artist")) "" else o.optString("artist"),
                 o.optDouble("duration", 0.0), md5 ?: emptyMap(),
                 if (o.isNull("language")) "" else o.optString("language").let { languages[it] ?: it },
-                o.optBoolean("source_video"), o.optBoolean("cover") || o.optString("singer_picture").isNotBlank())
+                o.optBoolean("source_video"), o.optBoolean("cover") || singerPicture.isNotEmpty(),
+                singerPicture)
         }
     }
 }
@@ -108,6 +115,7 @@ class Store(private val root: File) {
     }
 
     val site: String get() = index.optString("site", "")
+    val playerSettings: JSONObject get() = index.optJSONObject("settings") ?: JSONObject()
     val rules: LyricRules get() = LyricRules.from(index.optJSONObject("settings"))
 
     private fun songsJson() = index.optJSONObject("songs") ?: JSONObject()
@@ -131,7 +139,8 @@ class Store(private val root: File) {
 
     private fun kept(id: String, o: JSONObject) = Kept(id, o.optString("title"), o.optString("artist"),
         o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id), o.optLong("saved_at", 0L),
-        language = o.optString("language"), video = o.optBoolean("source_video"), cover = o.optBoolean("cover"))
+        language = o.optString("language"), video = o.optBoolean("source_video"), cover = o.optBoolean("cover"),
+        singerPicture = o.optString("singer_picture"))
 
     fun etag(id: String, file: String): String? =
         songsJson().optJSONObject(id)?.optJSONObject("files")?.optString(file)?.takeIf { it.isNotEmpty() }
@@ -147,13 +156,14 @@ class Store(private val root: File) {
     /** A song is now on the phone, with these files (name: ETag). */
     @Synchronized fun saved(id: String, title: String, artist: String, duration: Double,
                             files: Map<String, String>, language: String = "",
-                            video: Boolean = false, cover: Boolean = false) {
+                            video: Boolean = false, cover: Boolean = false, singerPicture: String = "") {
         val next = JSONObject(index.toString())
         val songs = next.optJSONObject("songs") ?: JSONObject().also { next.put("songs", it) }
         val prevSavedAt = songs.optJSONObject(id)?.optLong("saved_at", 0L)?.takeIf { it > 0L }
         songs.put(id, JSONObject().put("title", title).put("artist", artist)
             .put("duration", duration).put("saved_at", prevSavedAt ?: System.currentTimeMillis())
             .put("language", language).put("source_video", video).put("cover", cover)
+            .put("singer_picture", singerPicture)
             .put("files", JSONObject(files)))
         write(next)
     }
@@ -183,16 +193,32 @@ class Store(private val root: File) {
 
     /** The ETag of the song list last seen on [site], to ask whether it changed. */
     fun listedEtag(site: String): String? =
-        library.takeIf { it.optString("site") == site && it.optInt("version") == 2 && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+        library.takeIf { it.optString("site") == site && it.optInt("version") == 3 && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+
+    // Keep the original search index and artwork references for the phone player.
+    // The car still parses just the small list. A site change invalidates both.
+    @Synchronized fun catalog(): File? {
+        if (site.isBlank() || library.optString("site") != site) return null
+        val name = library.optString("catalog")
+        if (!name.matches(Regex("catalog-[0-9a-f-]+[.]json"))) return null
+        return File(root, name).takeIf { it.isFile }
+    }
 
     /** The website's song list, as just seen. */
-    @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>) {
+    @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>, raw: ByteArray? = null) {
         root.mkdirs()
-        val next = JSONObject().put("version", 2).put("site", site).put("etag", etag ?: "")
+        val next = JSONObject().put("version", 3).put("site", site).put("etag", etag ?: "")
             .put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
+        val previous = library.optString("catalog")
+        if (raw != null) {
+            val file = File(root, "catalog-${java.util.UUID.randomUUID()}.json")
+            file.writeBytes(raw)
+            next.put("catalog", file.name)
+        }
         val tmp = File(root, "library.json.part")
         tmp.writeText(next.toString())
         if (!tmp.renameTo(libraryFile)) throw CarError("Can't save the list of songs on this phone (is it full?).")
+        if (previous.matches(Regex("catalog-[0-9a-f-]+[.]json"))) File(root, previous).delete()
         libraryCached = next
         libraryReadAt = libraryFile.lastModified()
         writes++
@@ -209,8 +235,9 @@ class Store(private val root: File) {
         val listed = listed()
         val ids = listed.map { it.id }.toSet()
         merged = listed.map { l ->
-            (kept[l.id] ?: Kept(l.id, l.title, l.artist, l.duration, gone = false, dir = dir(l.id), pinned = false))
-                .copy(artist = l.artist, md5 = l.md5, language = l.language, video = l.video, cover = l.cover)
+            val base = kept[l.id] ?: Kept(l.id, l.title, l.artist, l.duration, gone = false, dir = dir(l.id), pinned = false)
+            base.copy(artist = l.artist, md5 = l.md5, language = l.language, video = l.video, cover = l.cover,
+                singerPicture = l.singerPicture.ifEmpty { base.singerPicture })
         } + kept.values.filter { it.id !in ids }
         mergedById = merged.associateBy { it.id }
         mergedFor = key
@@ -221,7 +248,7 @@ class Store(private val root: File) {
     @Synchronized fun find(id: String): Kept? { library(); return mergedById[id] }
 
     /** The bytes the kept songs take. */
-    fun bytes(): Long = root.walkTopDown().filter { it.isFile && it != libraryFile && it != indexFile }.sumOf { it.length() }
+    fun bytes(): Long = root.walkTopDown().filter { it.isFile && it.parentFile != root }.sumOf { it.length() }
 
     fun dir(id: String) = File(root, id)
 }

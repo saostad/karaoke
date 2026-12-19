@@ -50,6 +50,38 @@ class SyncTest {
     private val sync = Sync(store, site)
     private fun song(catalog: List<Listed>, id: String) = catalog.first { it.id == id }
 
+    @Test fun phoneUpgradesTheCarListOnceAndKeepsTheLastCompleteCatalogOffline() {
+        val original = site.files.getValue("/catalog.json")
+        store.setSite(SITE, null)
+        store.setListed(SITE, "\"${original.hashCode()}\"", listOf(Listed("ab12", "La Bamba", "", 127.0)))
+        assertNull(store.catalog())
+        assertTrue(sync.refresh(SITE, forPhone = true))
+        assertEquals("/catalog.json -", site.asked.single())
+        val restored = Store(root)
+        assertEquals(original, restored.catalog()!!.readText())
+        assertEquals(0L, restored.bytes())
+        assertFalse(Sync(restored, site).refresh(SITE, forPhone = true))
+        assertEquals("/catalog.json ${restored.listedEtag(SITE)}", site.asked.last())
+
+        site.files["/catalog.json"] = """{"songs":[]}"""
+        site.breakAt = "/catalog.json"
+        try {
+            sync.refresh(SITE, forPhone = true)
+            fail("The interrupted transfer should fail")
+        } catch (_: CarError) {}
+        assertEquals(original, Store(root).catalog()!!.readText())
+        val stale = store.catalog()!!
+        site.breakAt = null
+        assertTrue(sync.refresh(SITE, forPhone = true))
+        assertFalse(stale.exists())
+        assertTrue(store.library().isEmpty())
+        assertEquals(site.files["/catalog.json"], Store(root).catalog()!!.readText())
+        store.setSite("https://new.example", null)
+        assertNull(store.catalog())
+        assertFalse(sync.refresh(SITE, forPhone = true))
+        assertEquals("https://new.example", store.site)
+    }
+
     @Test fun aMissingArtistDoesNotBecomeAnArtistNamedNullOnDownloadedSongs() {
         store.saved("ab12", "Song", "null", 60.0, emptyMap())
         site.files["/catalog.json"] = """{"songs":[{"id":"ab12","title":"Song","artist":null}]}"""
@@ -198,6 +230,21 @@ class SyncTest {
         assertTrue(Sync.sameFile("\"c9d10ff835000f8d6c0c24de737e4092\"", "c9d10ff835000f8d6c0c24de737e4092"))
         assertTrue(Sync.sameFile("W/\"ABC\"", "abc"))
         assertFalse(Sync.sameFile("\"abc\"", "abd"))
+    }
+
+    @Test fun singerPictureIsPersistedValidatedAndUpgradesFromVersion2Cache() {
+        site.files["/catalog.json"] = """{"songs":[
+            {"id":"ab12","title":"Man Amadeam","artist":"Googoosh","duration":200,"singer_picture":"/singers/032e0f48cb46-a3a960.jpg"},
+            {"id":"cd34","title":"Bad Path","artist":"Test","duration":100,"singer_picture":"/../etc/passwd"}]}"""
+        // Simulate an older version-2 library.json on disk: listedEtag returns null so it re-fetches once.
+        File(root, "library.json").writeText("""{"version":2,"site":"$SITE","etag":"\"old\"","songs":[]}""")
+        store.setSite(SITE, null)
+        assertNull(Store(root).listedEtag(SITE))
+
+        assertTrue(sync.refresh(SITE))
+        val restored = Store(root).library().associateBy { it.id }
+        assertEquals("/singers/032e0f48cb46-a3a960.jpg", restored.getValue("ab12").singerPicture)
+        assertEquals("", restored.getValue("cd34").singerPicture)
     }
 
     private companion object { const val SITE = "https://karaoke.example.com" }

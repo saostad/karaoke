@@ -49,6 +49,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -64,6 +65,7 @@ import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import com.karaoke.tv.car.CarSongsActivity
 import com.karaoke.tv.car.carStore
+import com.karaoke.tv.car.HttpPlaySender
 import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
@@ -153,9 +155,16 @@ class MainActivity : Activity() {
     private val lanNetworks = Collections.synchronizedSet(LinkedHashSet<Network>())
     private val vpnNetworks = Collections.synchronizedSet(LinkedHashSet<Network>())
     private var lastKnownProbeMs = 0L
-    private var connected = false
+    @Volatile private var connected = false // home server only
+    private val phone by lazy { PhoneLibrary(applicationContext) }
+    private var browsing = false // the bundled phone player is open while discovery continues
+    private var refreshing = false
+    private var refreshedAt = 0L
+    private var inForeground = false
+    private var libraryReady = false
+    private var clearPageHistory = false
     private var pageFailed = false // the karaoke page failed to load; keep the panel up
-    private var attempt = 0 // ignores late answers from an earlier search
+    @Volatile private var attempt = 0 // ignores late answers from an earlier search
     private var askedAgain = false // the user pressed Allow on the status screen
     private var server = "" // the connected server's web address
     private var shared: String? = null // a shared link waiting until the server is found
@@ -230,21 +239,30 @@ class MainActivity : Activity() {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
         }
+        if (!isTv) showPhoneLibrary()
         watchNetworks()
-        if (mayUseNetwork()) search() else askForNetwork()
+        if (isTv) {
+            if (mayUseNetwork()) search() else askForNetwork()
+        } else if (shared != null) tell("The link will be sent when your home server connects.")
     }
 
     override fun onResume() {
         super.onResume()
-        if (mode == Mode.BLOCKED && mayUseNetwork()) search() // allowed in the phone's settings
-        else if (!connected && mayUseNetwork()) probeKnownServers(attempt, force = true)
+        if (browsing && libraryReady) scheduleSync()
+        if (connected && !isTv) checkHome()
+        if (mode == Mode.BLOCKED && mayUseNetwork()) {
+            mode = Mode.BUSY
+            search() // allowed in the phone's settings
+        } else if (!connected && !browsing && mayUseNetwork()) probeKnownServers(attempt, force = true)
     }
 
     /** Back in the app: the page may play again (it waits for OK or ▶; nothing starts by itself). */
     override fun onStart() {
         super.onStart()
+        inForeground = true
         web.onResume()
-        if (connected) tellPageAway(false) // not a page left under "Lost the Karaoke server"
+        if (browsing && libraryReady && mayUseNetwork() && mode != Mode.BLOCKED) search()
+        if (connected || browsing) tellPageAway(false) // not a page left under "Lost the Karaoke server"
     }
 
     /** Left the app (Home, another app, the screen went off): a song that plays goes on, as in a
@@ -253,6 +271,12 @@ class MainActivity : Activity() {
         micRecorder.stop()
         tellPageAway(true)
         if (!PlaybackService.active) web.onPause()
+        inForeground = false
+        if (browsing) {
+            main.removeCallbacks(syncPhone)
+            ++attempt
+            stopDiscovery()
+        }
         super.onStop()
     }
 
@@ -267,7 +291,7 @@ class MainActivity : Activity() {
 
     private fun askForNetwork() {
         if (Build.VERSION.SDK_INT < 37) return
-        showPanel("Allow Karaoke to find your computer",
+        if (!browsing) showPanel("Allow Karaoke to find your computer",
             "Choose Allow, so $here can reach the Karaoke server on your network.")
         requestPermissions(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK), ASK_NETWORK)
     }
@@ -297,9 +321,10 @@ class MainActivity : Activity() {
             return
         }
         if (code != ASK_NETWORK) return
-        if (mayUseNetwork()) { search(); return }
+        if (mayUseNetwork()) { mode = Mode.BUSY; search(); return }
         Log.e(LOG, "not allowed to use the local network")
-        showPanel("Karaoke can't reach your computer",
+        if (browsing) mode = Mode.BLOCKED
+        else showPanel("Karaoke can't reach your computer",
             "Karaoke needs the Nearby devices permission to reach the Karaoke server on your " +
                 "network. Nothing else on $here is used.", Mode.BLOCKED)
         if (askedAgain && Build.VERSION.SDK_INT >= 37 &&
@@ -322,6 +347,7 @@ class MainActivity : Activity() {
         setIntent(intent)
         shared = sharedText(intent) ?: return
         if (connected) openPage() // otherwise as soon as the server is found
+        else if (browsing) tell("The link will be sent when your home server connects.")
         else if (mode == Mode.BUSY) message.text = waitingText()
     }
 
@@ -339,7 +365,8 @@ class MainActivity : Activity() {
 
     /** Back: the page closes its control bar / returns to the list first. */
     private fun handleBack() {
-        if (!connected) {
+        if (browsing && panel.visibility == View.VISIBLE) { hidePhonePanel(); return }
+        if (!connected && !browsing) {
             if (mode == Mode.ADDRESS) showHelp() else finish()
             return
         }
@@ -363,6 +390,8 @@ class MainActivity : Activity() {
         recordingSaver.cleanup(cacheDir)
         pendingSaveFile?.delete()
         pendingSaveFile = null
+        ++attempt
+        main.removeCallbacks(syncPhone)
         unwatchNetworks()
         stopDiscovery()
         home?.stop()
@@ -385,14 +414,22 @@ class MainActivity : Activity() {
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val lan = network in lanNetworks
+                val vpn = network in vpnNetworks
                 recordNetworkCaps(network, caps)
-                onNetworkChanged()
+                // Signal strength changes alone should not trigger another sync on mobile data.
+                if (lan != (network in lanNetworks) || vpn != (network in vpnNetworks)) onNetworkChanged()
             }
 
             override fun onLost(network: Network) {
                 lanNetworks.remove(network)
                 vpnNetworks.remove(network)
-                main.post { if (!isDestroyed) updateSearchPillText() }
+                main.post {
+                    if (isDestroyed) return@post
+                    updateSearchPillText()
+                    if (inForeground && connected && !isTv) checkHome()
+                    if (inForeground && browsing && libraryReady) scheduleSync()
+                }
             }
         }
         try {
@@ -416,10 +453,16 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun checkHome() {
+        web.evaluateJavascript("window.karaokeCheckHome?.()", null)
+    }
+
     private fun onNetworkChanged() {
         main.post {
             if (isDestroyed) return@post
             updateSearchPillText()
+            if (browsing && (!inForeground || !libraryReady)) return@post
+            if (browsing) scheduleSync()
             if (!connected && mayUseNetwork()) {
                 probeKnownServers(attempt)
                 if (discovery == null && lanNetworks.isNotEmpty()) startDiscovery(attempt)
@@ -479,8 +522,11 @@ class MainActivity : Activity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(v: WebView, req: WebResourceRequest): WebResourceResponse? =
+                    if (isTv || req.url.host != "karaoke.invalid") null else phone.intercept(req.url)
+
                 override fun onReceivedError(v: WebView, req: WebResourceRequest, err: WebResourceError) {
-                    if (!req.isForMainFrame) return
+                    if (!req.isForMainFrame || browsing) return
                     pageFailed = true
                     Log.e(LOG, "page failed: ${err.errorCode} ${err.description} url=${req.url}")
                     search(lost = true)
@@ -498,7 +544,20 @@ class MainActivity : Activity() {
                 }
 
                 override fun onPageFinished(v: WebView, url: String) {
-                    if (connected && !pageFailed && panel.visibility == View.VISIBLE) revealPage()
+                    if (clearPageHistory && url == v.url) {
+                        clearPageHistory = false
+                        v.clearHistory() // Back must never return to a dead server or the startup shell
+                    }
+                    if (browsing && !libraryReady && url.startsWith(PhoneLibrary.ORIGIN + "/")) {
+                        libraryReady = true
+                        if (inForeground) {
+                            scheduleSync()
+                            if (mayUseNetwork()) search()
+                            else if (mode != Mode.BLOCKED) askForNetwork()
+                        }
+                    }
+                    if (connected && !pageFailed && panel.visibility == View.VISIBLE &&
+                        !url.startsWith(PhoneLibrary.ORIGIN)) revealPage()
                 }
             }
             visibility = View.INVISIBLE
@@ -594,7 +653,7 @@ class MainActivity : Activity() {
         allowBtn = pill("Allow", primary = true) { allowNetwork() }
         // Away from home there is no server, but the songs kept for the car are on the phone.
         carBtn = pill(getString(R.string.car_songs), primary = false) { CarSongsActivity.open(this, null) }
-        backBtn = pill("Back", primary = false) { showHelp() }
+        backBtn = pill("Back", primary = false) { if (browsing) hidePhonePanel() else showHelp() }
 
         fun btnParams(secondary: Boolean = false): LinearLayout.LayoutParams = if (isTv) {
             LinearLayout.LayoutParams(-2, -2).apply {
@@ -868,6 +927,58 @@ class MainActivity : Activity() {
             Mode.ADDRESS)
     }
 
+    private fun hidePhonePanel() {
+        panel.animate().cancel()
+        panel.visibility = View.GONE
+        web.visibility = View.VISIBLE
+        web.requestFocus()
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(address.windowToken, 0)
+    }
+
+    private fun showPhoneLibrary() {
+        connected = false
+        browsing = true
+        libraryReady = false
+        mode = Mode.BUSY
+        hidePhonePanel()
+        clearPageHistory = true
+        web.loadUrl(PhoneLibrary.ORIGIN + "/#/")
+    }
+
+    private val syncPhone = Runnable { refreshLibrary() }
+
+    private fun scheduleSync() {
+        main.removeCallbacks(syncPhone)
+        // Give the home server a head start. A fast LAN connection avoids a web request entirely.
+        main.postDelayed(syncPhone, 500L)
+    }
+
+    private fun refreshLibrary() {
+        if (!browsing || !inForeground || refreshing || isDestroyed) return
+        val now = SystemClock.elapsedRealtime()
+        if (refreshedAt != 0L && now - refreshedAt < 5000L) {
+            main.postDelayed(syncPhone, 5000L - (now - refreshedAt))
+            return
+        }
+        refreshing = true
+        refreshedAt = now
+        thread(name = "phone-catalog", isDaemon = true) {
+            val (source, changed) = try { phone.refresh() } catch (e: Exception) {
+                Log.w(LOG, "Keeping the saved library: ${e.message}")
+                "Offline" to false
+            }
+            main.post {
+                refreshing = false
+                if (!isDestroyed && browsing) {
+                    web.evaluateJavascript("window.karaokeLibraryUpdated?.('$source', $changed)", null)
+                    main.removeCallbacks(syncPhone)
+                    main.postDelayed(syncPhone, if (source == "Web") 120000L else 20000L)
+                }
+            }
+        }
+    }
+
     /** The karaoke page has loaded under the panel: fade the panel away. */
     private fun revealPage() {
         if (!homeShown) web.requestFocus()
@@ -958,6 +1069,37 @@ class MainActivity : Activity() {
                     Log.w(LOG, "the page lost the server; looking for it again")
                     search(lost = true)
                 }
+            }
+        }
+
+        @JavascriptInterface
+        fun rememberSongs(json: String) {
+            if (!isTv && connected && json.length < 4_000_000) {
+                try { phone.remember(json) } catch (e: Exception) { Log.w(LOG, "Saving library: ${e.message}") }
+            }
+        }
+
+        @JavascriptInterface
+        fun phoneServer() {
+            main.post {
+                if (!browsing || isDestroyed) return@post
+                if (!mayUseNetwork()) { allowNetwork(); return@post }
+                panel.alpha = 1f
+                panel.visibility = View.VISIBLE
+                showAddressForm()
+                probeKnownServers(attempt, force = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun webPlayed(id: String) {
+            if (isTv || !Regex("[a-zA-Z0-9_]{1,64}").matches(id)) return
+            thread(name = "phone-play", isDaemon = true) {
+                try {
+                    val site = carStore(applicationContext).site
+                    if (site.isNotBlank()) HttpPlaySender(5000, 10000, "Karaoke-Android", "web")
+                        .send(site, id, System.currentTimeMillis())
+                } catch (e: Exception) { Log.w(LOG, "Couldn't count the play: ${e.message}") }
             }
         }
 
@@ -1127,16 +1269,18 @@ class MainActivity : Activity() {
         if (lost) {
             micRecorder.stop()
             tellPageAway(true, lost = true) // the page stays under the panel: it must not play on unseen
+            if (!isTv) { showPhoneLibrary(); return }
             showPanel("Lost the Karaoke server",
                 "Looking for it again. $hereStart reconnects by itself when the server is back.")
-        } else {
+        } else if (!browsing) {
             showPanel("Looking for Karaoke", waitingText())
         }
         probeKnownServers(myAttempt, force = true)
         startDiscovery(myAttempt)
         startBroadcastSearch(myAttempt)
+        if (browsing) return
         main.postDelayed({
-            if (!connected && myAttempt == attempt && mode == Mode.BUSY) {
+            if (!browsing && !connected && myAttempt == attempt && mode == Mode.BUSY) {
                 Log.w(LOG, "server not found yet; showing what to check, still looking")
                 showHelp()
             }
@@ -1441,25 +1585,43 @@ class MainActivity : Activity() {
         val timeout = resources.getInteger(R.integer.connect_timeout_ms)
         thread(name = "check-server") {
             val error = try {
-                val c = URL(base + "api/songs").openConnection() as HttpURLConnection
+                // Repeated probes must not download the entire song library on mobile data.
+                val c = URL(base + if (isTv) "api/songs" else "api/web").openConnection() as HttpURLConnection
                 c.connectTimeout = timeout
                 c.readTimeout = timeout
-                val code = c.responseCode
-                c.disconnect()
-                if (code == 200) null else "the server answered with error $code"
+                try {
+                    val code = c.responseCode
+                    when {
+                        code != 200 -> "the server answered with error $code"
+                        isTv -> null
+                        c.inputStream.bufferedReader().use { JSONObject(it.readText()) }.has("url") -> null
+                        else -> "this is not a Karaoke server"
+                    }
+                } finally { c.disconnect() }
             } catch (e: Exception) {
                 Log.w(LOG, "no Karaoke server at $base: ${e.message}")
                 e.message ?: e.javaClass.simpleName
             }
             main.post {
                 if (myAttempt != attempt || connected) return@post
-                if (error == null) { onOk?.invoke(); open(base, name) } else onFail?.invoke(error)
+                if (error != null) { onFail?.invoke(error); return@post }
+                if (browsing && panel.visibility != View.VISIBLE) {
+                    // Never replace an active song, a dialog or a search with the home page.
+                    web.evaluateJavascript("window.karaokeCanConnect?.()") { ok ->
+                        if (ok == "true" && myAttempt == attempt && browsing && inForeground) open(base, name)
+                    }
+                } else { onOk?.invoke(); open(base, name) }
             }
         }
     }
 
     private fun open(base: String, name: String) {
         connected = true
+        if (browsing) {
+            browsing = false
+            main.removeCallbacks(syncPhone)
+            clearPageHistory = true
+        }
         stopDiscovery()
         Log.i(LOG, "opening $base ($name)")
         saveKnownServers(ServerAddresses.mergeKnown(knownServers(), base))

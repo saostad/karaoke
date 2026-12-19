@@ -163,10 +163,15 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .hero-dots .on { background: var(--sung); }
 .hero-eyebrow .ic { vertical-align: -2px; font-size: 14px; }
 
-.hero-card { position: relative; display: flex; align-items: center; gap: 16px; padding: 16px;
+/* Stack the picks in one grid cell so longer titles never push the shelves down as they rotate. */
+.hero-carousel { position: relative; display: grid; grid-template-columns: minmax(0, 1fr);
   border-radius: 16px; margin-bottom: 20px; overflow: hidden;
+  box-shadow: 0 10px 32px rgb(0 0 0 / .35); touch-action: pan-y pinch-zoom; user-select: none; }
+.hero-card[inert] { visibility: hidden; }
+.hero-card { grid-area: 1 / 1; min-width: 0; position: relative; display: flex; align-items: center; gap: 16px; padding: 16px;
+  border-radius: inherit; overflow: hidden;
   background: linear-gradient(135deg, hsl(var(--h1) 58% 26% / .95), hsl(var(--h2) 55% 14% / .98));
-  border: 1px solid rgb(255 255 255 / .12); box-shadow: 0 10px 32px rgb(0 0 0 / .35); }
+  border: 1px solid rgb(255 255 255 / .12); }
 .hero-art { position: relative; flex: none; width: 96px; height: 96px; border-radius: 12px; overflow: hidden;
   display: grid; place-items: center; font-size: 32px; color: rgb(255 255 255 / .45);
   box-shadow: 0 8px 24px rgb(0 0 0 / .45);
@@ -174,7 +179,7 @@ body:not(.tv-on) .tv-only { display: none !important; }
               linear-gradient(135deg, hsl(var(--h1) 65% 36%), hsl(var(--h2) 65% 18%)); }
 .hero-body { flex: 1; min-width: 0; padding-right: 28px; } /* clear of the corner button */
 /* Show another pick: a small round button in the card's corner, not a row of its own. */
-.hero-shuffle { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; padding: 0;
+.hero-shuffle { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; min-height: 0; padding: 0;
   display: grid; place-items: center; border-radius: 50%; font-size: 15px; color: #fff;
   background: rgb(0 0 0 / .28); border: 1px solid rgb(255 255 255 / .22); cursor: pointer; }
 .hero-shuffle .ic { width: 22px; height: 22px; transform: rotate(-90deg); }
