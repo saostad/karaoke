@@ -18,6 +18,8 @@
     <integer name="car_art_read_timeout_ms">6000</integer>
     <!-- Generated fallback artwork cards for songs, artists, and categories without a photo (pixels, square). -->
     <integer name="car_art_px">512</integer>
+    <!-- Pick of the day on the car's Home: one line of the grid, which is four tiles wide. -->
+    <integer name="car_home_picks">4</integer>
     <!-- Smart Mood DJ queue settings for Android Auto. -->
     <integer name="car_dj_queue_size">40</integer>
     <integer name="car_dj_top_k">8</integer>

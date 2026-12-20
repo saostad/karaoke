@@ -195,6 +195,10 @@ class CarService : MediaLibraryService() {
     private fun categories(songs: List<Kept> = playableSongs()) =
         CarBrowse.categories(songs, recentIds(), prefs.getString("playlists", null), Discovery.today())
 
+    /** Home's Pick of the day: one line only, so what is under it shows sooner. */
+    private fun homePicks(rows: List<Discovery.Row<Kept>>): List<Kept> =
+        rows.firstOrNull()?.songs.orEmpty().take(resources.getInteger(R.integer.car_home_picks))
+
     private var previousFolders = emptySet<String>()
 
     private fun notifyHome(songs: List<Kept>, historyOnly: Boolean = false) {
@@ -204,7 +208,7 @@ class CarService : MediaLibraryService() {
         // Don't invalidate the Home grid on every song change unless the folder list actually changed;
         // otherwise Android Auto resets the driver's Home scroll position back to the top.
         if (!historyOnly || sizes.keys != previousFolders) {
-            session?.notifyChildrenChanged(CarBrowse.TAB_HOME, sizes.size + (rows.firstOrNull()?.songs?.size ?: 0), null)
+            session?.notifyChildrenChanged(CarBrowse.TAB_HOME, sizes.size + homePicks(rows).size, null)
         }
         val changed = if (historyOnly) setOf(CarBrowse.CATEGORY + "again") else previousFolders + sizes.keys
         for (id in changed) session?.notifyChildrenChanged(id, sizes[id] ?: 0, null)
@@ -546,10 +550,10 @@ class CarService : MediaLibraryService() {
                 parentId == CarBrowse.TAB_HOME -> {
                     val all = playableSongs()
                     val rows = categories(all)
-                    val daily = rows.firstOrNull()
+                    val heading = rows.firstOrNull()?.title
                     previousFolders = rows.drop(1).map { CarBrowse.CATEGORY + it.key }.toSet()
                     val usedArt = mutableSetOf<String>()
-                    daily?.songs.orEmpty().map { item(it, daily?.title, CarBrowse.selection("picks", it.id)) } +
+                    homePicks(rows).map { item(it, heading, CarBrowse.selection("picks", it.id)) } +
                         quickPlayItems(all) +
                         rows.drop(1).map { categoryItem(it, usedArt) }
                 }

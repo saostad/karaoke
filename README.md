@@ -753,7 +753,7 @@ brought up to date when the web player's songs change: lyrics fixed on the compu
 come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
 kept from playing (downloaded ones stay).
 
-In Android Auto, **Home** starts with playable daily picks. Open a category below them to
+In Android Auto, **Home** starts with one line of playable daily picks. Open a category below them to
 choose a song and keep playing from that category. **Recents**, **Artists** and **Library**
 are still separate tabs. When the phone app syncs playlists with the computer, it saves their
 names and song IDs on the phone for Android Auto. Only songs available in the car appear.
