@@ -54,6 +54,11 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
 }
 .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .top-actions:empty { display: none; }
+/* Phones: Search at the top right too. Wider screens have it in .top-nav. */
+.top-search { display: none; place-items: center; flex: none; width: 44px; height: 44px; margin: -4px -8px -4px -4px;
+  border-radius: 50%; color: var(--text); -webkit-tap-highlight-color: transparent; }
+.top-search:active { background: rgb(255 255 255 / .12); }
+.top-search svg { width: 25px; height: 25px; fill: currentColor; }
 body.stage-mode .topbar, body.stage-mode .bottom-nav,
 body.stage-mode .mini-player, body.tv .mini-player, body.guest .mini-player,
 body.tv .bottom-nav, body.guest .bottom-nav { display: none; }
@@ -127,6 +132,8 @@ body.has-mini #toasts { bottom: 84px; }
 main { max-width: 1120px; margin: 0 auto; padding: 14px 16px 32px; }
 @media (max-width: 768px) {
   .top-nav { display: none; }
+  .topbar .brand { margin-right: auto; }
+  .top-search { display: grid; }
   .bottom-nav { display: flex; }
   main { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
   #toasts { bottom: calc(74px + env(safe-area-inset-bottom)); }
@@ -526,7 +533,9 @@ body:not(.tv-on) .tv-only { display: none !important; }
   .artist-hero { padding: 14px; gap: 14px 12px; }
   .bottom-nav a { font-size: 10px; padding-inline: 0; }
   .track-main { gap: 7px; }
-  .top-actions .lib-btn { padding-inline: 9px; }
+  .topbar { gap: 6px; }
+  .top-actions { gap: 4px; }
+  .top-actions .lib-btn { padding-inline: 8px; }
   .topbar .brand { min-width: 0; }
 }
 
@@ -543,7 +552,7 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .qr-pick[aria-pressed=true] { border-color: var(--accent); }
 
 /* ----- guests' page (/add) ----- */
-body.guest .topbar nav { display: none; }
+body.guest .topbar nav, body.guest .top-search { display: none; }
 body.guest .brand { pointer-events: none; }
 body.guest main { max-width: 560px; }
 .guest-form { display: flex; flex-direction: column; gap: 10px; margin: 16px 0; }

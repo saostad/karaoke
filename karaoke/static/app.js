@@ -399,6 +399,14 @@ async function route() {
   location.hash = "#/";
 }
 window.addEventListener("hashchange", route);
+// The header's search icon goes straight to typing. The page is opened within the tap itself:
+// an iPhone shows its keyboard only for a box focused during one.
+document.getElementById("topSearch").onclick = (e) => {
+  if (e.metaKey || e.ctrlKey || e.shiftKey) return;  // a new tab or window
+  e.preventDefault();
+  if (location.hash !== "#/search") { history.pushState(null, "", "#/search"); route(); }
+  document.getElementById("sfind")?.focus();
+};
 
 // ---------- remote control: screens ----------
 // The TV and the computer that runs Karaoke wait on their song list for a phone's "Play
