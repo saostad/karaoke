@@ -97,6 +97,7 @@ def en_time(hour: int, minute: int) -> str:
 class Line:
     lang: str  # fa | en
     text: str
+    artist: str = ""
 
 
 def station(lang: str, settings: Any) -> str:
@@ -223,7 +224,8 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
             else [(f"That was {who}.", f"Next up: {who}."),
                   (f"You just heard {who}.", f"And now, {who}.")]
     out, nxt = ways[int(hashlib.md5(song["id"].encode()).hexdigest(), 16) % len(ways)]
-    return {"out": Line(lang, out), "next": Line(lang, nxt)}
+    artist = who if lang == "fa" else ""
+    return {"out": Line(lang, out, artist), "next": Line(lang, nxt, artist)}
 
 
 def messages(settings: Any) -> list[Line]:
@@ -239,8 +241,10 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
     return {"model": settings["radio_model_en"], "voice": settings["radio_voice_en"]}
 
 
-def clip_name(line: Line, settings: Any) -> str:
+def clip_name(line: Line, settings: Any, revision: str = "") -> str:
     what = [MADE, line.lang, line.text, voice_of(line.lang, settings), settings["radio_speed"]]
+    if revision and line.lang == "fa":
+        what.extend([revision, line.artist])
     return hashlib.md5(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16] + ".mp3"
 
 
@@ -258,12 +262,19 @@ class Plan:
     songs: dict[str, dict[str, str]]
 
 
-def plan(svc: Service) -> Plan:
+def active_revision(svc: Service) -> str:
+    path = svc.radio_dir / "pronunciation.txt"
+    return path.read_text(encoding="utf-8").strip() if path.exists() else ""
+
+
+def plan(svc: Service, revision: str | None = None) -> Plan:
+    if revision is None:
+        revision = active_revision(svc)
     s = svc.settings
     out = Plan({CHIME: None}, {}, [], {})
 
     def add(line: Line) -> str:
-        name = clip_name(line, s)
+        name = clip_name(line, s, revision)
         out.clips.setdefault(name, line)
         return name
 
@@ -328,11 +339,29 @@ class Refused(Exception):
     """This sentence can't be spoken; others can."""
 
 
+def pronunciation(settings: Any) -> tuple[str, str]:
+    """Use the same model and user dictionary as the speech request."""
+    url = settings["radio_voice_url"].rstrip("/") + "/v1/persian/revision"
+    try:
+        with urllib.request.urlopen(url, timeout=settings["radio_voice_timeout"]) as resp:
+            data = json.load(resp)
+        if not isinstance(data["model"], str) or not re.fullmatch(
+                r"[0-9a-f]{64}", data["revision"]):
+            raise ValueError("invalid revision")
+        return data["revision"], data["model"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        log.error("Persian revision unavailable", extra={"cause": type(exc).__name__})
+        raise VoiceError("Check Smart Voices, update it and check the Persian dictionary. "
+                         "The previous radio clips are still in use.") from exc
+
+
 def speak(line: Line, settings: Any) -> bytes:
     """The sentence as a WAV file, from Smart Voices (its README: HTTP API)."""
     url = settings["radio_voice_url"].rstrip("/")
     ask = {"text": line.text, "language": line.lang, "format": "wav", "input": "plain",
            "speed": settings["radio_speed"], **voice_of(line.lang, settings)}
+    if line.lang == "fa":
+        ask.update(persianProfile="radio", persianArtist=line.artist)
     req = urllib.request.Request(f"{url}/v1/speak", json.dumps(ask).encode(),
                                  {"Content-Type": "application/json"})
     try:
@@ -395,6 +424,8 @@ class Presenter:
 
     def __init__(self, svc: Service, voice: Callable[[Line, Any], bytes] = speak) -> None:
         self.svc, self.voice = svc, voice
+        self.revision = pronunciation if voice is speak else None
+        self.model = ""
         self.status: dict[str, Any] = {"state": "idle", "done": 0, "total": 0, "error": None}
         self._refused: set[str] = set()
         self._stop = threading.Event()
@@ -413,8 +444,10 @@ class Presenter:
             raise VoiceError("Smart Voices sent a sound that can't be read.") from exc
         save(levelled(sound, rate), rate, out)
         of = voice_of(line.lang, s)
-        self.svc.db.add_radio_clip(name, line.lang, line.text, of["voice"],
-                                   of.get("model") or of["voice"])
+        model = of.get("model") or of["voice"]
+        if line.lang == "fa" and self.model:
+            model += "+" + self.model
+        self.svc.db.add_radio_clip(name, line.lang, line.text, of["voice"], model)
 
     def tick(self) -> int:
         """Speak what is missing; how many sentences it spoke."""
@@ -424,7 +457,19 @@ class Presenter:
         if not s["radio_on"]:
             self.status = {"state": "off", "done": 0, "total": 0, "error": None}
             return 0
-        clips = plan(self.svc).clips
+        active = active_revision(self.svc)
+        revision = active
+        check = self.revision if s["radio_language"] != ENGLISH or any(
+            m.lang == "fa" for m in messages(s)) else None
+        if check:
+            try:
+                revision, self.model = check(s)
+            except VoiceError as exc:
+                log.warning("Radio keeps the last completed clips after revision failure",
+                            extra={"fallback": True})
+                self.status = self.status | {"state": "error", "error": str(exc)}
+                return 0
+        clips = plan(self.svc, revision).clips
         have, total, spoken, error = made(self.svc), len(clips), 0, None
         for name, line in clips.items():
             if self._stop.is_set():
@@ -432,7 +477,8 @@ class Presenter:
             if name in have or name in self._refused:
                 continue
             self.status = {"state": "speaking", "done": len(have & clips.keys()) + spoken,
-                           "total": total, "error": None}
+                           "total": total, "error": None, "model": self.model,
+                           "updating": revision != active}
             try:
                 self.make(name, line)
                 spoken += 1
@@ -448,12 +494,36 @@ class Presenter:
                                 extra={"fallback": True, "error": str(exc)})
                 break
         else:
+            if revision != active:
+                # Only switch manifests once a complete new set exists. Changing the
+                # dictionary while a batch renders must never publish mixed readings.
+                changed = check and check(s)[0] != revision
+                if changed or self._refused.intersection(clips):
+                    if changed:
+                        # If the owner switches back to this revision later, its
+                        # partial results must not be mistaken for a clean batch.
+                        for name, line in clips.items():
+                            if line and line.lang == "fa":
+                                (self.svc.radio_dir / name).unlink(missing_ok=True)
+                                self.svc.db.drop_radio_clip(name)
+                    log.warning("Incomplete Persian batch, retaining previous radio clips",
+                                extra={"fallback": True})
+                    self.status = self.status | {
+                        "state": "error", "error": "Persian readings changed or a line failed. "
+                        "Still using the previous clips. Check Smart Voices."}
+                    self._refused.clear()
+                    return spoken
+                path = self.svc.radio_dir / "pronunciation.txt"
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(revision, encoding="utf-8")
+                tmp.replace(path)
             for old in have - clips.keys():
                 (self.svc.radio_dir / old).unlink(missing_ok=True)
                 self.svc.db.drop_radio_clip(old)
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
-                       "error": error, "last": error}
+                       "error": error, "last": error, "model": self.model,
+                       "skipped": len(self._refused.intersection(clips))}
         self.svc.radio_mark = mark(self.svc)
         if spoken:
             log.info("the radio presenter spoke", extra={"sentences": spoken, "ready": ready,

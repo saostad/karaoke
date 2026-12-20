@@ -237,3 +237,65 @@ def test_nothing_is_said_when_the_presenter_is_off_or_never_spoke():
     assert said(0, radio={"on": False, "langs": {}, "messages": [], "songs": {}}) == []
     quiet = RADIO | {"on": False}
     assert said(0, radio=quiet) == []
+
+
+def test_pronunciation_change_uses_artist_and_swaps_only_complete_persian_batch(quick):
+    add(quick, "a1", "تحمل کن", "Ebi")
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.tick()
+    original = radio.manifest(quick)
+    assert radio.plan(quick).clips[original["songs"]["a1"]["out"]].artist == "ابی"
+    presenter.revision = lambda s: ("a" * 64, "model1")
+    voice.fail = lambda line: radio.VoiceError("offline") if line.artist else None
+    assert presenter.tick() == 2
+    assert presenter.status["state"] == "error"
+    assert radio.manifest(quick) == original
+    voice.fail = None
+    assert presenter.tick() == 2
+    new = radio.manifest(quick)
+    assert new["langs"]["en"] == original["langs"]["en"]
+    assert new["langs"]["fa"] != original["langs"]["fa"]
+    assert new["songs"]["a1"]["out"] != original["songs"]["a1"]["out"]
+    assert presenter.tick() == 0
+    assert radio.active_revision(quick) == "a" * 64
+
+
+def test_smart_voices_gets_radio_context_only_for_persian(service, monkeypatch):
+    requests = []
+
+    def request(req, timeout):
+        requests.append(json.loads(req.data))
+        return io.BytesIO(b"audio")
+
+    monkeypatch.setattr(radio.urllib.request, "urlopen", request)
+    radio.speak(radio.Line("fa", "از معین", "معین"), service.settings)
+    radio.speak(radio.Line("en", "From Moein"), service.settings)
+    assert requests[0]["persianArtist"] == "معین"
+    assert requests[0]["persianProfile"] == "radio"
+    assert "persianArtist" not in requests[1] and "persianProfile" not in requests[1]
+
+
+def test_tv_share_qr_uses_configured_public_url_only(service):
+    add(service, "a1", "آهنگ", "Ebi")
+    client = TestClient(server.create_app(service, start_pipeline=False))
+    assert client.get("/api/songs/missing/share").status_code == 404
+    assert client.get("/api/songs/a1/share").status_code == 503
+    service.settings.update({"web_url": "https://karaoke.example/"})
+    data = client.get("/api/songs/a1/share?url=https://unexpected.example/").json()
+    assert data["url"] == "https://karaoke.example/#/play/a1"
+    assert "<svg" in data["qr"] and "<path" in data["qr"]
+
+
+def test_mid_batch_change_never_reuses_mixed_pronunciations(quick):
+    presenter = radio.Presenter(quick, Voice())
+    presenter.tick()
+    before = radio.made(quick)
+    revisions = iter(["a", "b"])
+    presenter.revision = lambda s: (next(revisions) * 64, "dorna")
+    assert presenter.tick() == 2
+    assert presenter.status["state"] == "error"
+    assert radio.made(quick) == before and radio.active_revision(quick) == ""
+    presenter.revision = lambda s: ("a" * 64, "dorna")
+    assert presenter.tick() == 2
+    assert radio.active_revision(quick) == "a" * 64

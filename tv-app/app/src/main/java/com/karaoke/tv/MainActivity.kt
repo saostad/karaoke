@@ -994,6 +994,9 @@ class MainActivity : Activity() {
             page("play(${JSONObject.quote(song.id)}, ${JSONObject.quote(song.playlist)}, $order)")
         }
         override fun radio() = page("radio()")
+        override fun mix(kind: String) = page("mix(${JSONObject.quote(kind)})")
+        override fun resumePlayer() = page("resumePlayer()")
+        override fun share(song: TvHome.Song) = page("share(${JSONObject.quote(song.id)})")
         override fun find() = page("find()")
         override fun filter() = page("filter()")
         override fun add() = page("add()")
@@ -1022,7 +1025,8 @@ class MainActivity : Activity() {
             h.view.visibility = View.VISIBLE
             h.start()
         }
-        web.visibility = View.INVISIBLE // not drawn under the home screen
+        // Keep WebView foregrounded below opaque shelves while a song is playing.
+        web.visibility = if (h.browsingPlayer) View.VISIBLE else View.INVISIBLE
         web.clearFocus()
     }
 
@@ -1054,6 +1058,9 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun showWeb() { main.post { this@MainActivity.showWeb() } }
+
+        @JavascriptInterface
+        fun mini(title: String) { main.post { if (connected) home?.mini(title) } }
 
         /** What the quick menu's choice did (a song deleted, a new playlist). */
         @JavascriptInterface

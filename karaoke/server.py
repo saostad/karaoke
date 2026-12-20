@@ -450,6 +450,19 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def get_song(song_id: str, play: bool = False):
         return svc.get_song(song_id, fresh_background=play)
 
+    @app.get("/api/songs/{song_id}/share")
+    def share_song(song_id: str):
+        from urllib.parse import quote, urlsplit
+
+        song = svc.db.song(song_id)
+        if not song or song["status"] != "ready":
+            raise ServiceError("Choose a song that is ready to play.", 404)
+        site = svc.settings["web_url"].rstrip("/")
+        if not site or urlsplit(site).scheme not in {"http", "https"}:
+            raise ServiceError("Set the web player address in Settings first.", 503)
+        url = f"{site}/#/play/{quote(song_id, safe='')}"
+        return {"url": url, "qr": qr_svg(url)}
+
     @app.post("/api/songs/{song_id}/played")
     async def song_played(song_id: str, req: Request):
         """Body: {device: tv | phone | computer | browser}. The song was sung: one more play."""

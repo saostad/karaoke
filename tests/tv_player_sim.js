@@ -139,4 +139,14 @@ function intro() {
   return input.songs.map((x) => introSkip(x.lines, x.offset_ms, x.skip, x.before));
 }
 
-Promise.resolve({ frames, song, video, grid, singer, typing, intro }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));
+function quickPlay() {
+  const events = [];
+  const pick = () => events.push("singers");
+  const play = (kind, ready, all) => events.push([kind, ready.map((s) => s.id), all.map((s) => s.id)]);
+  const quick = new Function("playMix", "window", grab("function tvQuickPlay(", "\n}\n") + "return tvQuickPlay;")(
+    play, { KaraokeHome: { toast: (msg) => events.push(msg) } });
+  for (const kind of input.kinds) quick(kind, input.songs, pick);
+  return events;
+}
+
+Promise.resolve({ quickPlay, frames, song, video, grid, singer, typing, intro }[process.argv[3]]()).then((r) => console.log(JSON.stringify(r)));

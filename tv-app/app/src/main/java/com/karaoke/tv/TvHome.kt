@@ -52,6 +52,9 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     interface Actions {
         fun play(song: Song)
         fun radio()
+        fun mix(kind: String)
+        fun resumePlayer()
+        fun share(song: Song)
         fun find()
         fun filter()
         fun add()
@@ -88,7 +91,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val HOLD_MS = ViewConfiguration.getLongPressTimeout().toLong() // OK held this long: the quick menu
     }
 
-    private enum class Zone { CARDS, RADIO, ARTISTS, LIBRARY, ADD_SONG, FILTER, SEARCH }
+    private enum class Zone { CARDS, MINI, RADIO, DJ, SURPRISE, SHUFFLE, SINGERS, ARTISTS, LIBRARY, ADD_SONG, FILTER, SEARCH }
 
     private val main = Handler(Looper.getMainLooper())
     private val ease = PathInterpolator(.2f, .8f, .2f, 1f)
@@ -115,7 +118,16 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private val backArts = Array(2) { ArtDrawable(0f, 0.22f) }
     private var backLayer = 0
     // Songs without end, with a presenter between them (static/app.js playMix "radio").
-    private val radioText = label("", 1.25f, ink, true)
+    private val quick = listOf(Zone.MINI, Zone.RADIO, Zone.DJ, Zone.SURPRISE, Zone.SHUFFLE, Zone.SINGERS)
+    private val quickRow = LinearLayout(activity)
+    private val lists = FrameLayout(activity)
+    private val miniText = label("", 1.13f, ink, true)
+    private val miniBtn = pill(R.drawable.ic_tv_play, miniText).apply { visibility = View.GONE }
+    private val djBtn = pill(R.drawable.ic_tv_dj, label("DJ Mix", 1.18f, ink, true))
+    private val surpriseBtn = pill(R.drawable.ic_tv_sparkle, label("Surprise me", 1.18f, ink, true))
+    private val shuffleBtn = pill(R.drawable.ic_tv_shuffle, label("Shuffle all", 1.18f, ink, true))
+    private val singersBtn = pill(R.drawable.ic_tv_mic, label("Pick a singer", 1.18f, ink, true))
+    private val radioText = label("", 1.18f, ink, true)
     private val radioBtn = pill(R.drawable.ic_tv_radio, radioText).apply { visibility = View.GONE }
     private val artistsBtn = pill(R.drawable.ic_car_artists, label("Artists", 1.25f, ink, true))
     private val libraryBtn = pill(R.drawable.ic_car_library, label("All songs", 1.25f, ink, true))
@@ -175,6 +187,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     }
 
     init {
+        view.setBackgroundColor(bg)
         view.clipChildren = true
         // The selected song's picture, top right, fading into the page on its left and bottom.
         val back = FrameLayout(activity)
@@ -200,7 +213,6 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val right = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
-            addView(radioBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(artistsBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(libraryBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(addBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
@@ -279,7 +291,22 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         view.addView(hero, FrameLayout.LayoutParams(px(51f), -2).apply { leftMargin = px(4f); topMargin = px(6.55f) })
 
         // The lists of songs, under the title area, which stays.
-        val lists = FrameLayout(activity).apply { clipChildren = true }
+        quickRow.clipChildren = false
+        quickRow.visibility = View.GONE
+        for (z in quick) {
+            val item = button(z)
+            item.gravity = Gravity.CENTER
+            quickRow.addView(item, LinearLayout.LayoutParams(0, -1, when (z) {
+                Zone.MINI -> 1.35f
+                Zone.RADIO, Zone.SINGERS -> 1.1f
+                Zone.DJ -> .83f
+                else -> 1f
+            }).apply { marginStart = px(.45f); marginEnd = px(.45f) })
+        }
+        view.addView(quickRow, FrameLayout.LayoutParams(px(89f), px(3.35f)).apply {
+            leftMargin = px(3.5f); topMargin = px(21f)
+        })
+        lists.clipChildren = true
         strip.clipChildren = false
         ring.background = GradientDrawable().apply {
             cornerRadius = 1.46f * rem
@@ -292,6 +319,25 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         lists.addView(strip, FrameLayout.LayoutParams(-1, -1))
         view.addView(lists, FrameLayout.LayoutParams(-1, -1).apply { topMargin = px(20.35f) })
         view.addView(menu.view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun visibleQuick() = quick.filter { button(it).visibility == View.VISIBLE }
+
+    private fun layoutQuick() {
+        val visible = visibleQuick().isNotEmpty()
+        quickRow.visibility = if (visible) View.VISIBLE else View.GONE
+        val params = lists.layoutParams as FrameLayout.LayoutParams
+        params.topMargin = px(if (visible) 24.85f else 20.35f)
+        lists.layoutParams = params
+        if (zone in quick && zone !in visibleQuick()) toButton(visibleQuick().firstOrNull() ?: Zone.SEARCH)
+    }
+
+    val browsingPlayer get() = miniBtn.visibility == View.VISIBLE
+
+    fun mini(title: String) {
+        miniText.text = title
+        miniBtn.visibility = if (title.isBlank()) View.GONE else View.VISIBLE
+        layoutQuick()
     }
 
     private fun TextView.oneLine() {
@@ -362,6 +408,12 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         // The station's name; none from a server without the radio, or with it off.
         radioText.text = o.optString("radio")
         radioBtn.visibility = if (anyReady && radioText.text.isNotEmpty()) View.VISIBLE else View.GONE
+        val extended = o.optBoolean("quickPlay")
+        menu.canShare = o.optBoolean("share")
+        for (btn in listOf(djBtn, surpriseBtn, shuffleBtn, singersBtn)) {
+            btn.visibility = if (extended && anyReady) View.VISIBLE else View.GONE
+        }
+        layoutQuick()
         addBtn.visibility = if (anyReady) View.VISIBLE else View.GONE
         if (!anyReady && zone == Zone.ADD_SONG) toButton(Zone.FILTER)
         source = (0 until list.length()).map { g ->
@@ -685,6 +737,11 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private fun cardAt(line: Int, c: Int) = shownLines[line]?.card(c)
 
     private fun button(z: Zone) = when (z) {
+        Zone.MINI -> miniBtn
+        Zone.DJ -> djBtn
+        Zone.SURPRISE -> surpriseBtn
+        Zone.SHUFFLE -> shuffleBtn
+        Zone.SINGERS -> singersBtn
         Zone.RADIO -> radioBtn
         Zone.ARTISTS -> artistsBtn
         Zone.LIBRARY -> libraryBtn
@@ -851,7 +908,12 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
                     select(artist to g.cursor(artist), false)
                 }
                 Zone.LIBRARY -> select(groups.indexOfFirst { it.key == HomeShelves.LIBRARY } to 0, false)
+                Zone.MINI -> actions.resumePlayer()
                 Zone.RADIO -> actions.radio()
+                Zone.DJ -> actions.mix("dj")
+                Zone.SURPRISE -> actions.mix("surprise")
+                Zone.SHUFFLE -> actions.mix("shuffle")
+                Zone.SINGERS -> actions.mix("singers")
                 Zone.ADD_SONG -> actions.add()
                 Zone.FILTER -> actions.filter()
                 Zone.SEARCH -> actions.find()
@@ -873,10 +935,18 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val now = SystemClock.uptimeMillis()
         if (event.repeatCount > 0 && now - lastMove < REPEAT_MS) return true
         when (zone) {
-            Zone.RADIO, Zone.ARTISTS, Zone.LIBRARY, Zone.ADD_SONG, Zone.FILTER, Zone.SEARCH -> when (dir) {
+            Zone.MINI, Zone.RADIO, Zone.DJ, Zone.SURPRISE, Zone.SHUFFLE, Zone.SINGERS -> when (dir) {
+                0 -> toButton(Zone.SEARCH)
                 1 -> select(at to col, false)
                 2, 3 -> {
-                    val buttons = Zone.entries.filter { it != Zone.CARDS && button(it).visibility == View.VISIBLE }
+                    val buttons = visibleQuick()
+                    buttons.getOrNull(buttons.indexOf(zone) + if (dir == 2) -1 else 1)?.let { toButton(it) }
+                }
+            }
+            Zone.ARTISTS, Zone.LIBRARY, Zone.ADD_SONG, Zone.FILTER, Zone.SEARCH -> when (dir) {
+                1 -> visibleQuick().firstOrNull()?.let { toButton(it) } ?: select(at to col, false)
+                2, 3 -> {
+                    val buttons = Zone.entries.filter { it != Zone.CARDS && it !in quick && button(it).visibility == View.VISIBLE }
                     val next = buttons.indexOf(zone) + if (dir == 2) -1 else 1
                     buttons.getOrNull(next)?.let { toButton(it) }
                 }
@@ -886,7 +956,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
                     val to = g.vertical(at, down = dir == 1)
                     when {
                         to == null -> return true
-                        to.first < 0 -> toButton(Zone.SEARCH)
+                        to.first < 0 -> toButton(visibleQuick().firstOrNull() ?: Zone.SEARCH)
                         else -> { select(to, true); lastMove = now }
                     }
                 }
@@ -906,7 +976,11 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     fun back(): Boolean {
         if (menu.isOpen) { menu.back(); return true }
         if (zone != Zone.CARDS) { select(at to col, true); return true }
-        if (at == 0 && col == 0) return false
+        if (at == 0 && col == 0) {
+            if (miniBtn.visibility != View.VISIBLE) return false
+            actions.resumePlayer()
+            return true
+        }
         select(firstSong(), false)
         return true
     }

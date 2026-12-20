@@ -11,6 +11,8 @@ let cleanup = null; // teardown for the current view
 let activePlayer = null; // persistent non-TV player that survives navigation as a mini-player
 let lastBrowseHash = "#/"; // return here when minimizing the player
 let settingsCache = null;
+let tvHome = null, tvMini = null, tvContinueBrowsing = null;
+let tvShare = null, tvReturnToPlayer = null;
 
 function closeActivePlayer(opts = {}) {
   const cur = activePlayer;
@@ -145,6 +147,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function toast(msg, kind = "") {
+  if (TV && window.KaraokeHome?.toast && (tvMini || !location.hash || location.hash === "#/") && !tvShare) {
+    window.KaraokeHome.toast(msg);
+    return;
+  }
   // The same message again (a button pressed over and over): the one shown stays longer.
   const shown = [...document.getElementById("toasts").children].find((t) => t.textContent === msg);
   if (shown) { clearTimeout(shown.timer); shown.timer = setTimeout(() => shown.remove(), kind === "err" ? 8000 : 3500); return; }
@@ -355,6 +361,7 @@ function lastFirst(songs, id) {
 let routeSeq = 0;  // which route() call is the latest: a retry of an older one is dropped
 async function route() {
   const seq = ++routeSeq;
+  if (TV && tvShare) window.karaokeBack();
   listed = null;
   if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
   const hash = location.hash || "#/";
@@ -441,7 +448,11 @@ const BIG_SCREEN = TV || ["localhost", "127.0.0.1"].includes(location.hostname);
 let playNow = null;  // the song a phone asked for: start it when its player opens
 const PLAY_COUNTS_AFTER = 30;  // seconds of a song played before it counts as played (viewPlayer)
 const PLAY_DEVICE = WEB ? "web" : TV ? "tv" : PHONE_APP ? "phone" : BIG_SCREEN ? "computer" : "browser";
-function playSong(id) { playNow = id; location.hash = `#/play/${id}`; }
+function playSong(id) {
+  if (TV && tvMini === id) { tvReturnToPlayer?.(); return; }
+  playNow = id;
+  location.hash = `#/play/${id}`;
+}
 const SCREEN_ID = (() => {
   let sid = sessionGet("screenId");
   if (!sid) { sid = Math.random().toString(36).slice(2, 10); sessionSet("screenId", sid); }
@@ -6192,7 +6203,61 @@ const PICK_SINGERS = 60;  // the most a filter list shows at once: more letters 
 const ADD_CARD = { id: "add" };  // "Add a new song" in the TV's list (song ids are longer)
 // The TV's home screen is made once and kept while a song plays: back from a song it is there
 // at once, on that song, and then only what changed meanwhile is drawn again.
-let tvHome = null;
+
+
+// Use the same public song URL as Share on the phone. Decode the QR as an
+// image so XML from a network response never becomes part of the page.
+async function shareOnTv(song, fromHome = false) {
+  if (!song || tvShare) return;
+  const seq = routeSeq;
+  const dlg = document.createElement("dialog");
+  const back = window.karaokeBack;
+  const was = document.activeElement;
+  tvShare = dlg;
+  dlg.className = "tv-share";
+  dlg.innerHTML = `<h2 dir="auto">${esc(song.title)}</h2><p>Preparing link…</p><button>Close</button>`;
+  const close = () => {
+    if (tvShare !== dlg) return true;
+    tvShare = null;
+    dlg.remove();
+    if (seq === routeSeq) {
+      window.karaokeBack = back;
+      if (fromHome) window.KaraokeHome.showHome("");
+      else was?.focus();
+    }
+    return true;
+  };
+  dlg.querySelector("button").onclick = close;
+  dlg.oncancel = close;
+  window.karaokeBack = close;
+  document.body.append(dlg);
+  if (fromHome) window.KaraokeHome.showWeb();
+  dlg.showModal();
+  dlg.querySelector("button").focus();
+  try {
+    const [link, url] = await Promise.all([api(`/api/songs/${encodeURIComponent(song.id)}/share`), songShareUrl(song)]);
+    if (tvShare !== dlg) return;
+    if (link.url !== url) throw new Error("Web player address changed");
+    const image = document.createElement("img");
+    image.alt = "Scan on your phone to open this song";
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(link.qr);
+    const text = dlg.querySelector("p");
+    text.textContent = url;
+    text.before(image);
+  } catch (e) {
+    console.error("[karaoke] TV share failed", { status: e.status });
+    if (tvShare === dlg) dlg.querySelector("p").textContent = "Cannot share this song. Check the web player in Settings.";
+  }
+}
+
+function tvQuickPlay(kind, songs, picker) {
+  if (kind === "singers") { picker(); return; }
+  if (!["dj", "shuffle", "surprise", "radio"].includes(kind)) return;
+  const ready = songs.filter((song) => song.status === "ready");
+  if (!ready.length) { window.KaraokeHome.toast("No playable songs in this selection."); return; }
+  return playMix(kind, ready, ready);
+}
+
 async function viewTvLibrary() {
   if (tvHome) { tvHome.resume(); return; }
   $app.innerHTML = `<div class="tvl">
@@ -6384,7 +6449,7 @@ async function viewTvLibrary() {
     list.scrollTop = 0;
     if (focusKey !== null) (list.querySelector(`[data-singer="${CSS.escape(focusKey)}"]`) || list.querySelector(".tvf-singer") || pickKeyEl || picker.querySelector(".tvk:not(.tvf-chip)"))?.focus({ preventScroll: true });
   }
-  function openPicker() {
+  function openPicker(singers = false) {
     if (NATIVE) window.KaraokeHome.showWeb();
     picker.innerHTML = `<div class="tvs-side"><div class="tvf-head"><h1>${icon("filter")}Show songs</h1><span class="tvf-btns"><button class="tva-done" id="tvfClear">Clear</button><button class="tva-done" id="tvfDone">Done</button></span></div>
         <div class="tvf-chips" id="tvfLangs"></div>
@@ -6394,7 +6459,8 @@ async function viewTvLibrary() {
     pickQuery = ""; pickKeyEl = null;
     document.getElementById("tvfKeys").innerHTML = tvKeyboard(localStorageGet("tvKeys", "en") === "fa" ? "fa" : "en");
     drawPicker();
-    (picker.querySelector(".tvf-singer[aria-pressed=true]") || picker.querySelector(".tvf-chip[aria-pressed=true]")).focus({ preventScroll: true });
+    const firstSinger = singers === true && picker.querySelector(".tvf-singer[data-singer]:not([data-singer=''])");
+    (firstSinger || picker.querySelector(".tvf-singer[aria-pressed=true]") || picker.querySelector(".tvf-chip[aria-pressed=true]")).focus({ preventScroll: true });
   }
   function closePicker(then = ":filter") {
     picker.hidden = true; picker.innerHTML = "";
@@ -6722,7 +6788,7 @@ async function viewTvLibrary() {
         ready: x.status === "ready", video: !!x.has_video, prep: x.status === "ready" ? null : preparing(x),
         hue: artHue(x.id + x.title), thumb: `/media/${x.id}/thumb.jpg`, alt: x.singer_picture || "", playlist });
       window.KaraokeHome.home(JSON.stringify({
-        radio: radioName(), perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
+        quickPlay: true, share: !WEB, radio: radioName(), perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
         playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: p.songs.map((r) => r.id) })),  // the quick menu's
         groups: shelves.map((g) => ({ ...g, playlist: !!g.playlist, songs: g.songs.map((x) => item(x, g.playlist)) })),
       }));
@@ -6793,6 +6859,7 @@ async function viewTvLibrary() {
     location.hash = `#/play/${song.id}`;
   }
   const onKey = (e) => {
+    if (tvShare) return;
     if (adding()) {  // Done is the only button
       if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
       return;
@@ -6841,8 +6908,13 @@ async function viewTvLibrary() {
   }
   // What the TV app's home screen asks for (NATIVE).
   if (NATIVE) window.karaokeHome = {
-    radio: () => playMix("radio", songs.filter((x) => x.status === "ready"), songs),
+    radio: () => tvQuickPlay("radio", songs),
+    mix: (kind) => tvQuickPlay(kind, songs, () => openPicker(true)),
+    share: (id) => shareOnTv(byId(id), true),
+    resumePlayer: () => tvReturnToPlayer?.(),
     play(id, playlist, ids) {
+      if (tvMini === id) { tvReturnToPlayer?.(); return; }
+      radioOff();
       const list = playlist && playlists.find((p) => p.id === playlist);
       if (list) keepPlayOrder(list.songs, list.id);
       else if (ids?.includes(id)) saveOrder(ids);
@@ -6875,6 +6947,7 @@ async function viewTvLibrary() {
       try {
         const res = await api(`/api/songs/${songId}`, { method: "DELETE" });
         forgetInPlaylists(songId);
+        if (tvMini === songId) location.hash = "#/";
         window.KaraokeHome.toast?.(res.warning || `“${song.title}” was deleted from the library.`);
       } catch (e) {
         console.error("[karaoke] could not delete the song", e);
@@ -6884,6 +6957,29 @@ async function viewTvLibrary() {
     },
   };
   tvHome = {
+    // Native shelves cover the live player. Mount only the home overlays for
+    // searching, filtering and adding, without changing the song or queue.
+    browse(id, title, restore) {
+      const previous = { back: window.karaokeBack, cleanup };
+      tvMini = id;
+      document.body.append(screen);
+      screen.classList.add("tv-browse");
+      listen();
+      timer = setTimeout(loop, listRefreshMs);
+      const detach = () => {
+        pause();
+        screen.remove();
+        screen.classList.remove("tv-browse");
+        window.KaraokeHome.mini("");
+        tvMini = tvReturnToPlayer = null;
+        cleanup = previous.cleanup;
+        window.karaokeBack = previous.back;
+      };
+      cleanup = () => { detach(); previous.cleanup(); };
+      tvReturnToPlayer = () => { detach(); window.KaraokeHome.showWeb(); restore(); };
+      window.KaraokeHome.mini(title);
+      window.KaraokeHome.showHome(id);
+    },
     resume() {
       songEnded = false;
       $app.replaceChildren(screen);
@@ -7079,6 +7175,8 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
         <button class="tvb" data-tv="auto" id="auto">Autoplay<span class="auto-track" aria-hidden="true"><i></i></span></button>
         <button class="tvb" data-tv="queue" data-label="Queue" aria-label="Queue">${icon("queue")}</button>
         <button class="tvb" data-tv="playlist" data-label="Playlists">${icon("playlist")}</button>
+        ${!WEB ? `<button class="tvb" data-tv="share" data-label="Share" aria-label="Share">${icon("share")}</button>` : ""}
+        ${tvHome && window.KaraokeHome?.mini ? `<button class="tvb" data-tv="browse" data-label="Browse songs" aria-label="Browse songs">${icon("windowed")}</button>` : ""}
       </div>
     </div>
     <div class="tvpl" id="tvPl" role="dialog" aria-label="Add to playlist" hidden></div>
@@ -7301,6 +7399,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     playBtn.setAttribute("aria-label", label);
     syncMini();
     if (TV) {
+      if (tvMini === id) window.KaraokeHome.mini(sounding() ? song.title : "Paused · " + song.title);
       playBtn.dataset.label = label;
       stage.classList.toggle("paused", !player.playing);
     } else if (!minimized) wake();
@@ -7688,6 +7787,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stopUpNext(); stopTalk();
     if (!alive || handingOff || (appAway() && !bgPlay)) return;
     handingOff = true;
+    if (TV && tvMini === id) tvContinueBrowsing = trackId;
     if (!TV && minimized) {
       playNow = trackId;
       viewPlayer(trackId, { minimized: true }).catch((e) => report(e, "Could not load the next song"));
@@ -7984,7 +8084,22 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     $("fs").title = `${on ? "Exit full screen" : "Full screen"} (F)`;
     $("fs").setAttribute("aria-label", on ? "Exit full screen" : "Full screen");
   }
+  function browseTv() {
+    if (!tvHome || !window.KaraokeHome?.mini || tvMini) return;
+    clearTimeout(barTimer);
+    backdrop.pause();
+    minimized = true;
+    tvHome.browse(id, sounding() ? song.title : "Paused · " + song.title, () => {
+      minimized = false;
+      backdrop.moveTo(player.time);
+      if (player.playing) backdrop.play();
+      if (!raf) raf = requestAnimationFrame(tick);
+      showBar();
+    });
+  }
   const tvActs = {
+    share: () => shareOnTv(song),
+    browse: browseTv,
     previous: () => skipTrack(-1),
     next: () => skipTrack(1),
     restart: startOver,
@@ -8075,7 +8190,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       const b = e.target.closest("[data-tv]");
       if (!b) return;
       await tvActs[b.dataset.tv]();
-      if (alive && !tvPlOpen() && !queue.open) showBar();
+      if (alive && !tvMini && !tvShare && !tvPlOpen() && !queue.open) showBar();
     };
     window.karaokeBack = () => {
       if (queue.open) { queue.close(); return true; }
@@ -8151,6 +8266,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
   onKey = (e) => {
+    if (tvShare || (tvMini && !e.key.startsWith("Media"))) return;
     if (TV && (e.key === "MediaTrackNext" || e.key === "MediaTrackPrevious")) {
       e.preventDefault();
       if (!e.repeat) skipTrack(e.key === "MediaTrackNext" ? 1 : -1);
@@ -8216,7 +8332,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   if (skipped) seekTo(skipped);  // quietly: Settings → Display → Skip the music before the singing
   if (TV) {  // on the TV, picking a song means "sing it now"
     await toggle();
-    showBar();
+    if (alive && tvContinueBrowsing === id) browseTv();
+    else if (alive) showBar();
+    tvContinueBrowsing = null;
   }
 
   // remote control (phone); not on the web, where no phone can reach this screen
@@ -8498,8 +8616,8 @@ async function viewSettings() {
       if (!alive) return;
       const speaking = p.state === "speaking";
       radioBox.innerHTML = p.state === "error" ? `<div class="notice err ai-card">The presenter can't speak: ${esc(p.error)} ${p.done} of ${p.total} sentences are ready.</div>`
-        : speaking ? `<div class="card ai-card"><strong>Speaking the presenter's sentences…</strong><div class="ai-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="muted small">${p.done} of ${p.total}</div></div>`
-        : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences</span></div>` : "";
+        : speaking ? `<div class="card ai-card"><strong>${p.updating ? "Updating Persian pronunciations…" : "Speaking the presenter's sentences…"}</strong><div class="ai-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="muted small">${p.done} of ${p.total}</div></div>`
+        : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences${p.model ? " · " + esc(p.model) : ""}</span>${p.skipped ? `<div class="notice err">${p.skipped} sentences skipped. Check Smart Voices.</div>` : ""}</div>` : "";
       radioPoll = setTimeout(radioRefresh, speaking ? 2000 : 10000);
     } catch (e) { report(e, "Could not check the radio presenter"); }
   }

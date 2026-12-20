@@ -176,3 +176,11 @@ def test_each_screen_declares_the_keys_it_answers():
                   for a, b in zip(starts, starts[1:], strict=False)
                   if re.search(r"\n  onKey = ", src[a:b]) and not declared.search(src[a:b])]
     assert undeclared == []
+
+
+def test_tv_quick_play_uses_ready_selection_and_opens_the_remote_singer_picker():
+    kinds = ["radio", "dj", "surprise", "shuffle"]
+    songs = [{"id": "a", "status": "processing"}, {"id": "b", "status": "ready"}]
+    assert run("quickPlay", kinds=[*kinds, "singers", "unknown"], songs=songs) == [
+        *[[k, ["b"], ["b"]] for k in kinds], "singers"]
+    assert run("quickPlay", kinds=["dj"], songs=[]) == ["No playable songs in this selection."]

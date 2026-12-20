@@ -946,6 +946,15 @@ body.tv button { font: inherit; color: inherit; border: 0; background: none; pad
 
 /* ---- library ---- */
 .tvl { position: fixed; inset: 0; overflow: hidden; }
+.tvl.tv-browse { z-index: 12; }
+.tv-browse .tvl-back, .tv-browse .tvl-scroll { display: none; }
+dialog.tv-share { margin: auto; max-width: 66vw; padding: 2rem 3rem; text-align: center; border: 0;
+  border-radius: 1.5rem; color: white; background: var(--tv-bg); }
+dialog.tv-share::backdrop { background: #070711dc; }
+.tv-share h2 { margin: 0 0 1.25rem; font-size: 2rem; }
+.tv-share img { width: 21rem; height: 21rem; background: white; padding: 1.25rem; border-radius: 1rem; }
+.tv-share p { font-size: 1.3rem; overflow-wrap: anywhere; }
+.tv-share button:focus { background: var(--tv-gold); color: #111; }
 .tvl-back { position: absolute; top: 0; right: 0; width: 64rem; height: 36rem; }
 .tvl-backimg { position: absolute; inset: 0; opacity: 0; transition: opacity .5s var(--tv-ease); }
 .tvl-backimg.on { opacity: 1; }

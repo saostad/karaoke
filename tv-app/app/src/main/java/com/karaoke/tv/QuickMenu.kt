@@ -22,6 +22,7 @@ import android.widget.Toast
  * ▲ ▼ move, OK chooses, Back goes back a step, then closes.
  */
 class QuickMenu(private val activity: Activity, private val rem: Float, private val actions: TvHome.Actions) {
+    var canShare = false
     private enum class Page { MAIN, PLAYLISTS, DELETE }
 
     private class Item(val icon: Int?, val label: String, val note: String = "", val danger: Boolean = false, val run: () -> Unit)
@@ -117,6 +118,7 @@ class QuickMenu(private val activity: Activity, private val rem: Float, private 
                     Item(R.drawable.ic_tv_playlist, "Add to playlist",
                         if (mine.isEmpty()) "" else "In ${mine.size}") { show(Page.PLAYLISTS) },
                     Item(R.drawable.ic_tv_delete, "Delete from the library", danger = true) { show(Page.DELETE, 1) },
+                    if (canShare && s.ready) Item(R.drawable.ic_tv_share, "Share") { close(); actions.share(s) } else null,
                 )
             }
             Page.PLAYLISTS -> {
