@@ -10,6 +10,36 @@ import org.json.JSONObject
 /** A problem the person with the phone can act on; the message says what. */
 class CarError(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** Compact audio mood profile extracted from levels.bin for DJ matching. */
+data class Mood(
+    val energy: Int,
+    val bass: Int,
+    val punch: Int,
+    val bright: Int,
+    val vocal: Int,
+    val tempo: Int,
+    val rhythm: Int,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("e", energy).put("b", bass).put("p", punch)
+        .put("h", bright).put("v", vocal).put("t", tempo).put("r", rhythm)
+
+    companion object {
+        fun of(o: JSONObject?): Mood? {
+            if (o == null || !o.has("e") || !o.has("t")) return null
+            return Mood(
+                energy = o.optInt("e", 50).coerceIn(0, 100),
+                bass = o.optInt("b", 50).coerceIn(0, 100),
+                punch = o.optInt("p", 20).coerceIn(0, 100),
+                bright = o.optInt("h", 50).coerceIn(0, 100),
+                vocal = o.optInt("v", 50).coerceIn(0, 100),
+                tempo = o.optInt("t", 100).coerceIn(65, 165),
+                rhythm = o.optInt("r", 30).coerceIn(0, 100),
+            )
+        }
+    }
+}
+
 /**
  * A song for the car. `pinned`: downloaded on the phone for offline use (Songs for the car);
  * otherwise it is on the website and streams when played (then kept in [CarCache]).
@@ -20,7 +50,8 @@ data class Kept(override val id: String, val title: String, override val artist:
                 val gone: Boolean, val dir: File, val savedAt: Long = 0L,
                 val pinned: Boolean = true, val md5: Map<String, String> = emptyMap(),
                 override val language: String = "", override val video: Boolean = false,
-                override val cover: Boolean = false, val singerPicture: String = "") : Discovery.Track {
+                override val cover: Boolean = false, val singerPicture: String = "",
+                val mood: Mood? = null) : Discovery.Track {
     override val seconds get() = duration
     val instrumental get() = File(dir, "instrumental.mp3")
     val vocals get() = File(dir, "vocals.mp3")
@@ -32,11 +63,12 @@ data class Kept(override val id: String, val title: String, override val artist:
 data class Listed(val id: String, val title: String, val artist: String, val duration: Double,
                   val md5: Map<String, String> = emptyMap(),
                   val language: String = "", val video: Boolean = false, val cover: Boolean = false,
-                  val singerPicture: String = "") {
+                  val singerPicture: String = "", val mood: Mood? = null) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("title", title).put("artist", artist)
         .put("duration", duration).put("md5", JSONObject(md5))
         .put("language", language).put("source_video", video).put("cover", cover)
         .put("singer_picture", singerPicture)
+        .apply { if (mood != null) put("mood", mood.toJson()) }
 
     companion object {
         private val SINGER_PICTURE = Regex("/singers/[a-zA-Z0-9_.-]+[.]jpg")
@@ -51,7 +83,7 @@ data class Listed(val id: String, val title: String, val artist: String, val dur
                 o.optDouble("duration", 0.0), md5 ?: emptyMap(),
                 if (o.isNull("language")) "" else o.optString("language").let { languages[it] ?: it },
                 o.optBoolean("source_video"), o.optBoolean("cover") || singerPicture.isNotEmpty(),
-                singerPicture)
+                singerPicture, Mood.of(o.optJSONObject("mood")))
         }
     }
 }
@@ -140,7 +172,7 @@ class Store(private val root: File) {
     private fun kept(id: String, o: JSONObject) = Kept(id, o.optString("title"), o.optString("artist"),
         o.optDouble("duration", 0.0), o.optBoolean("gone"), File(root, id), o.optLong("saved_at", 0L),
         language = o.optString("language"), video = o.optBoolean("source_video"), cover = o.optBoolean("cover"),
-        singerPicture = o.optString("singer_picture"))
+        singerPicture = o.optString("singer_picture"), mood = Mood.of(o.optJSONObject("mood")))
 
     fun etag(id: String, file: String): String? =
         songsJson().optJSONObject(id)?.optJSONObject("files")?.optString(file)?.takeIf { it.isNotEmpty() }
@@ -156,7 +188,8 @@ class Store(private val root: File) {
     /** A song is now on the phone, with these files (name: ETag). */
     @Synchronized fun saved(id: String, title: String, artist: String, duration: Double,
                             files: Map<String, String>, language: String = "",
-                            video: Boolean = false, cover: Boolean = false, singerPicture: String = "") {
+                            video: Boolean = false, cover: Boolean = false, singerPicture: String = "",
+                            mood: Mood? = null) {
         val next = JSONObject(index.toString())
         val songs = next.optJSONObject("songs") ?: JSONObject().also { next.put("songs", it) }
         val prevSavedAt = songs.optJSONObject(id)?.optLong("saved_at", 0L)?.takeIf { it > 0L }
@@ -164,6 +197,7 @@ class Store(private val root: File) {
             .put("duration", duration).put("saved_at", prevSavedAt ?: System.currentTimeMillis())
             .put("language", language).put("source_video", video).put("cover", cover)
             .put("singer_picture", singerPicture)
+            .apply { if (mood != null) put("mood", mood.toJson()) }
             .put("files", JSONObject(files)))
         write(next)
     }
@@ -193,7 +227,7 @@ class Store(private val root: File) {
 
     /** The ETag of the song list last seen on [site], to ask whether it changed. */
     fun listedEtag(site: String): String? =
-        library.takeIf { it.optString("site") == site && it.optInt("version") == 3 && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+        library.takeIf { it.optString("site") == site && it.optInt("version") == 4 && it.has("songs") }?.optString("etag")?.takeIf { it.isNotEmpty() }
 
     // Keep the original search index and artwork references for the phone player.
     // The car still parses just the small list. A site change invalidates both.
@@ -207,7 +241,7 @@ class Store(private val root: File) {
     /** The website's song list, as just seen. */
     @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>, raw: ByteArray? = null) {
         root.mkdirs()
-        val next = JSONObject().put("version", 3).put("site", site).put("etag", etag ?: "")
+        val next = JSONObject().put("version", 4).put("site", site).put("etag", etag ?: "")
             .put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
         val previous = library.optString("catalog")
         if (raw != null) {
@@ -237,7 +271,8 @@ class Store(private val root: File) {
         merged = listed.map { l ->
             val base = kept[l.id] ?: Kept(l.id, l.title, l.artist, l.duration, gone = false, dir = dir(l.id), pinned = false)
             base.copy(artist = l.artist, md5 = l.md5, language = l.language, video = l.video, cover = l.cover,
-                singerPicture = l.singerPicture.ifEmpty { base.singerPicture })
+                singerPicture = l.singerPicture.ifEmpty { base.singerPicture },
+                mood = l.mood ?: base.mood)
         } + kept.values.filter { it.id !in ids }
         mergedById = merged.associateBy { it.id }
         mergedFor = key

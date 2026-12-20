@@ -114,7 +114,7 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
             if (e is IOException) throw CarError("“$title” was not downloaded: the connection broke. Try again.", e)
             throw e
         }
-        store.saved(id, title, song.artist, song.duration, files, song.language, song.video, song.cover, song.singerPicture)
+        store.saved(id, title, song.artist, song.duration, files, song.language, song.video, song.cover, song.singerPicture, song.mood)
         return changed
     }
 

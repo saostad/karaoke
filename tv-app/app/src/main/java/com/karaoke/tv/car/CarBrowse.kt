@@ -17,6 +17,14 @@ object CarBrowse {
     const val DOWNLOADED = "folder:offline"
     const val ARTIST_PREFIX = "artist:"
     const val CATEGORY = "category:"
+    const val ACTION_DJ = "action:dj"
+    const val ACTION_SURPRISE = "action:surprise"
+    const val ACTION_SHUFFLE_ALL = "action:shuffle:all"
+    const val ACTION_SHUFFLE_OFFLINE = "action:shuffle:offline"
+    const val ACTION_SHUFFLE_ARTIST = "action:shuffle:artist:"
+    const val ACTION_DJ_ARTIST = "action:dj:artist:"
+    const val ACTION_SHUFFLE_CATEGORY = "action:shuffle:category:"
+    const val ACTION_SINGERS = "action:singers"
     private const val TRACK = "track:"
     const val MAX_RECENTS = 50
     private val playlistId = Regex("[a-zA-Z0-9_]+")

@@ -36,11 +36,23 @@ object CarArtCard {
             ((b + m) * 255).toInt().coerceIn(0, 255))
     }
 
-    fun draw(px: Int, seed: String, primaryLabel: String, secondaryLabel: String = "", preferNote: Boolean = false): ByteArray {
+    fun draw(
+        px: Int,
+        seed: String,
+        primaryLabel: String,
+        secondaryLabel: String = "",
+        preferNote: Boolean = false,
+        glyph: String = "",
+    ): ByteArray {
         val size = px.coerceIn(128, 1024)
         val f = size.toFloat()
-        val h1 = CarBrowse.artHue(seed)
-        val h2 = (h1 + 50) % 360
+        val (h1, h2) = when (glyph) {
+            "dj" -> 278 to 326       // electric violet → magenta
+            "surprise" -> 24 to 352  // warm amber → coral
+            "shuffle" -> 196 to 238  // bright cyan → indigo
+            "singer" -> 334 to 282   // rose → royal purple
+            else -> CarBrowse.artHue(seed).let { it to (it + 50) % 360 }
+        }
 
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         try {
@@ -85,20 +97,30 @@ object CarArtCard {
                 color = Color.argb(72, 255, 255, 255)
             })
 
-            val letter = if (preferNote) "" else CarBrowse.monogram(primaryLabel, secondaryLabel)
-            if (letter.isNotEmpty()) {
-                val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = Color.rgb(0xf6, 0xf4, 0xfb)
-                    textSize = f * 0.23f
-                    textAlign = Paint.Align.CENTER
-                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-                    setShadowLayer(f * 0.02f, 0f, f * 0.008f, Color.argb(96, 0, 0, 0))
+            val mode = glyph.ifEmpty { if (preferNote) "note" else "" }
+            when (mode) {
+                "dj" -> drawDjEmblem(c, cx, cy, f * 0.14f)
+                "surprise" -> drawSurpriseEmblem(c, cx, cy, f * 0.14f)
+                "shuffle" -> drawShuffleEmblem(c, cx, cy, f * 0.14f)
+                "singer" -> drawSingerEmblem(c, cx, cy, f * 0.14f)
+                "note" -> drawNoteEmblem(c, cx, cy, f * 0.13f)
+                else -> {
+                    val letter = CarBrowse.monogram(primaryLabel, secondaryLabel)
+                    if (letter.isNotEmpty()) {
+                        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.rgb(0xf6, 0xf4, 0xfb)
+                            textSize = f * 0.23f
+                            textAlign = Paint.Align.CENTER
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setShadowLayer(f * 0.02f, 0f, f * 0.008f, Color.argb(96, 0, 0, 0))
+                        }
+                        val fm = textPaint.fontMetrics
+                        val baseline = cy - (fm.ascent + fm.descent) / 2f
+                        c.drawText(letter, cx, baseline, textPaint)
+                    } else {
+                        drawNoteEmblem(c, cx, cy, f * 0.13f)
+                    }
                 }
-                val fm = textPaint.fontMetrics
-                val baseline = cy - (fm.ascent + fm.descent) / 2f
-                c.drawText(letter, cx, baseline, textPaint)
-            } else {
-                drawNoteEmblem(c, cx, cy, f * 0.13f)
             }
 
             return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
@@ -128,5 +150,99 @@ object CarArtCard {
             close()
         }
         c.drawPath(flag, paint)
+    }
+
+    /** Equalizer bars + sparkle star for DJ Mix cards. */
+    private fun drawDjEmblem(c: Canvas, cx: Float, cy: Float, r: Float) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        val barW = r * 0.28f
+        val gap = r * 0.44f
+        val heights = floatArrayOf(0.55f, 1.05f, 0.72f)
+        for (i in -1..1) {
+            val bx = cx + i * gap
+            val h = r * heights[i + 1]
+            val bottom = cy + r * 0.62f
+            c.drawRoundRect(bx - barW / 2f, bottom - h, bx + barW / 2f, bottom, barW / 2f, barW / 2f, fill)
+        }
+        drawStar(c, cx + r * 0.62f, cy - r * 0.62f, r * 0.32f, fill)
+    }
+
+    /** Four-point sparkle cluster for Surprise me cards. */
+    private fun drawSurpriseEmblem(c: Canvas, cx: Float, cy: Float, r: Float) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        drawStar(c, cx - r * 0.08f, cy + r * 0.05f, r * 0.78f, fill)
+        drawStar(c, cx + r * 0.62f, cy - r * 0.58f, r * 0.34f, fill)
+    }
+
+    private fun drawStar(c: Canvas, x: Float, y: Float, size: Float, paint: Paint) {
+        val inner = size * 0.28f
+        val p = Path().apply {
+            moveTo(x, y - size)
+            lineTo(x + inner, y - inner)
+            lineTo(x + size, y)
+            lineTo(x + inner, y + inner)
+            lineTo(x, y + size)
+            lineTo(x - inner, y + inner)
+            lineTo(x - size, y)
+            lineTo(x - inner, y - inner)
+            close()
+        }
+        c.drawPath(p, paint)
+    }
+
+    /** Crossing shuffle arrows for Shuffle cards. */
+    private fun drawShuffleEmblem(c: Canvas, cx: Float, cy: Float, r: Float) {
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = r * 0.22f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        val left = cx - r * 0.72f
+        val right = cx + r * 0.56f
+        val top = cy - r * 0.45f
+        val bottom = cy + r * 0.45f
+        c.drawPath(Path().apply {
+            moveTo(left, bottom); lineTo(cx - r * 0.18f, bottom); lineTo(cx + r * 0.18f, top); lineTo(right, top)
+        }, stroke)
+        c.drawPath(Path().apply {
+            moveTo(left, top); lineTo(cx - r * 0.18f, top); lineTo(cx + r * 0.18f, bottom); lineTo(right, bottom)
+        }, stroke)
+        // Arrowheads
+        val ah = r * 0.26f
+        c.drawPath(Path().apply {
+            moveTo(right - ah, top - ah * 0.85f); lineTo(right + ah * 0.45f, top); lineTo(right - ah, top + ah * 0.85f)
+        }, stroke)
+        c.drawPath(Path().apply {
+            moveTo(right - ah, bottom - ah * 0.85f); lineTo(right + ah * 0.45f, bottom); lineTo(right - ah, bottom + ah * 0.85f)
+        }, stroke)
+    }
+
+    /** Clean microphone emblem for Pick a singer cards. */
+    private fun drawSingerEmblem(c: Canvas, cx: Float, cy: Float, r: Float) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.STROKE
+            strokeWidth = r * 0.18f
+            strokeCap = Paint.Cap.ROUND
+        }
+        // Mic capsule
+        c.drawRoundRect(cx - r * 0.30f, cy - r * 0.80f, cx + r * 0.30f, cy + r * 0.10f, r * 0.30f, r * 0.30f, fill)
+        // U-cradle
+        c.drawArc(cx - r * 0.56f, cy - r * 0.46f, cx + r * 0.56f, cy + r * 0.38f, 0f, 180f, false, stroke)
+        // Stand + base
+        c.drawLine(cx, cy + r * 0.38f, cx, cy + r * 0.78f, stroke)
+        c.drawLine(cx - r * 0.36f, cy + r * 0.78f, cx + r * 0.36f, cy + r * 0.78f, stroke)
     }
 }

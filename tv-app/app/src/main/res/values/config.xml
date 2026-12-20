@@ -18,6 +18,10 @@
     <integer name="car_art_read_timeout_ms">6000</integer>
     <!-- Generated fallback artwork cards for songs, artists, and categories without a photo (pixels, square). -->
     <integer name="car_art_px">512</integer>
+    <!-- Smart Mood DJ queue settings for Android Auto. -->
+    <integer name="car_dj_queue_size">40</integer>
+    <integer name="car_dj_top_k">8</integer>
+    <integer name="car_dj_artist_gap">4</integer>
     <!-- The singer's voice when a song starts in the car, and each press of Louder/Quieter
          (percent of the original), as on the other screens (static/app.js). -->
     <integer name="car_singer_start">15</integer>

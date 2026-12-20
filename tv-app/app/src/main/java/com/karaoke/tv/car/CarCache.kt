@@ -217,10 +217,10 @@ object CarCache {
 
     /** Cached generated fallback cover card for songs, artists, or categories without a photo. */
     fun artCard(context: Context, kind: String, seed: String, primaryLabel: String,
-                secondaryLabel: String = "", preferNote: Boolean = false): File {
+                secondaryLabel: String = "", preferNote: Boolean = false, glyph: String = ""): File {
         val px = context.resources.getInteger(R.integer.car_art_px)
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("v1|$px|$kind|$seed|$primaryLabel|$secondaryLabel|$preferNote".toByteArray())
+            .digest("v2|$px|$kind|$seed|$primaryLabel|$secondaryLabel|$preferNote|$glyph".toByteArray())
             .joinToString("") { "%02x".format(it) }.take(24)
         val dir = cardsDir(context)
         val file = File(dir, "$digest.jpg")
@@ -230,7 +230,7 @@ object CarCache {
             dir.mkdirs()
             val part = File.createTempFile("card", ".part", dir)
             try {
-                part.writeBytes(CarArtCard.draw(px, seed, primaryLabel, secondaryLabel, preferNote))
+                part.writeBytes(CarArtCard.draw(px, seed, primaryLabel, secondaryLabel, preferNote, glyph))
                 if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
                 return file
             } finally {

@@ -88,6 +88,58 @@ def measure(instrumental: Path, vocals: Path) -> bytes:
     return HEADER.pack(MAGIC, FPS, BANDS, frames) + packed[0].tobytes() + packed[1].tobytes()
 
 
+def mood(data: bytes) -> dict[str, int] | None:
+    """Compact audio vibe profile from a song's levels.bin for mood-matched DJ transitions.
+
+    Keys: e=energy, b=bass, p=percussive punch, h=brightness, v=vocal density (all 0..100),
+    t=estimated tempo in BPM (65..165), r=beat rhythm strength (0..100).
+    """
+    if len(data) < HEADER.size:
+        return None
+    magic, fps, bands, frames = HEADER.unpack_from(data)
+    if magic != MAGIC or fps <= 0 or bands <= 0 or frames < fps:
+        return None
+    need = HEADER.size + 2 * frames * bands
+    if len(data) < need:
+        return None
+    raw = np.frombuffer(data, np.uint8, 2 * frames * bands, HEADER.size)
+    music, voice = raw.reshape(2, frames, bands).astype(np.float32) / 255.0
+    # Ignore quiet intro/outro tails when the song is long enough.
+    trim = frames // 10 if frames >= fps * 10 else 0
+    m = music[trim:frames - trim] if trim else music
+    v = voice[trim:frames - trim] if trim else voice
+    low_end = max(1, min(7, bands))
+    mid_end = max(1, min(12, bands))
+    hi_start = min(bands - 1, max(0, (bands * 18) // 32))
+    energy = float(np.mean(m))
+    bass = float(np.mean(m[:, :low_end]))
+    bright = float(np.mean(m[:, hi_start:]))
+    vocal = float(np.mean(np.max(v, axis=1) > 0.25))
+    low = np.mean(m[:, :mid_end], axis=1)
+    flux = np.maximum(0.0, np.diff(low)) if len(low) > 1 else np.zeros(1, np.float32)
+    punch = float(np.mean(flux) * 18.0)
+    # Tempo & rhythmic steadiness from autocorrelation of low-mid onset flux (65..165 BPM).
+    flux_c = flux - float(np.mean(flux))
+    bpm, rhythm = 100, 0.0
+    min_lag = max(1, int(round(fps * 60.0 / 165.0)))
+    max_lag = min(len(flux_c) - 1, int(round(fps * 60.0 / 65.0)))
+    if max_lag > min_lag:
+        ac = np.correlate(flux_c, flux_c, mode="full")[len(flux_c) - 1:]
+        if ac[0] > 1e-6:
+            seg = ac[min_lag:max_lag + 1]
+            best_lag = min_lag + int(np.argmax(seg))
+            bpm = round(fps * 60.0 / best_lag)
+            rhythm = float(max(0.0, seg.max() / ac[0]))
+    def _clamp(x: float) -> int:
+        return max(0, min(100, round(x * 100)))
+
+    return {
+        "e": _clamp(energy), "b": _clamp(bass), "p": _clamp(punch),
+        "h": _clamp(bright), "v": _clamp(vocal), "t": max(65, min(165, bpm)),
+        "r": _clamp(rhythm),
+    }
+
+
 @dataclass(frozen=True)
 class Scene:
     """What a style draws at one moment."""

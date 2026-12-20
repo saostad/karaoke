@@ -142,7 +142,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
     (sent last, so it never lists a song whose files aren't there yet), and notices about what
     was left out. The music goes as the web player's smaller copies (web_copy), made first
     (progress: done, of total, what)."""
-    from . import search
+    from . import search, visuals
     from .config import WEB_BACKGROUNDS
     from .language import LANGUAGES
     from .service import BACKGROUNDS, ServiceError, singer_key
@@ -165,12 +165,18 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
             continue
         song_files = [File(f"media/{sid}/{p.name}", "audio/mpeg", path=music.get(p, p))
                       for p in stems]
+        song_mood: dict[str, int] | None = None
         try:
+            levels_path = svc.levels(sid)
             files.append(File(f"media/{sid}/levels", "application/octet-stream",
-                              path=svc.levels(sid)))
+                              path=levels_path))
+            song_mood = visuals.mood(levels_path.read_bytes())
         except ServiceError as exc:
             # In the server's log only: Settings lists what can be done something about.
             log.warning("song published without its sound levels: its animation stands still",
+                        extra={"song_id": sid, "fallback": True, "error": str(exc)})
+        except OSError as exc:
+            log.warning("could not extract song mood profile from levels",
                         extra={"song_id": sid, "fallback": True, "error": str(exc)})
         try:
             song_files.append(File(f"media/{sid}/thumb.jpg", "image/jpeg",
@@ -203,6 +209,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
             # and caches songs by it, and sees which songs changed without asking per file.
             "md5": {"song.json" if f.key.startswith("songs/") else f.key.rsplit("/", 1)[-1]: f.md5
                     for f in song_files},
+            **({"mood": song_mood} if song_mood else {}),
         })
     ids = {s["id"] for s in listed}
     _, choices = svc.filter_songs([s for s in ready if s["id"] in ids])

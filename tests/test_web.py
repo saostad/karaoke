@@ -806,3 +806,15 @@ def test_the_web_page_counts_a_play_on_the_website(library):
     assert got["out"] == [{"ok": {}}]
     assert got["sent"] == [{"path": "/played", "type": "application/json",
                             "body": {"id": "rose", "device": "web"}}]
+
+
+def test_catalog_includes_audio_mood_profiles(library):
+    from karaoke import visuals
+
+    _, catalog, _ = published(library)
+    for song in catalog["songs"]:
+        m = song["mood"]
+        assert set(m) == {"e", "b", "p", "h", "v", "t", "r"}
+        assert 65 <= m["t"] <= 165
+        assert all(0 <= m[k] <= 100 for k in ("e", "b", "p", "h", "v", "r"))
+    assert visuals.mood(b"bad") is None

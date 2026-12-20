@@ -51,8 +51,12 @@ class CarService : MediaLibraryService() {
     private lateinit var stems: Stems
     private lateinit var player: LyricsPlayer
     private var session: MediaLibrarySession? = null
+    private var djMode = false
     private val prefs by lazy { getSharedPreferences("car", MODE_PRIVATE) }
     private val step by lazy { resources.getInteger(R.integer.car_singer_step) / 100f }
+    private val djQueueSize by lazy { resources.getInteger(R.integer.car_dj_queue_size) }
+    private val djTopK by lazy { resources.getInteger(R.integer.car_dj_top_k) }
+    private val djArtistGap by lazy { resources.getInteger(R.integer.car_dj_artist_gap) }
     private val main = Handler(Looper.getMainLooper())
     private val asking = Executors.newSingleThreadExecutor() // the website's song list
     private var askedAt = 0L
@@ -109,6 +113,12 @@ class CarService : MediaLibraryService() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem != null) savePlayback(mediaItem.mediaId, 0L, recordHistory = true)
                 counter.restart(mediaItem?.mediaId)
+                if (djMode && mediaItem != null) topUpDjQueue()
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                if (shuffleModeEnabled && djMode) djMode = false
+                session?.setMediaButtonPreferences(buttons())
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -252,20 +262,111 @@ class CarService : MediaLibraryService() {
         }
     }
 
-    // ---------- the singer's voice ----------
+    // ---------- the singer's voice, DJ mode, and shuffle ----------
     private fun buttons(): ImmutableList<CommandButton> {
         val now = (stems.singer * 100).toInt()
+        val shuffling = stems.player.shuffleModeEnabled
         return ImmutableList.of(
+            CommandButton.Builder(if (djMode) CommandButton.ICON_SHUFFLE_STAR else CommandButton.ICON_RADIO)
+                .setSessionCommand(TOGGLE_DJ)
+                .setDisplayName(if (djMode) "DJ: On" else "DJ: Off").build(),
+            CommandButton.Builder(if (shuffling) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF)
+                .setSessionCommand(TOGGLE_SHUFFLE)
+                .setDisplayName(if (shuffling) "Shuffle: On" else "Shuffle: Off").build(),
             CommandButton.Builder(CommandButton.ICON_MINUS).setSessionCommand(QUIETER)
                 .setDisplayName("Singer quieter ($now%)").build(),
             CommandButton.Builder(CommandButton.ICON_PLUS).setSessionCommand(LOUDER)
-                .setDisplayName("Singer louder ($now%)").build())
+                .setDisplayName("Singer louder ($now%)").build(),
+        )
     }
 
     private fun singer(by: Float) {
         stems.setSinger(Math.round((stems.singer + by) * 100) / 100f)
         prefs.edit().putInt("singer", (stems.singer * 100).toInt()).apply()
         session?.setMediaButtonPreferences(buttons())
+    }
+
+    private fun toggleDj() {
+        djMode = !djMode
+        if (djMode) {
+            stems.player.shuffleModeEnabled = false
+            requeueForDj()
+        }
+        session?.setMediaButtonPreferences(buttons())
+    }
+
+    private fun toggleShuffle() {
+        val next = !stems.player.shuffleModeEnabled
+        if (next) djMode = false
+        stems.player.shuffleModeEnabled = next
+        if (next && stems.player.mediaItemCount <= 1) {
+            val all = playableSongs()
+            val curId = stems.player.currentMediaItem?.mediaId
+            val rest = CarDj.shuffleQueue(all.filter { it.id != curId })
+            if (rest.isNotEmpty()) stems.player.addMediaItems(rest.map { item(it) })
+        }
+        session?.setMediaButtonPreferences(buttons())
+    }
+
+    /** Seamlessly replace the upcoming queue after the currently playing song with mood-matched DJ tracks. */
+    private fun requeueForDj() {
+        val p = stems.player
+        val curIdx = p.currentMediaItemIndex
+        val curId = p.currentMediaItem?.mediaId ?: return
+        val all = playableSongs()
+        val seed = all.firstOrNull { it.id == curId } ?: return
+        val upcoming = CarDj.djQueue(seed, all, recentIds(), count = djQueueSize,
+            topK = djTopK, artistGap = djArtistGap, includeSeed = false)
+        if (curIdx + 1 < p.mediaItemCount) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
+        if (upcoming.isNotEmpty()) p.addMediaItems(upcoming.map { item(it) })
+    }
+
+    /** Keep DJ mode flowing endlessly by appending more mood-matched tracks near the end of the queue. */
+    private fun topUpDjQueue() {
+        val p = stems.player
+        val remaining = p.mediaItemCount - 1 - p.currentMediaItemIndex
+        if (remaining >= 5 || p.mediaItemCount == 0) return
+        val lastId = p.getMediaItemAt(p.mediaItemCount - 1).mediaId
+        val all = playableSongs()
+        val seed = all.firstOrNull { it.id == lastId } ?: return
+        val already = (maxOf(0, p.currentMediaItemIndex - 10) until p.mediaItemCount)
+            .map { p.getMediaItemAt(it).mediaId }.toSet()
+        val more = CarDj.djQueue(seed, all, recentIds(), count = djQueueSize,
+            topK = djTopK, artistGap = djArtistGap, excludeIds = already, includeSeed = false)
+            .ifEmpty { CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap, includeSeed = false) }
+        if (more.isNotEmpty()) p.addMediaItems(more.map { item(it) })
+    }
+
+    private fun actionItem(
+        id: String,
+        title: String,
+        subtitle: String,
+        glyph: String,
+        groupTitle: String? = null,
+        browsable: Boolean = false,
+    ): MediaItem = MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder()
+        .setTitle(title)
+        .setSubtitle(subtitle)
+        .setArtworkUri(CarArt.cardUri(this, "action", id, title, glyph = glyph))
+        .setIsPlayable(!browsable)
+        .setIsBrowsable(browsable)
+        .setMediaType(if (browsable) MediaMetadata.MEDIA_TYPE_FOLDER_MIXED else MediaMetadata.MEDIA_TYPE_MUSIC)
+        .setExtras(if (browsable) listExtras(groupTitle) else Bundle().apply {
+            if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
+        })
+        .build()).build()
+
+    private fun quickPlayItems(songs: List<Kept>): List<MediaItem> {
+        if (songs.isEmpty()) return emptyList()
+        val artistsCount = CarBrowse.artists(songs).size
+        return listOf(
+            actionItem(CarBrowse.ACTION_DJ, "DJ Mix", "Matches current mood", "dj", "Quick play"),
+            actionItem(CarBrowse.ACTION_SURPRISE, "Surprise me", "Random song mix", "surprise", "Quick play"),
+            actionItem(CarBrowse.ACTION_SHUFFLE_ALL, "Shuffle all",
+                if (songs.size == 1) "1 song" else "${songs.size} songs", "shuffle", "Quick play"),
+            actionItem(CarBrowse.ACTION_SINGERS, "Pick a singer",
+                if (artistsCount == 1) "1 singer" else "$artistsCount singers", "singer", "Quick play", browsable = true),
+        )
     }
 
     // ---------- what the car lists ----------
@@ -390,8 +491,6 @@ class CarService : MediaLibraryService() {
             .build()).build()
     }
 
-    private fun songs(): List<MediaItem> = playableSongs().map { item(it) }
-
     private fun find(query: String): List<MediaItem> {
         val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         return playableSongs().filter { k -> words.all { w -> "${k.title} ${k.artist}".lowercase().contains(w) } }.map { item(it) }
@@ -414,12 +513,14 @@ class CarService : MediaLibraryService() {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
             MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
-                    .buildUpon().add(LOUDER).add(QUIETER).build())
+                    .buildUpon().add(TOGGLE_DJ).add(TOGGLE_SHUFFLE).add(LOUDER).add(QUIETER).build())
                 .build()
 
         override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                                      command: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
             when (command) {
+                TOGGLE_DJ -> toggleDj()
+                TOGGLE_SHUFFLE -> toggleShuffle()
                 LOUDER -> singer(step)
                 QUIETER -> singer(-step)
                 else -> return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
@@ -443,28 +544,50 @@ class CarService : MediaLibraryService() {
                     if (plan != null) listOf(item(plan.songs[plan.startIndex])) else emptyList()
                 }
                 parentId == CarBrowse.TAB_HOME -> {
-                    val rows = categories()
+                    val all = playableSongs()
+                    val rows = categories(all)
                     val daily = rows.firstOrNull()
                     previousFolders = rows.drop(1).map { CarBrowse.CATEGORY + it.key }.toSet()
                     val usedArt = mutableSetOf<String>()
                     daily?.songs.orEmpty().map { item(it, daily?.title, CarBrowse.selection("picks", it.id)) } +
+                        quickPlayItems(all) +
                         rows.drop(1).map { categoryItem(it, usedArt) }
                 }
+                parentId == CarBrowse.ACTION_SINGERS ->
+                    CarBrowse.artists(playableSongs()).map(::artistItem)
                 parentId.startsWith(CarBrowse.CATEGORY) -> {
                     val key = parentId.removePrefix(CarBrowse.CATEGORY)
-                    categories().firstOrNull { it.key == key }?.songs.orEmpty()
-                        .map { item(it, mediaId = CarBrowse.selection(key, it.id)) }
+                    val row = categories().firstOrNull { it.key == key }
+                    val list = row?.songs.orEmpty()
+                    val header = if (row != null && list.size >= 3) listOf(
+                        actionItem(CarBrowse.ACTION_SHUFFLE_CATEGORY + key, "Shuffle ${row.title}", "${list.size} songs", "shuffle")
+                    ) else emptyList()
+                    header + list.map { item(it, mediaId = CarBrowse.selection(key, it.id)) }
                 }
                 parentId == CarBrowse.TAB_RECENTS ->
                     CarBrowse.recents(playableSongs(), recentIds()).map { item(it) }
                 parentId == CarBrowse.TAB_ARTISTS ->
                     CarBrowse.artists(playableSongs()).map(::artistItem)
-                parentId.startsWith(CarBrowse.ARTIST_PREFIX) ->
-                    CarBrowse.artistSongs(playableSongs(), parentId).map { item(it) }
+                parentId.startsWith(CarBrowse.ARTIST_PREFIX) -> {
+                    val all = playableSongs()
+                    val group = CarBrowse.artists(all).firstOrNull { it.id == parentId }
+                    val list = group?.songs.orEmpty()
+                    val header = if (group != null && list.size >= 3) listOf(
+                        actionItem(CarBrowse.ACTION_SHUFFLE_ARTIST + group.id, "Shuffle ${group.name}", "${list.size} songs", "shuffle"),
+                        actionItem(CarBrowse.ACTION_DJ_ARTIST + group.id, "DJ from ${group.name}", "Similar mood radio", "dj"),
+                    ) else emptyList()
+                    header + list.map { item(it) }
+                }
                 parentId == CarBrowse.TAB_LIBRARY ->
                     listOf(downloadedFolder(offlineSongs())) +
                         CarBrowse.libraryAlphabetical(playableSongs()).map { item(it) }
-                parentId == CarBrowse.DOWNLOADED -> offlineSongs().map { item(it) }
+                parentId == CarBrowse.DOWNLOADED -> {
+                    val list = offlineSongs()
+                    val header = if (list.size >= 3) listOf(
+                        actionItem(CarBrowse.ACTION_SHUFFLE_OFFLINE, "Shuffle offline songs", "${list.size} songs", "shuffle")
+                    ) else emptyList()
+                    header + list.map { item(it) }
+                }
                 else -> return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
             }
             return Futures.immediateFuture(LibraryResult.ofItemList(paginate(children, page, pageSize), params))
@@ -472,6 +595,7 @@ class CarService : MediaLibraryService() {
 
         override fun onGetItem(session: MediaLibrarySession, browser: MediaSession.ControllerInfo, mediaId: String): ListenableFuture<LibraryResult<MediaItem>> {
             val found = tabs().firstOrNull { it.mediaId == mediaId }
+                ?: quickPlayItems(playableSongs()).firstOrNull { it.mediaId == mediaId }
                 ?: store.find(CarBrowse.songId(mediaId))?.let { item(it, mediaId = mediaId) }
                 ?: categories().firstOrNull { CarBrowse.CATEGORY + it.key == mediaId }?.let { categoryItem(it) }
             return Futures.immediateFuture(found?.let { LibraryResult.ofItem(it, null) }
@@ -498,25 +622,101 @@ class CarService : MediaLibraryService() {
                 plan.songs.map { item(it) }, plan.startIndex, plan.positionMs))
         }
 
-        /** A song picked in the car (or asked for by voice): play the list from it on. */
+        /** A song picked in the car (or asked for by voice), or a DJ/Shuffle/Surprise action. */
         override fun onSetMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
                                      mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val asked = mediaItems.singleOrNull()
-            val selected = asked?.mediaId?.takeIf(CarBrowse::isSelection)
-            val all = selected?.let { CarBrowse.queue(it, categories()) }?.map { item(it) } ?: songs()
+            val askedId = asked?.mediaId
+            if (askedId != null) {
+                resolveAction(askedId)?.let { return Futures.immediateFuture(it) }
+            }
+            val selected = askedId?.takeIf(CarBrowse::isSelection)
+            val all = playableSongs()
             val query = asked?.requestMetadata?.searchQuery
             val wanted = when {
-                query != null -> find(query).firstOrNull()?.mediaId ?: all.firstOrNull()?.mediaId // "play some karaoke"
-                asked != null -> CarBrowse.songId(asked.mediaId)
+                query != null -> find(query).firstOrNull()?.mediaId ?: all.firstOrNull()?.id // "play some karaoke"
+                askedId != null -> CarBrowse.songId(askedId)
                 else -> null
             }
-            if (wanted != null && all.any { it.mediaId == wanted }) {
-                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(all, all.indexOfFirst { it.mediaId == wanted }, C.TIME_UNSET))
+            if (wanted != null && djMode) {
+                val seed = all.firstOrNull { it.id == wanted }
+                if (seed != null) {
+                    val queue = CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                    return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(queue.map { item(it) }, 0, C.TIME_UNSET))
+                }
+            }
+            val queue = selected?.let { CarBrowse.queue(it, categories(all)) }?.map { item(it) } ?: all.map { item(it) }
+            if (wanted != null && queue.any { it.mediaId == wanted }) {
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(queue, queue.indexOfFirst { it.mediaId == wanted }, C.TIME_UNSET))
             }
             val resolved = mediaItems.mapNotNull { store.find(CarBrowse.songId(it.mediaId))?.let { k -> item(k) } }
             if (resolved.isEmpty()) Log.e(LOG, "the car asked for songs that are not on the phone or the website: ${mediaItems.map { it.mediaId }}")
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(resolved, 0, startPositionMs))
+        }
+
+        private fun resolveAction(id: String): MediaSession.MediaItemsWithStartPosition? {
+            val all = playableSongs()
+            if (all.isEmpty()) return null
+            val list: List<Kept> = when {
+                id == CarBrowse.ACTION_DJ -> {
+                    djMode = true
+                    stems.player.shuffleModeEnabled = false
+                    session?.setMediaButtonPreferences(buttons())
+                    val curId = stems.player.currentMediaItem?.mediaId ?: prefs.getString(PREF_LAST_SONG, null)
+                    val cur = all.firstOrNull { it.id == curId }
+                    if (cur != null && stems.player.isPlaying) {
+                        CarDj.djQueue(cur, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap, includeSeed = false)
+                            .ifEmpty { listOf(cur) }
+                    } else {
+                        val seed = cur ?: all.random()
+                        CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                    }
+                }
+                id == CarBrowse.ACTION_SURPRISE -> {
+                    djMode = false
+                    stems.player.shuffleModeEnabled = false
+                    session?.setMediaButtonPreferences(buttons())
+                    CarDj.surpriseQueue(all, recentIds())
+                }
+                id == CarBrowse.ACTION_SHUFFLE_ALL -> {
+                    djMode = false
+                    stems.player.shuffleModeEnabled = true
+                    session?.setMediaButtonPreferences(buttons())
+                    CarDj.shuffleQueue(all)
+                }
+                id == CarBrowse.ACTION_SHUFFLE_OFFLINE -> {
+                    djMode = false
+                    stems.player.shuffleModeEnabled = true
+                    session?.setMediaButtonPreferences(buttons())
+                    CarDj.shuffleQueue(offlineSongs())
+                }
+                id.startsWith(CarBrowse.ACTION_SHUFFLE_ARTIST) -> {
+                    djMode = false
+                    stems.player.shuffleModeEnabled = true
+                    session?.setMediaButtonPreferences(buttons())
+                    val artistId = id.removePrefix(CarBrowse.ACTION_SHUFFLE_ARTIST)
+                    CarDj.shuffleQueue(CarBrowse.artistSongs(all, artistId))
+                }
+                id.startsWith(CarBrowse.ACTION_DJ_ARTIST) -> {
+                    djMode = true
+                    stems.player.shuffleModeEnabled = false
+                    session?.setMediaButtonPreferences(buttons())
+                    val artistId = id.removePrefix(CarBrowse.ACTION_DJ_ARTIST)
+                    val seed = CarBrowse.artistSongs(all, artistId).randomOrNull() ?: return null
+                    CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                }
+                id.startsWith(CarBrowse.ACTION_SHUFFLE_CATEGORY) -> {
+                    djMode = false
+                    stems.player.shuffleModeEnabled = true
+                    session?.setMediaButtonPreferences(buttons())
+                    val key = id.removePrefix(CarBrowse.ACTION_SHUFFLE_CATEGORY)
+                    CarDj.shuffleQueue(categories(all).firstOrNull { it.key == key }?.songs.orEmpty())
+                }
+                else -> return null
+            }
+            if (list.isEmpty()) return null
+            return MediaSession.MediaItemsWithStartPosition(list.map { item(it) }, 0, C.TIME_UNSET)
         }
 
         override fun onAddMediaItems(session: MediaSession, controller: MediaSession.ControllerInfo,
@@ -536,6 +736,8 @@ class CarService : MediaLibraryService() {
         // MediaDescriptionCompat.EXTRA_DOWNLOAD_STATUS / STATUS_DOWNLOADED: the car shows a "downloaded" mark.
         const val EXTRA_DOWNLOAD_STATUS = "android.media.extra.DOWNLOAD_STATUS"
         const val STATUS_DOWNLOADED = 2L
+        val TOGGLE_DJ = SessionCommand("car.dj", Bundle.EMPTY)
+        val TOGGLE_SHUFFLE = SessionCommand("car.shuffle", Bundle.EMPTY)
         val LOUDER = SessionCommand("singer.louder", Bundle.EMPTY)
         val QUIETER = SessionCommand("singer.quieter", Bundle.EMPTY)
     }
@@ -562,6 +764,7 @@ class CarArt : ContentProvider() {
                 ctx, segments[1], segments[2],
                 primaryLabel = uri.getQueryParameter("label").orEmpty(),
                 preferNote = uri.getQueryParameter("note") == "1",
+                glyph = uri.getQueryParameter("g").orEmpty(),
             )
             else -> throw FileNotFoundException(uri.toString())
         }
@@ -621,10 +824,14 @@ class CarArt : ContentProvider() {
             .appendQueryParameter("label", label)
             .build()
 
-        fun cardUri(context: Context, kind: String, key: String, label: String, preferNote: Boolean = false): Uri =
+        fun cardUri(context: Context, kind: String, key: String, label: String,
+                    preferNote: Boolean = false, glyph: String = ""): Uri =
             base(context).appendPath("card").appendPath(kind).appendPath(key)
                 .appendQueryParameter("label", label)
-                .apply { if (preferNote) appendQueryParameter("note", "1") }
+                .apply {
+                    if (preferNote) appendQueryParameter("note", "1")
+                    if (glyph.isNotEmpty()) appendQueryParameter("g", glyph)
+                }
                 .build()
     }
 }

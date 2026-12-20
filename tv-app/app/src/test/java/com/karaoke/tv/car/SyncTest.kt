@@ -232,19 +232,23 @@ class SyncTest {
         assertFalse(Sync.sameFile("\"abc\"", "abd"))
     }
 
-    @Test fun singerPictureIsPersistedValidatedAndUpgradesFromVersion2Cache() {
+    @Test fun singerPictureAndMoodArePersistedValidatedAndUpgradeFromOlderCache() {
         site.files["/catalog.json"] = """{"songs":[
-            {"id":"ab12","title":"Man Amadeam","artist":"Googoosh","duration":200,"singer_picture":"/singers/032e0f48cb46-a3a960.jpg"},
+            {"id":"ab12","title":"Man Amadeam","artist":"Googoosh","duration":200,
+             "singer_picture":"/singers/032e0f48cb46-a3a960.jpg",
+             "mood":{"e":74,"b":82,"p":19,"h":70,"v":85,"t":82,"r":33}},
             {"id":"cd34","title":"Bad Path","artist":"Test","duration":100,"singer_picture":"/../etc/passwd"}]}"""
-        // Simulate an older version-2 library.json on disk: listedEtag returns null so it re-fetches once.
-        File(root, "library.json").writeText("""{"version":2,"site":"$SITE","etag":"\"old\"","songs":[]}""")
+        // Simulate an older version-3 library.json on disk: listedEtag returns null so it re-fetches once.
+        File(root, "library.json").writeText("""{"version":3,"site":"$SITE","etag":"\"old\"","songs":[]}""")
         store.setSite(SITE, null)
         assertNull(Store(root).listedEtag(SITE))
 
         assertTrue(sync.refresh(SITE))
         val restored = Store(root).library().associateBy { it.id }
         assertEquals("/singers/032e0f48cb46-a3a960.jpg", restored.getValue("ab12").singerPicture)
+        assertEquals(Mood(74, 82, 19, 70, 85, 82, 33), restored.getValue("ab12").mood)
         assertEquals("", restored.getValue("cd34").singerPicture)
+        assertEquals(null, restored.getValue("cd34").mood)
     }
 
     private companion object { const val SITE = "https://karaoke.example.com" }
