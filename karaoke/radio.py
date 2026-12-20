@@ -1,0 +1,502 @@
+"""The radio's presenter: what is said between two songs, spoken beforehand.
+
+Radio (static/radio.js) plays songs one after another like DJ Mix. When a song's last line is
+sung, a presenter talks over its end: what it was, the station's name, the time, the weather, the
+owner's own messages, what comes next. Every sentence is a short sound file, made once here by a
+text-to-speech service on this computer (Smart Voices, https://github.com/saostad/smart-voices)
+and named by what is said and by which voice (clip_name), so a changed station name, song title
+or voice makes only what it changes. web.py publishes them with the songs, so the radio also
+talks on the web player and in the phone app, with this computer off.
+
+Only names that are sure to be said right are said: a singer's Persian spelling comes from
+radio_names.json and Settings → Radio; a title is left out when it has a website or both
+alphabets in it. A song with nothing sure to say gets none of its own sentences.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import re
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+if TYPE_CHECKING:
+    from .service import Service
+
+log = logging.getLogger(__name__)
+
+NAMES_FILE = Path(__file__).with_name("radio_names.json")
+CLIP = re.compile(r"[0-9a-f]{16}\.mp3")
+MADE = 1  # changes how the clips sound: one more, and all are made again
+KBPS = 64
+LEVEL = 10 ** (-17 / 20)  # each clip's loudness (RMS): the presenter doesn't jump up and down
+FOLLOW, PERSIAN, ENGLISH = "follow the song", "Persian", "English"
+LANGUAGES = (FOLLOW, PERSIAN, ENGLISH)
+TEMPERATURES = range(-30, 121)  # °C in the cold, °F in the heat
+MINUTES = 5  # the time is said to the nearest five minutes
+PARTS = ("morning", "noon", "afternoon", "evening", "night")
+SKY = ("clear-day", "clear-night", "partly", "cloudy", "fog", "rain", "snow", "thunder")
+
+_ARABIC = re.compile(r"[\u0600-\u06ff]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+# ---------- numbers as words -----------------------------------------------------------------
+_FA = ("صفر یک دو سه چهار پنج شش هفت هشت نه ده یازده دوازده سیزده چهارده پانزده شانزده هفده "
+       "هجده نوزده").split()
+_FA_TENS = "_ _ بیست سی چهل پنجاه شصت هفتاد هشتاد نود".split()
+_EN = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+       "fifteen sixteen seventeen eighteen nineteen").split()
+_EN_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def fa_number(n: int) -> str:
+    if n < 20:
+        return _FA[n]
+    if n < 100:
+        return _FA_TENS[n // 10] + (f" و {_FA[n % 10]}" if n % 10 else "")
+    return "صد" + (f" و {fa_number(n - 100)}" if n > 100 else "")
+
+
+def en_number(n: int) -> str:
+    if n < 20:
+        return _EN[n]
+    if n < 100:
+        return _EN_TENS[n // 10] + (f"-{_EN[n % 10]}" if n % 10 else "")
+    return "a hundred" + (f" and {en_number(n - 100)}" if n > 100 else "")
+
+
+def fa_time(hour: int, minute: int) -> str:
+    part = {0: "", 15: " و ربع", 30: " و نیم"}.get(minute, f" و {fa_number(minute)} دقیقه")
+    return f"ساعت {fa_number(hour)}{part} است."
+
+
+def en_time(hour: int, minute: int) -> str:
+    if minute == 0:
+        return f"It's {en_number(hour)} o'clock."
+    said = {15: "quarter", 30: "half", 45: "quarter"}.get(minute) or \
+        en_number(minute if minute < 30 else 60 - minute)
+    if minute <= 30:
+        return f"It's {said} past {en_number(hour)}."
+    return f"It's {said} to {en_number(hour % 12 + 1)}."
+
+
+# ---------- what is said ---------------------------------------------------------------------
+@dataclass(frozen=True)
+class Line:
+    lang: str  # fa | en
+    text: str
+
+
+def station(lang: str, settings: Any) -> str:
+    return (settings["radio_name_fa"] if lang == "fa" else settings["radio_name"]).strip()
+
+
+def general(lang: str, settings: Any) -> dict[str, Any]:
+    """The sentences for any song: {what: [text] or {when: text}}."""
+    st = station(lang, settings)
+    times = [(h, m) for h in range(1, 13) for m in range(0, 60, MINUTES)]
+    if lang == "fa":
+        return {
+            "ident": [f"شما به {st} گوش می‌دهید.",
+                      f"اینجا {st} است. موسیقی، در تمام ساعت‌های شب و روز.",
+                      f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
+                      f"همراه ما باشید، با موسیقی، در {st}."],
+            "hello": {"morning": f"صبح شما بخیر. اینجا {st} است.",
+                      "noon": f"ظهر شما بخیر. به {st} گوش می‌دهید.",
+                      "afternoon": f"عصر شما بخیر. به {st} گوش می‌دهید.",
+                      "evening": f"شب شما بخیر. اینجا {st} است.",
+                      "night": f"اگر هنوز بیدارید، {st} همراه شماست."},
+            "next": ["برویم سراغ آهنگ بعدی.", "و حالا، یک آهنگ دیگر."],
+            "time": {f"{h}:{m:02}": fa_time(h, m) for h, m in times},
+            "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
+                    "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
+                    "fog": "هوا مه‌آلود است.", "rain": "هوا بارانی است.",
+                    "snow": "هوا برفی است.", "thunder": "هوا توفانی است، با رعد و برق."},
+            "temp": {str(n): f"دما حدود {fa_number(abs(n))} درجه{' زیر صفر' if n < 0 else ''} است."
+                     for n in TEMPERATURES},
+        }
+    return {
+        "ident": [f"You're listening to {st}.", f"This is {st}. Music, twenty-four hours a day.",
+                  f"You're with {st}, all day and all night.", f"Stay with us, here on {st}.",
+                  f"{st}. The songs you love, one after another."],
+        "hello": {"morning": f"Good morning! This is {st}.",
+                  "noon": f"Good day to you. You're listening to {st}.",
+                  "afternoon": f"Good afternoon! You're listening to {st}.",
+                  "evening": f"Good evening! This is {st}.",
+                  "night": f"Still awake? So are we. This is {st}."},
+        "next": ["Let's go on with the next song.", "And now, another song."],
+        "time": {f"{h}:{m:02}": en_time(h, m) for h, m in times},
+        "sky": {"clear-day": "It's sunny outside.", "clear-night": "The sky is clear tonight.",
+                "partly": "It's partly cloudy outside.", "cloudy": "It's cloudy outside.",
+                "fog": "It's foggy out there.", "rain": "It's raining outside.",
+                "snow": "It's snowing outside.", "thunder": "There are thunderstorms around."},
+        "temp": {str(n): f"It's about {en_number(abs(n))} degrees"
+                         f"{' below zero' if n < 0 else ''}." for n in TEMPERATURES},
+    }
+
+
+@cache
+def _known_names() -> dict[str, str]:
+    from .service import singer_key
+    return {singer_key(k): v for k, v in json.loads(NAMES_FILE.read_text("utf-8")).items()}
+
+
+def persian_names(settings: Any) -> dict[str, str]:
+    """{service.singer_key: how the name is written in Persian}: the known ones, and the owner's
+    ("Ebi = ابی", one a line)."""
+    from .service import singer_key
+    own = (ln.split("=", 1) for ln in settings["radio_names"].splitlines() if "=" in ln)
+    return _known_names() | {singer_key(k): v.strip() for k, v in own if v.strip()}
+
+
+_TOGETHER = re.compile(r"\s*(?:&|\band\b|\bfeat\b\.?|\bft\b\.?|,)\s*", re.I)
+
+
+def said_singer(artist: str | None, lang: str, sung_in: str | None, names: dict[str, str]) -> str:
+    """The singer's name to say in lang, or "" when it isn't sure how."""
+    from .service import singer_key, singer_name
+    name = singer_name(artist)
+    if not name:
+        return ""
+    if lang == "fa":
+        if _ARABIC.search(name) and not _LATIN.search(name):
+            return name
+        whole = names.get(singer_key(name))
+        each = [names.get(singer_key(p)) for p in _TOGETHER.split(name) if p.strip()]
+        return whole or (" و ".join(each) if each and all(each) else "")
+    known = all(singer_key(p) in names for p in _TOGETHER.split(name) if p.strip())
+    latin = re.fullmatch(r"[^\W\d_]+(?:[ .'’&-]+[^\W\d_]+)*\.?", name) and not _ARABIC.search(name)
+    return re.sub(r"\s*&\s*", " and ", name) if latin and (known or sung_in != "fa") else ""
+
+
+def said_title(title: str, lang: str, sung_in: str | None, most: int) -> str:
+    """The song's title to say in lang, or "": one alphabet, no website, and not too long."""
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title).split("|")[0]
+    text = re.sub(r"\s+", " ", text).strip(" -–—~")
+    if not text or len(text) > most:
+        return ""
+    if lang == "fa":
+        return text if re.fullmatch(r"[\u0600-\u06ff\u200c\s،]+", text) else ""
+    if sung_in == "fa":
+        return ""  # Persian words in Latin letters: an English voice gets them wrong
+    return text if re.fullmatch(r"[^\W\d_]+(?:[ ,'’!?-]+[^\W\d_]+)*[!?]?", text) and \
+        _LATIN.search(text) and not _ARABIC.search(text) else ""
+
+
+def language_for(sung_in: str | None, settings: Any) -> str:
+    choice = settings["radio_language"]
+    if choice == FOLLOW:
+        return "fa" if sung_in == "fa" else "en"
+    return "fa" if choice == PERSIAN else "en"
+
+
+def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
+               names: dict[str, str]) -> dict[str, Line]:
+    """{"out": said after the song, "next": said before it}; {} when there is nothing sure."""
+    lang = language_for(sung_in, settings)
+    who = said_singer(song["artist"], lang, sung_in, names)
+    what = said_title(song["title"], lang, sung_in, settings["radio_title_letters"])
+    if who and what == who:
+        what = ""
+    if not who:
+        return {}
+    if lang == "fa":
+        ways = [(f"این «{what}» بود، با صدای {who}.", f"حالا گوش می‌کنیم به «{what}»، از {who}."),
+                (f"«{what}» را شنیدید، از {who}.", f"و حالا {who}، با «{what}».")] if what else \
+            [(f"این آهنگ از {who} بود.", f"حالا گوش می‌کنیم به آهنگی از {who}."),
+             (f"از {who} شنیدید.", f"و حالا، {who}.")]
+    else:
+        ways = [(f"That was {who}, with {what}.", f"Next up: {what}, by {who}."),
+                (f"You just heard {what}, by {who}.", f"And now, {who}, with {what}.")] if what \
+            else [(f"That was {who}.", f"Next up: {who}."),
+                  (f"You just heard {who}.", f"And now, {who}.")]
+    out, nxt = ways[int(hashlib.md5(song["id"].encode()).hexdigest(), 16) % len(ways)]
+    return {"out": Line(lang, out), "next": Line(lang, nxt)}
+
+
+def messages(settings: Any) -> list[Line]:
+    """The owner's own, one a line, each in the language it is written in."""
+    return [Line("fa" if _ARABIC.search(t) else "en", t)
+            for t in (ln.strip() for ln in settings["radio_messages"].splitlines()) if t]
+
+
+# ---------- the clips ------------------------------------------------------------------------
+def voice_of(lang: str, settings: Any) -> dict[str, str]:
+    if lang == "fa":
+        return {"voice": settings["radio_voice_fa"]}
+    return {"model": settings["radio_model_en"], "voice": settings["radio_voice_en"]}
+
+
+def clip_name(line: Line, settings: Any) -> str:
+    what = [MADE, line.lang, line.text, voice_of(line.lang, settings), settings["radio_speed"]]
+    return hashlib.md5(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16] + ".mp3"
+
+
+CHIME = f"{hashlib.md5(f'chime {MADE}'.encode()).hexdigest()[:16]}.mp3"
+
+
+@dataclass
+class Plan:
+    """Everything to say: clips, by name (the most needed first), and the manifest's shape with
+    names in it."""
+
+    clips: dict[str, Line | None]  # None: the chime
+    langs: dict[str, dict[str, Any]]
+    messages: list[str]
+    songs: dict[str, dict[str, str]]
+
+
+def plan(svc: Service) -> Plan:
+    s = svc.settings
+    out = Plan({CHIME: None}, {}, [], {})
+
+    def add(line: Line) -> str:
+        name = clip_name(line, s)
+        out.clips.setdefault(name, line)
+        return name
+
+    for lang in {FOLLOW: ("fa", "en"), PERSIAN: ("fa",), ENGLISH: ("en",)}[s["radio_language"]]:
+        out.langs[lang] = {
+            k: [add(Line(lang, t)) for t in v] if isinstance(v, list)
+            else {at: add(Line(lang, t)) for at, t in v.items()}
+            for k, v in general(lang, s).items()}
+    out.messages = [add(m) for m in messages(s)]
+    names = persian_names(s)
+    for song in svc.db.songs():
+        if song["status"] != "ready":
+            continue
+        sung_in = svc.language_of(song)
+        out.songs[song["id"]] = {"lang": language_for(sung_in, s)} | {
+            k: add(line) for k, line in song_lines(song, sung_in, s, names).items()}
+    return out
+
+
+def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
+    """What static/radio.js needs: the clips there are (a sentence not spoken yet is left out).
+    ids: only these songs."""
+    if not svc.settings["radio_on"]:
+        return {"on": False, "langs": {}, "messages": [], "songs": {}}
+    p, have = plan(svc), made(svc)
+
+    def there(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: x for k, x in v.items() if x in have}
+        return [x for x in v if x in have]
+
+    return {
+        "on": True, "chime": CHIME if CHIME in have else None,
+        "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
+        "messages": there(p.messages),
+        "songs": {sid: {k: v for k, v in x.items() if k == "lang" or v in have}
+                  for sid, x in p.songs.items() if ids is None or sid in ids},
+    }
+
+
+def named(value: Any) -> Iterator[str]:
+    """The clips a manifest names."""
+    if isinstance(value, dict):
+        value = value.values()
+    if isinstance(value, str):
+        if CLIP.fullmatch(value):
+            yield value
+    elif not isinstance(value, (bool, int, type(None))):
+        for v in value:
+            yield from named(v)
+
+
+def made(svc: Service) -> set[str]:
+    return {p.name for p in svc.radio_dir.glob("*.mp3") if CLIP.fullmatch(p.name)}
+
+
+class VoiceError(Exception):
+    """The presenter can't speak now; the message is for the user."""
+
+
+class Refused(Exception):
+    """This sentence can't be spoken; others can."""
+
+
+def speak(line: Line, settings: Any) -> bytes:
+    """The sentence as a WAV file, from Smart Voices (its README: HTTP API)."""
+    url = settings["radio_voice_url"].rstrip("/")
+    ask = {"text": line.text, "language": line.lang, "format": "wav", "input": "plain",
+           "speed": settings["radio_speed"], **voice_of(line.lang, settings)}
+    req = urllib.request.Request(f"{url}/v1/speak", json.dumps(ask).encode(),
+                                 {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=settings["radio_voice_timeout"]) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            said = str(json.loads(exc.read())["error"]["message"])
+        except (ValueError, KeyError, TypeError, OSError):
+            said = f"error {exc.code}"
+        if exc.code == 422:
+            raise Refused(said) from exc
+        raise VoiceError(f"Smart Voices can't speak: {said}") from exc
+    except (OSError, ValueError) as exc:
+        raise VoiceError("Smart Voices doesn't answer. Open it on this computer and turn on its "
+                         "HTTP server, or correct its address below.") from exc
+
+
+def chime(rate: int = 44100) -> np.ndarray:
+    """Three soft bells going up, before the presenter speaks."""
+    out = np.zeros(int(rate * 2.0), dtype=np.float32)
+    for k, hz in enumerate((784.0, 1046.5, 1318.5)):
+        t = np.arange(len(out) - (at := int(rate * 0.17 * k))) / rate
+        bell = sum(a * np.sin(2 * np.pi * hz * p * t) * np.exp(-t * d)
+                   for a, p, d in ((1.0, 1.0, 3.2), (0.35, 2.0, 5.0), (0.12, 3.01, 8.0)))
+        out[at:] += (bell * np.minimum(1, t / 0.006)).astype(np.float32)
+    return out * np.linspace(1, 0, len(out), dtype=np.float32)
+
+
+def levelled(sound: np.ndarray, rate: int) -> np.ndarray:
+    """Without the silence around it, as loud as the other clips."""
+    if sound.ndim > 1:
+        sound = sound.mean(axis=1)
+    loud = np.flatnonzero(np.abs(sound) > 0.01)
+    if not len(loud):
+        raise Refused("the voice said nothing")
+    edge = int(rate * 0.04)
+    sound = sound[max(0, loud[0] - edge):loud[-1] + edge * 3]
+    gain = LEVEL / max(float(np.sqrt(np.mean(np.square(sound)))), 1e-6)
+    return np.tanh(sound * gain * 0.9) / 0.9 if np.abs(sound).max() * gain > 0.95 else sound * gain
+
+
+def save(sound: np.ndarray, rate: int, out: Path) -> None:
+    import soundfile as sf
+
+    from . import media
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    wav = out.with_suffix(".wav")
+    try:
+        sf.write(wav, sound, rate, subtype="PCM_16")
+        media.transcode(wav, out, KBPS, 1)
+    finally:
+        wav.unlink(missing_ok=True)
+
+
+class Presenter:
+    """Speaks what is missing, every radio_check_seconds, and drops what is no longer said.
+    status: for Settings → Radio."""
+
+    def __init__(self, svc: Service, voice: Callable[[Line, Any], bytes] = speak) -> None:
+        self.svc, self.voice = svc, voice
+        self.status: dict[str, Any] = {"state": "idle", "done": 0, "total": 0, "error": None}
+        self._refused: set[str] = set()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def make(self, name: str, line: Line | None) -> None:
+        import soundfile as sf
+
+        s, out = self.svc.settings, self.svc.radio_dir / name
+        if line is None:
+            save(levelled(chime(), 44100) * 0.5, 44100, out)
+            return
+        try:
+            sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
+        except sf.LibsndfileError as exc:
+            raise VoiceError("Smart Voices sent a sound that can't be read.") from exc
+        save(levelled(sound, rate), rate, out)
+        of = voice_of(line.lang, s)
+        self.svc.db.add_radio_clip(name, line.lang, line.text, of["voice"],
+                                   of.get("model") or of["voice"])
+
+    def tick(self) -> int:
+        """Speak what is missing; how many sentences it spoke."""
+        from .media import MediaError
+
+        s = self.svc.settings
+        if not s["radio_on"]:
+            self.status = {"state": "off", "done": 0, "total": 0, "error": None}
+            return 0
+        clips = plan(self.svc).clips
+        have, total, spoken, error = made(self.svc), len(clips), 0, None
+        for name, line in clips.items():
+            if self._stop.is_set():
+                break
+            if name in have or name in self._refused:
+                continue
+            self.status = {"state": "speaking", "done": len(have & clips.keys()) + spoken,
+                           "total": total, "error": None}
+            try:
+                self.make(name, line)
+                spoken += 1
+            except Refused as exc:
+                self._refused.add(name)
+                log.warning("the radio presenter leaves a sentence out",
+                            extra={"fallback": True, "language": line.lang, "error": str(exc)})
+            except (VoiceError, MediaError, OSError) as exc:
+                error = str(exc) if isinstance(exc, VoiceError) else \
+                    "The presenter's sound files can't be saved. The log has the details."
+                if error != self.status.get("last"):
+                    log.warning("the radio presenter can't speak now; trying again later",
+                                extra={"fallback": True, "error": str(exc)})
+                break
+        else:
+            for old in have - clips.keys():
+                (self.svc.radio_dir / old).unlink(missing_ok=True)
+                self.svc.db.drop_radio_clip(old)
+        ready = len(made(self.svc) & clips.keys())
+        self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
+                       "error": error, "last": error}
+        self.svc.radio_mark = mark(self.svc)
+        if spoken:
+            log.info("the radio presenter spoke", extra={"sentences": spoken, "ready": ready,
+                                                         "total": total})
+        return spoken
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="radio-presenter", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.svc.settings["radio_check_seconds"]):
+            try:
+                self.tick()
+            except Exception as exc:  # e.g. the library can't be read
+                log.exception("the radio presenter failed", extra={"error": str(exc)})
+                self.status = self.status | {
+                    "state": "error", "error": "The radio presenter stopped unexpectedly. "
+                                               "The log has the details."}
+
+
+def mark(svc: Service) -> str:
+    """Changes when there is another set of clips. Kept in svc.radio_mark, set when the presenter
+    pauses: the website gets a batch once, not every sentence."""
+    return hashlib.md5("".join(sorted(made(svc))).encode()).hexdigest()
+
+
+def weather(svc: Service) -> dict[str, Any]:
+    """The weather where this computer is, from the web player's website (cloudflare/worker.js
+    GET /weather): it sees about where who asks is, so no place has to be set."""
+    from .service import ServiceError
+
+    url = svc.settings["web_url"].rstrip("/")
+    if not url:
+        raise ServiceError("The radio gets the weather from the web player, which isn't set up.",
+                           503)
+    req = urllib.request.Request(f"{url}/weather", headers={"User-Agent": "Karaoke"})
+    try:
+        with urllib.request.urlopen(req, timeout=svc.settings["radio_weather_timeout"]) as resp:
+            return json.loads(resp.read())
+    except (OSError, ValueError) as exc:
+        raise ServiceError("The weather could not be loaded.", 502) from exc

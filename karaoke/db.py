@@ -98,6 +98,15 @@ CREATE TABLE IF NOT EXISTS backgrounds (
     kind TEXT NOT NULL,                      -- picture (JPEG) | loop (silent MP4)
     created_at REAL NOT NULL
 );
+-- What the radio's presenter says (radio.py): a file in data_dir/radio, and who spoke it.
+CREATE TABLE IF NOT EXISTS radio_clips (
+    name TEXT PRIMARY KEY,
+    language TEXT NOT NULL,                  -- fa | en
+    text TEXT NOT NULL,
+    voice TEXT NOT NULL,
+    model TEXT NOT NULL,                     -- the text-to-speech model
+    made_at REAL NOT NULL
+);
 -- A picture of each singer (singers.py), by service.singer_key. picture: a file in
 -- data_dir/singers, NULL = none (found_at says when it was looked for). source: wikipedia |
 -- deezer | own (chosen by the user). free: anyone may share it, so the web player gets it.
@@ -415,6 +424,15 @@ class DB:
         self.write("INSERT OR REPLACE INTO singers (key, name, picture, source, page, free,"
                    " refused, found_at) VALUES (?,?,?,?,?,?,?,?)",
                    (key, name, picture, source, page, int(free), int(refused), time.time()))
+
+    # the radio's presenter --------------------------------------------------------------
+    def add_radio_clip(self, name: str, language: str, text: str, voice: str, model: str) -> None:
+        self.write("INSERT OR REPLACE INTO radio_clips (name, language, text, voice, model,"
+                   " made_at) VALUES (?,?,?,?,?,?)",
+                   (name, language, text, voice, model, time.time()))
+
+    def drop_radio_clip(self, name: str) -> None:
+        self.write("DELETE FROM radio_clips WHERE name=?", (name,))
 
 
 class VersionConflict(Exception):

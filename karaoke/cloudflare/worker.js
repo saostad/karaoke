@@ -6,7 +6,7 @@
 // bucket, unseen by other visitors, until the computer adds or dismisses them. Each song played
 // here or in Android Auto (POST /played) waits there too, until the computer counts it.
 //
-// Bindings (wrangler.jsonc): BUCKET (R2); PUBLISH_KEY (secret).
+// Bindings (wrangler.jsonc): BUCKET (R2); PUBLISH_KEY (secret); WEATHER_SECONDS, WEATHER_TIMEOUT_MS.
 
 const PUBLISH = "/_publish";
 const LIST_PAGE = 1000;  // R2: at most 1000 a call
@@ -14,12 +14,13 @@ const LIST_PAGE = 1000;  // R2: at most 1000 a call
 const problem = (status, error, extra = {}) => Response.json({ error, ...extra }, { status, headers: { "Cache-Control": "no-store" } });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     try {
       if (url.pathname === PUBLISH || url.pathname.startsWith(`${PUBLISH}/`)) return await publish(request, env, url);
       if (url.pathname === "/requests") return await ask(request, env);
       if (url.pathname === "/played") return await played(request, env);
+      if (url.pathname === "/weather") return await weather(request, env, context);
       if (request.method !== "GET" && request.method !== "HEAD") return problem(405, "This website only plays the songs.");
       return await serve(request, env, url);
     } catch (e) {
@@ -29,9 +30,9 @@ export default {
   },
 };
 
-// What is published (karaoke/web.py): the list, each song's lyrics, its files, and the singers'
-// pictures (named as karaoke/singers.py names them).
-const PUBLISHED = /^(catalog\.json|songs\/\w+\.json|media\/\w+\/(instrumental\.mp3|vocals\.mp3|levels|thumb\.jpg)|singers\/[0-9a-f]{12}-[0-9a-f]{6}\.jpg)$/;
+// What is published (karaoke/web.py): the list, each song's lyrics, its files, the singers'
+// pictures (named as karaoke/singers.py names them) and what the radio says (karaoke/radio.py).
+const PUBLISHED = /^(catalog\.json|songs\/\w+\.json|media\/\w+\/(instrumental\.mp3|vocals\.mp3|levels|thumb\.jpg)|singers\/[0-9a-f]{12}-[0-9a-f]{6}\.jpg|radio\/[0-9a-f]{16}\.mp3)$/;
 // The file's key in the bucket: the path without its first "/".
 function keyOf(pathname) {
   const key = pathname.slice(1);
@@ -58,7 +59,7 @@ async function serve(request, env, url) {
   headers.set("ETag", object.httpEtag);
   // Browsers ask each time whether a file changed: a tiny "not modified" answer, so a song or
   // page published again is never played from an old copy.
-  headers.set("Cache-Control", "no-cache");
+  headers.set("Cache-Control", key.startsWith("radio/") ? "public, max-age=31536000, immutable" : "no-cache");
   headers.set("Accept-Ranges", "bytes");
   headers.set("X-Content-Type-Options", "nosniff");
   if (!("body" in object)) {  // a condition was not met
@@ -264,4 +265,44 @@ async function played(request, env) {
   const at = Number.isFinite(asked) && asked <= now && asked > now - 30 * DAY ? Math.round(asked) : now;
   await env.BUCKET.put(`${PLAYS}${at}-${crypto.randomUUID().slice(0, 8)}-${device}-${id}`, "");
   return Response.json({ counted: true }, { status: 201 });
+}
+
+// ---------- the radio's weather ----------
+// WMO weather codes (open-meteo.com/en/docs) → what the presenter can say (karaoke/radio.py SKY).
+function skyOf(code, day) {
+  if (code <= 1) return day ? "clear-day" : "clear-night";
+  if (code === 2) return "partly";
+  if (code === 3) return "cloudy";
+  if (code === 45 || code === 48) return "fog";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "snow";
+  if (code >= 95) return "thunder";
+  return code >= 51 ? "rain" : null;
+}
+const FAHRENHEIT = ["US", "BS", "BZ", "KY", "LR", "PW", "FM", "MH"];
+
+// GET /weather: where who asks is, about (Cloudflare knows the city of an address; nothing is
+// kept or sent on but that place, rounded to some 10 km): {sky, temp, unit}, from Open-Meteo.com.
+async function weather(request, env, context) {
+  if (request.method !== "GET") return problem(405, "Ask for the weather with GET.");
+  const { latitude, longitude, country } = request.cf || {};
+  const lat = Number(latitude), lon = Number(longitude);
+  if (latitude == null || longitude == null || !Number.isFinite(lat) || !Number.isFinite(lon)) return problem(404, "It isn't known where you are.");
+  const unit = FAHRENHEIT.includes(country) ? "fahrenheit" : "celsius";
+  const ask = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(1)}&longitude=${lon.toFixed(1)}&current=temperature_2m,weather_code,is_day&temperature_unit=${unit}`;
+  const cache = caches.default, known = await cache.match(ask);
+  let now = known && await known.json();
+  if (!now) {
+    let res;
+    try { res = await fetch(ask, { signal: AbortSignal.timeout(Number(env.WEATHER_TIMEOUT_MS)) }); } catch (e) {
+      console.error(JSON.stringify({ level: "error", message: "no weather", error: String(e) }));
+      return problem(502, "The weather service did not answer.");
+    }
+    now = res.ok ? (await res.json().catch(() => null))?.current : null;
+    if (!Number.isFinite(now?.temperature_2m)) {
+      console.error(JSON.stringify({ level: "error", message: "no weather", status: res.status }));
+      return problem(502, "The weather service did not answer.");
+    }
+    context.waitUntil(cache.put(ask, Response.json(now, { headers: { "Cache-Control": `public, max-age=${env.WEATHER_SECONDS}` } })));
+  }
+  return Response.json({ sky: skyOf(now.weather_code, now.is_day), temp: Math.round(now.temperature_2m), unit }, { headers: { "Cache-Control": "no-store" } });
 }

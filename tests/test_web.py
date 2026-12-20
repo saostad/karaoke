@@ -504,6 +504,38 @@ def test_what_publishing_sends_the_website_takes(library):
     assert [f.key for f in [*files, catalog] if not pattern.fullmatch(f.key)] == []
 
 
+# ---------- the radio -------------------------------------------------------------------
+
+HERE_NOW = {"latitude": "34.0522", "longitude": "-118.2437", "country": "US"}
+
+
+def test_the_weather_where_the_listener_is():
+    now = {"temperature_2m": 71.6, "weather_code": 63, "is_day": 1}
+    got = worker(weather=[200, {"current": now}], requests=[
+        {"path": "/weather", "cf": HERE_NOW}, {"path": "/weather", "cf": HERE_NOW},
+        {"path": "/weather", "cf": {"country": "US"}}])
+    rain, again, unknown = got["out"]
+    assert json.loads(rain["body"]) == {"sky": "rain", "temp": 72, "unit": "fahrenheit"}
+    assert again["body"] == rain["body"] and unknown["status"] == 404
+    asked, = got["fetched"]  # the second answer was kept
+    assert asked["timed"] and asked["weather"]["temperature_unit"] == "fahrenheit"
+    assert (asked["weather"]["latitude"], asked["weather"]["longitude"]) == ("34.1", "-118.2")
+
+
+@pytest.mark.parametrize("answer", ["offline", [500, {}], [200, {"current": {}}]])
+def test_no_weather_is_an_error_not_made_up(answer):
+    got = worker(weather=answer, requests=[{"path": "/weather", "cf": HERE_NOW}])
+    assert got["out"][0]["status"] == 502
+    assert [x["message"] for x in got["logs"] if x["level"] == "error"] == ["no weather"]
+
+
+def test_the_website_keeps_the_presenters_clips_for_good():
+    got = worker(objects={"radio/0123456789abcdef.mp3": "x"},
+                 requests=[{"path": "/radio/0123456789abcdef.mp3"}, {"path": "/radio/x.mp3"}])
+    assert "immutable" in got["out"][0]["headers"]["cache-control"]
+    assert got["out"][1]["status"] == 404
+
+
 # ---------- song requests ---------------------------------------------------------------
 
 def test_the_list_carries_the_request_rules_and_each_songs_video(library):

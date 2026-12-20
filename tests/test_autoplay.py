@@ -123,7 +123,8 @@ const part = src.slice(at, src.indexOf("function savedOrder", at)) +
 const run = (activePlayer, TV = false) => {
   const session = {};
   const [keepPlayOrder, keepListOrder, playFromList] = new Function(
-    "sessionSet", "TV", "activePlayer", part)((k, v) => { session[k] = v; }, TV, activePlayer);
+    "sessionGet", "sessionSet", "TV", "activePlayer", part)(
+    (k) => session[k] ?? null, (k, v) => { session[k] = v; }, TV, activePlayer);
   keepPlayOrder([{id: "mix"}]);
   keepListOrder([{id: "a"}, {id: "b"}], "party");
   const before = session.playOrder;
@@ -137,3 +138,39 @@ console.log(JSON.stringify([run({}), run(null), run({}, true)]));
     picked = ['["a","b"]', "party"]
     assert json.loads(out.stdout) == [['["mix"]', *picked], ['["a","b"]', *picked],
                                       ['["a","b"]', *picked]]
+
+
+def test_the_page_pausing_and_playing_its_own_sound_is_not_taken_for_the_phones_buttons():
+    """An <audio>'s events come later: a pause and play at once by the page (a song after
+    another) looked like the lock screen's buttons, and the player went on answering itself."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed: cannot run the page's JavaScript")
+    runner = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8").replace(/\r\n/g, "\n");
+const at = src.indexOf("class WebAudioBridge");
+const end = src.indexOf("\nfunction getWebAudioBridge", at);
+const part = src.slice(at, end) + "\nreturn WebAudioBridge;";
+const on = {}, el = { paused: true, style: {}, addEventListener: (e, f) => { on[e] = f; },
+  play: async () => { if (el.paused) { el.paused = false; queueMicrotask(() => on.play()); } },
+  pause: () => { if (!el.paused) { el.paused = true; queueMicrotask(() => on.pause()); } } };
+const Ctx = class { state = "running"; createGain() { return { connect() {} }; }
+  createMediaStreamDestination() { return { stream: {} }; } };
+const Bridge = new Function("window", "navigator", "document", part)(
+  { AudioContext: Ctx }, { userAgent: "", platform: "" },
+  { createElement: () => el, body: { appendChild() {} } });
+const asked = [], bridge = new Bridge();
+bridge.onExternalPause = () => asked.push("pause");
+bridge.onExternalPlay = () => asked.push("play");
+const later = () => new Promise((r) => setImmediate(r));
+(async () => {
+  await bridge.ensurePlaying(); await later();
+  bridge.pause(); await bridge.ensurePlaying(); await later();
+  const own = [...asked];
+  el.pause(); await later(); el.play(); await later();  // the lock screen's
+  console.log(JSON.stringify([own, asked]));
+})();
+"""
+    out = subprocess.run([node, "-e", runner, str(APP_JS)], capture_output=True, text=True,
+                         encoding="utf-8", check=True)
+    assert json.loads(out.stdout) == [[], ["pause", "play"]]

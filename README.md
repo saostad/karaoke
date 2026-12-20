@@ -370,6 +370,20 @@ keeping the same singer apart; while a song plays, the mix comes after it. **Sur
 starts with a song you haven't sung lately, **Shuffle all** mixes everything, and
 **Pick a singer** lists every singer. The first three follow the chip you chose and turn
 Autoplay on. Settings → Display sets how freely DJ Mix picks and how far apart it keeps a singer.
+
+**Dorna Radio** plays the same kind of mix as a radio station, with no end. When the last line
+of a song is sung, the music goes down, a presenter speaks and the next song starts. The
+presenter names the station, the song that was on and the one that comes, and now and then says
+the time, the weather where you are and your own messages: Persian after a Persian song, English
+after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
+name, the messages (one a line) and how often each thing is said are in Settings → Radio.
+
+The voice is made on the computer by [Smart Voices](https://github.com/saostad/smart-voices),
+which has to run there with its Persian (Pocket) and English voices installed; that Persian
+voice is for non-commercial use. Every sentence is spoken once and kept in `~/Karaoke/radio`, so
+the phone and the web player need nothing. A name that may be said wrong is left out. The
+weather comes from [Open-Meteo](https://open-meteo.com/), through the web player. The TV app and
+Android Auto don't have the radio yet.
 **Sing again** uses this device's history. **Recently added** shows the newest songs.
 The category rows and **Rediscover** spread songs and artists across rows. They refresh daily
 and when the app starts. **Shuffle** gives Rediscover a fresh mix on the phone or computer.

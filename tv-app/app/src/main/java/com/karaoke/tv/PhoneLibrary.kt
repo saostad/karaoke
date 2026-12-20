@@ -24,6 +24,7 @@ class PhoneLibrary(private val context: Context) {
         private val MEDIA = Regex("/media/(\\w+)/(instrumental[.]mp3|vocals[.]mp3|thumb[.]jpg|levels)")
         private val SONG = Regex("/songs/(\\w+)[.]json")
         private val SINGER = Regex("/singers/[a-zA-Z0-9_.-]+[.]jpg")
+        private val RADIO = Regex("/radio/([0-9a-f]{16}[.]mp3)")
         private const val AGENT = "Karaoke-Android"
     }
 
@@ -110,9 +111,11 @@ class PhoneLibrary(private val context: Context) {
                     }
                 }
                 SINGER.matches(path) -> if (webCurrent == null) missing() else remote(path, "image/jpeg")
+                path == "/weather" -> remote(path, "application/json")
+                RADIO.matches(path) -> radio(path.substringAfterLast('/')) ?: missing()
                 else -> {
                     val type = when (path) {
-                        "/app.js", "/home.js", "/visuals.js", "/web.js" -> "text/javascript"
+                        "/app.js", "/home.js", "/radio.js", "/visuals.js", "/web.js" -> "text/javascript"
                         "/style.css" -> "text/css"
                         "/icon.svg" -> "image/svg+xml"
                         "/app-icon.png" -> "image/png"
@@ -128,6 +131,25 @@ class PhoneLibrary(private val context: Context) {
             if (!path.endsWith(".jpg")) Log.w("KaraokeTV", "Phone player couldn't read $path: ${e.message}")
             missing()
         }
+    }
+
+    /** What the radio's presenter says: kept on the phone, as another sentence has another name. */
+    private fun radio(name: String): WebResourceResponse? {
+        val dir = File(context.cacheDir, "radio")
+        val kept = File(dir, name)
+        if (!kept.isFile) {
+            if (store.site.isBlank()) return null
+            dir.mkdirs()
+            val part = File.createTempFile("radio", ".part", dir)
+            try {
+                val got = client.get("${store.site}/radio/$name", null) { input ->
+                    part.outputStream().use { input.copyTo(it) }
+                }
+                if (got.status != 200) return null
+                if (!part.renameTo(kept)) throw java.io.IOException("Can't save on this phone (is it full?)")
+            } finally { part.delete() }
+        }
+        return file("audio/mpeg", kept)
     }
 
     private fun remote(path: String, type: String): WebResourceResponse {

@@ -9,5 +9,7 @@
   // The pages; paths that are not one of them (the songs, publishing) go to worker.js.
   "assets": { "directory": "./public" },
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "karaoke-songs" }],
+  // The radio's weather (GET /weather): how long one answer is used, and waited for.
+  "vars": { "WEATHER_SECONDS": "900", "WEATHER_TIMEOUT_MS": "5000" },
   "observability": { "enabled": true }
 }

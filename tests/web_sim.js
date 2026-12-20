@@ -3,7 +3,8 @@
 //     What static/web.js answers for the server, with the published files as the website.
 //   node web_sim.js worker <worker.js> <json: {key, objects: {key: text}, requests: [...], youtube}>
 //     What karaoke/cloudflare/worker.js answers, with a bucket that behaves like R2 and YouTube's
-//     oEmbed answering from youtube: {video: [status, body]} ("offline": no connection).
+//     oEmbed answering from youtube: {video: [status, body]} ("offline": no connection), and
+//     Open-Meteo from weather: [status, body]. A request's cf is what Cloudflare knows of it.
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -99,11 +100,20 @@ if (mode === "worker") {
   if (!crypto.subtle.timingSafeEqual) {  // Workers have it; node doesn't
     crypto.subtle.timingSafeEqual = (a, b) => a.byteLength === b.byteLength && Buffer.from(a).equals(Buffer.from(b));
   }
-  const env = { BUCKET: bucket, ...(data.key && { PUBLISH_KEY: data.key }) };
+  const answers = new Map(), later = [];
+  globalThis.caches = { default: {
+    async match(url) { return answers.get(url)?.clone(); }, async put(url, res) { answers.set(url, res); },
+  } };
+  const env = { BUCKET: bucket, WEATHER_SECONDS: "900", WEATHER_TIMEOUT_MS: "5000", ...(data.key && { PUBLISH_KEY: data.key }) };
   const fetched = [], logs = [], print = console.log;
   for (const level of ["log", "warn", "error"]) console[level] = (line) => logs.push({ level, ...JSON.parse(line) });  // the Worker logs JSON
-  globalThis.fetch = async (url, init = {}) => {  // the Worker's own requests: only YouTube's oEmbed
+  globalThis.fetch = async (url, init = {}) => {  // the Worker's own requests: YouTube's oEmbed, the weather
     const u = new URL(url);
+    if (u.hostname === "api.open-meteo.com") {
+      fetched.push({ weather: Object.fromEntries(u.searchParams), timed: init.signal instanceof AbortSignal });
+      if (data.weather === "offline") throw new TypeError("fetch failed");
+      return new Response(JSON.stringify(data.weather[1]), { status: data.weather[0] });
+    }
     if (u.origin + u.pathname !== "https://www.youtube.com/oembed") throw new Error(`unexpected fetch ${url}`);
     const video = new URL(u.searchParams.get("url")).searchParams.get("v");
     fetched.push({ video, format: u.searchParams.get("format"), timed: init.signal instanceof AbortSignal });
@@ -115,7 +125,9 @@ if (mode === "worker") {
   for (const r of data.requests) {
     const headers = new Headers(r.headers || {});
     if (r.md5 === "auto") headers.set("X-Content-MD5", md5(new TextEncoder().encode(r.body)));
-    const res = await mod.default.fetch(new Request(`https://karaoke.example${r.path}`, { method: r.method || "GET", headers, body: r.body ?? null }), env);
+    const asked = Object.assign(new Request(`https://karaoke.example${r.path}`, { method: r.method || "GET", headers, body: r.body ?? null }), { cf: r.cf });
+    const res = await mod.default.fetch(asked, env, { waitUntil: (p) => later.push(p) });
+    await Promise.all(later);
     const body = r.method === "HEAD" ? "" : await res.text();
     out.push({ status: res.status, headers: Object.fromEntries(res.headers), body });
   }

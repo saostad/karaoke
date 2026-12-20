@@ -56,6 +56,8 @@ class Service:
         self.uploads_dir.mkdir(exist_ok=True)
         self.backgrounds_dir = self.root / "backgrounds"
         self.singers_dir = self.root / "singers"
+        self.radio_dir = self.root / "radio"
+        self.radio_mark: str | None = None  # radio.mark, once the presenter looked
         self._measuring = threading.Lock()
         self._drawing = threading.Lock()  # one song picture at a time
         self.pipeline = None  # set by attach_pipeline
@@ -349,6 +351,12 @@ class Service:
         path = self.singers_dir / name
         if not path.exists():
             raise ServiceError("Unknown picture", 404)
+        return path
+
+    def radio_clip_file(self, name: str) -> Path:
+        path = self.radio_dir / name
+        if not re.fullmatch(r"[0-9a-f]{16}\.mp3", name) or not path.exists():
+            raise ServiceError("Unknown radio clip", 404)
         return path
 
     def singers_to_look_up(self, again_after: float) -> list[tuple[str, str]]:

@@ -58,6 +58,9 @@ PLAYER_SETTINGS = (
     "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
     "dj_variety", "dj_artist_gap",
+    "radio_name", "radio_message_every", "radio_ident_every",
+    "radio_time_every", "radio_weather_every", "radio_singer_volume", "radio_talk_after",
+    "radio_music_level", "radio_chime",
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
     "record_autotune",
     "record_noise",
@@ -143,7 +146,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
     (sent last, so it never lists a song whose files aren't there yet), and notices about what
     was left out. The music goes as the web player's smaller copies (web_copy), made first
     (progress: done, of total, what)."""
-    from . import search, visuals
+    from . import radio, search, visuals
     from .config import WEB_BACKGROUNDS
     from .language import LANGUAGES
     from .service import BACKGROUNDS, ServiceError, singer_key
@@ -223,6 +226,9 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
     for pic in sorted({x["picture"] for x in choices["singers"] if x.get("picture")}):
         files.append(File(pic.lstrip("/"), "image/jpeg",
                           path=svc.singer_picture_file(pic.rsplit("/", 1)[-1])))
+    said = radio.manifest(svc, ids)
+    files += [File(f"radio/{name}", "audio/mpeg", path=svc.radio_dir / name)
+              for name in sorted(set(radio.named(said)))]
     # Not the pictures and videos added on this computer.
     built_in = [c | ({"label": "Song picture"} if c["id"] == "original" else {})
                 for c in svc.backgrounds()["choices"] if c["id"] in BACKGROUNDS]
@@ -231,7 +237,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
         "languages": [{"code": c, "name": x.name} for c, x in LANGUAGES.items()],
         "singers": [{k: x[k] for k in ("key", "name", "picture") if k in x}
                     for x in choices["singers"]],
-        "backgrounds": built_in, "background": default_back,
+        "backgrounds": built_in, "background": default_back, "radio": said,
         "settings": {k: settings[k] for k in PLAYER_SETTINGS},
         # For the website (cloudflare/worker.js) and the pages (the "Request a song" button).
         "requests": {"on": settings["web_requests"], "max": settings["web_requests_max"],
@@ -414,7 +420,7 @@ def publish(svc: Service, site: Website,
 # What the website shows besides the songs: publishing again is needed when one of these changes.
 SITE_SETTINGS = (*PLAYER_SETTINGS, "web_background", "web_requests", "web_requests_max",
                  "web_request_text_max", "web_request_check_seconds", "web_all_singer_pictures",
-                 "web_music_kbps", "web_voice_kbps")
+                 "web_music_kbps", "web_voice_kbps", "radio_on")
 
 
 def library_mark(svc: Service) -> str:
@@ -425,7 +431,9 @@ def library_mark(svc: Service) -> str:
     site = {k: svc.settings[k] for k in SITE_SETTINGS}
     pictures = sorted((k, x["picture"], x["free"]) for k, x in svc.db.singers().items()
                       if x["picture"])
-    return hashlib.sha256(json.dumps([songs, site, pictures], default=str).encode()).hexdigest()
+    said = svc.radio_mark or "not looked yet"
+    return hashlib.sha256(json.dumps([songs, site, pictures, said],
+                                     default=str).encode()).hexdigest()
 
 
 class Publisher:

@@ -177,6 +177,10 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
     if (url.pathname === "/api/moods" && method === "GET") {
       return { moods: Object.fromEntries(catalog.songs.filter((s) => s.mood).map((s) => [s.id, s.mood])) };
     }
+    if (url.pathname === "/api/radio" && method === "GET") {
+      return catalog.radio || { on: false, langs: {}, messages: [], songs: {} };
+    }
+    if (url.pathname === "/api/radio/weather" && method === "GET") return json("/weather", "the weather");
     if (url.pathname === "/api/backgrounds" && method === "GET") {
       const id = url.searchParams.get("song_id");
       return backgrounds(id ? await loadSong(id) : null);

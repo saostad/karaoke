@@ -28,7 +28,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import search
+from . import radio, search
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
 from .export import Exporter
@@ -194,6 +194,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     web = Publisher(svc, pages_version())
     auto_web = AutoPublisher(web)
     singers = SingerFinder(svc)
+    presenter = radio.Presenter(svc)
     asked = Requests(svc, pages_version())
 
     @asynccontextmanager
@@ -203,6 +204,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             exporter.start()
             auto_web.start()
             singers.start()
+            presenter.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
                 await announcer.start(
@@ -216,6 +218,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             if start_pipeline:
                 auto_web.stop()
                 singers.stop()
+                presenter.stop()
                 await run_in_threadpool(exporter.stop)
             await announcer.stop()
 
@@ -289,6 +292,26 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     def moods():
         """The sound of each song ({id: visuals.mood}), to find one like another (DJ Mix)."""
         return {"moods": svc.moods()}
+
+    @app.get("/api/radio")
+    def radio_clips(req: Request):
+        """What the radio's presenter says between the songs (radio.manifest): /radio/<clip>."""
+        return often_asked(req, radio.manifest(svc))
+
+    @app.get("/api/radio/presenter")
+    def radio_presenter():
+        """How far speaking everything beforehand is: {state, done, total, error}."""
+        return presenter.status
+
+    @app.get("/api/radio/weather")
+    def radio_weather():
+        return radio.weather(svc)
+
+    @app.get("/radio/{name}")
+    def radio_clip(name: str):
+        """A sentence; another one gets another name."""
+        return FileResponse(svc.radio_clip_file(name), media_type="audio/mpeg",
+                            headers={"Cache-Control": "max-age=31536000, immutable"})
 
     @app.get("/api/singers")
     def find_singers(q: str = "", language: str = ""):
