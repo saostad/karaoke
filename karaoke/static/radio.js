@@ -5,6 +5,7 @@
 export const DEFAULTS = {
   radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
   radio_weather_every: 6, radio_singer_volume: 100, radio_talk_after: 1.5, radio_music_level: 22, radio_chime: true,
+  radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 1.2,
 };
 
 const due = (every, n) => every > 0 && n % every === 0;
@@ -26,14 +27,16 @@ export function talkTime(lines, offsetMs, after, duration) {
 
 // What is said between `song` and `next` (ids), as clips to play one after another. n: the
 // breaks so far, from 0; radio: GET /api/radio; cfg: the settings.
-export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, random = Math.random }) {
+export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], random = Math.random }) {
   const of = radio.songs[song] || {}, to = radio.songs[next] || {};
   const lang = radio.langs[of.lang] ? of.lang : Object.keys(radio.langs)[0];
   const says = radio.langs[lang];
   if (!radio.on || !says) return [];
   const one = (list) => list?.length && list[Math.floor(random() * list.length)];
   const before = [], after = [];
-  if (of.out) before.push({ what: "out", clip: of.out });
+  const stories = of.stories?.filter((s) => !heard.includes(s.clip));
+  if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
+  else if (of.out) before.push({ what: "out", clip: of.out });
   const add = (what, clip) => { if (clip) after.push({ what, clip }); };
   // The station at the first break (with a greeting), and when there is nothing else to say.
   if (n === 0) add("ident", says.hello?.[partOfDay(now.getHours())] || one(says.ident));
@@ -48,7 +51,7 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   }
   if (!before.length && !after.length) add("ident", one(says.ident));
   if (to.next) add("next", to.next);
-  else if (next && after.every((x) => x.what === "ident") && !of.out) add("next", one(says.next));
+  else if (next && after.every((x) => x.what === "ident") && !before.length) add("next", one(says.next));
   const all = [...before, ...after];
   const ident = all.findIndex((x) => x.what === "ident");
   if (ident >= 0 && cfg.radio_chime && radio.chime) all.splice(ident, 0, { what: "chime", clip: radio.chime });
@@ -56,34 +59,74 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
 }
 export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
 
-const DUCK = 0.7, GAP = 0.22, OUT = 1.2;  // seconds: the music goes down; between sentences; fades away
+// Keep the song audible between sentences. Chime and station ID form a single unit.
+// Times are relative to the start of the break. The last rise trails into the next song.
+export function talkPlan(sounds, cfg) {
+  const level = cfg.radio_music_level / 100, peak = cfg.radio_music_peak / 100;
+  const fade = cfg.radio_fade_seconds, gap = cfg.radio_music_gap;
+  let t = cfg.radio_duck_seconds;
+  const gains = [[t, level]];
+  const starts = sounds.map(({ what, buffer }, i) => {
+    const start = t;
+    t += buffer.duration;
+    const last = i === sounds.length - 1;
+    const pause = last ? fade : what === "chime" ? 0 : gap;
+    if (pause) {
+      gains.push([t, level], [t + pause / 2, peak], [t + pause, last ? 0 : level]);
+      t += pause;
+    }
+    return start;
+  });
+  return { starts, gains, duration: t };
+}
 
-// The clips, decoded, over the music: `music` (a GainNode) goes down to `level` under them, and
-// away with the last. `to`: where they play. done(): the last one ended. Returns stop(), which
-// leaves the music as it is.
-export function talk(ctx, sounds, { music, to, level, done }) {
-  const voice = ctx.createGain();
-  voice.connect(to);
-  let at = ctx.currentTime + DUCK;
-  const g = music.gain, now = g.value;
-  g.cancelScheduledValues(0);
-  g.setValueAtTime(now, ctx.currentTime);
-  g.linearRampToValueAtTime(level, at);
-  const sources = sounds.map(({ what, buffer }) => {
+// For a short outro, crossfade to the middle of this song's instrumental. No lyrics,
+// extra download or dependency on the following song being ready.
+export function bedStart(duration, remaining, length, spans) {
+  const covers = (at) => !spans || spans.some(([a, b]) => a <= at && at + length <= b);
+  if (remaining >= length && covers(duration - remaining)) return null;
+  const middle = Math.max(0, (duration - length) / 2);
+  if (!spans?.length || covers(middle)) return middle;
+  const [a, b] = spans.reduce((best, x) => x[1] - x[0] > best[1] - best[0] ? x : best);
+  return Math.max(0, Math.min(duration - length, (a + b - length) / 2));
+}
+
+export function talk(ctx, sounds, { music, to, plan, bed, done }) {
+  const start = ctx.currentTime, end = start + plan.duration;
+  const sources = [];
+  function play(buffer, target, when, offset = 0, loop = false) {
     const s = ctx.createBufferSource();
     s.buffer = buffer;
-    s.connect(voice);
-    s.start(at);
-    at += what === "chime" ? Math.min(0.9, buffer.duration) : buffer.duration + GAP;
+    s.loop = loop;
+    s.connect(target);
+    s.start(when, offset);
+    sources.push(s);
     return s;
-  });
-  const last = sources[sources.length - 1];
-  g.setValueAtTime(level, Math.max(ctx.currentTime + DUCK, at - OUT));
-  g.linearRampToValueAtTime(0, at);
-  last.onended = () => { voice.disconnect(); done(); };
+  }
+
+  const mix = ctx.createGain();
+  mix.connect(to);
+  const original = music.gain, now = original.value;
+  original.cancelScheduledValues(start);
+  original.setValueAtTime(now, start);
+  let gain = original;
+  if (bed) {
+    original.linearRampToValueAtTime(0, start + plan.starts[0]);
+    const layer = ctx.createGain();
+    layer.connect(mix);
+    gain = layer.gain;
+    gain.setValueAtTime(0, start);
+    play(bed.buffer, layer, start, bed.offset, true).stop(end);
+  }
+  for (const [at, value] of plan.gains) gain.linearRampToValueAtTime(value, start + at);
+  sounds.forEach(({ buffer }, i) => play(buffer, mix, start + plan.starts[i]));
+  // Use the audio clock even in the background. Wait for the music after the last word.
+  const last = play(ctx.createBuffer(1, 1, ctx.sampleRate), mix, end);
+  last.onended = done;
   return () => {
     last.onended = null;
-    for (const s of sources) { try { s.stop(); } catch {} }
-    voice.disconnect();
+    mix.disconnect();
+    for (const s of sources) s.stop();
+    original.cancelScheduledValues(ctx.currentTime);
   };
 }

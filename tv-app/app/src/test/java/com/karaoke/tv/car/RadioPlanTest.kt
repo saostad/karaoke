@@ -58,4 +58,35 @@ class RadioPlanTest {
         assertNull(Lyrics.of(song(0), LyricRules()).talkAt(1.5, 152.0)) // the song is over by then
         assertNull(Lyrics(emptyList(), 0, LyricRules()).talkAt(1.5, 200.0))
     }
+
+    @Test fun aStoryIsHeardOnceInsteadOfAnExtraAnnouncement() {
+        val from = RadioManifest.from(JSONObject("""{"on":true,"langs":{"fa":{}},
+            "songs":{"a":{"lang":"fa","out":"out","stories":[{"clip":"fact","source":"https://example.test"}],
+                "music":[[0,28],[62,68]]},"b":{"next":"intro"}}}"""))
+        fun play(chance: Int, heard: Set<String>) =
+            RadioPlan.clips(1, "a", "b", from, RadioRules(storyChance = chance), 9, 0, heard = heard)
+                .map { it.clip }
+        assertEquals(listOf("fact", "intro"), play(100, emptySet()))
+        assertEquals(listOf("out", "intro"), play(100, setOf("fact")))
+        assertEquals(listOf("out", "intro"), play(0, emptySet()))
+        assertEquals(listOf(0L..28000L, 62000L..68000L), from.songs["a"]!!.music)
+    }
+
+    @Test fun musicalPausesAndShortOutrosMatchTheWebPlayer() {
+        val rules = RadioRules.from(JSONObject("""{"radio_duck_seconds":1,"radio_fade_seconds":2,
+            "radio_music_gap":2,"radio_music_peak":70,"radio_music_level":20}"""))
+        val mix = RadioMix(rules, listOf("out", "chime", "ident", "next").map { it to 2000L })
+        assertEquals(15000L, mix.duration)
+        assertEquals(listOf(null, 0, null, 1, 2, null, 3, null), mix.parts.map { it.sound })
+        assertEquals(1f, mix.gain(0, 0, false), 0.001f)
+        assertEquals(0f, mix.gain(0, 0, true), 0.001f)
+        assertEquals(0.2f, mix.gain(1, 1000, true), 0.001f)
+        assertEquals(0.7f, mix.gain(2, 1000, true), 0.001f)
+        assertEquals(0f, mix.gain(7, 2000, true), 0.001f)
+        assertNull(mix.bedStart(100000, 15000))
+        assertEquals(42500L, mix.bedStart(100000, 14000))
+        assertEquals(6500L, mix.bedStart(100000, 35000, listOf(0L..28000L, 62000L..68000L)))
+        assertEquals(0L, mix.bedStart(5000, 0))
+        assertNull(mix.bedStart(100000, 20000, listOf(0L..100000L)))
+    }
 }

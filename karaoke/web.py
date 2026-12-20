@@ -60,7 +60,8 @@ PLAYER_SETTINGS = (
     "dj_variety", "dj_artist_gap",
     "radio_on", "radio_name", "radio_message_every", "radio_ident_every",
     "radio_time_every", "radio_weather_every", "radio_singer_volume", "radio_talk_after",
-    "radio_music_level", "radio_chime",
+    "radio_music_level", "radio_chime", "radio_story_chance", "radio_music_gap",
+    "radio_music_peak", "radio_duck_seconds", "radio_fade_seconds",
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",
     "record_autotune",
     "record_noise",
@@ -418,9 +419,9 @@ def publish(svc: Service, site: Website,
 
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
-SITE_SETTINGS = (*PLAYER_SETTINGS, "web_background", "web_requests", "web_requests_max",
-                 "web_request_text_max", "web_request_check_seconds", "web_all_singer_pictures",
-                 "web_music_kbps", "web_voice_kbps")
+SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "web_background", "web_requests",
+                 "web_requests_max", "web_request_text_max", "web_request_check_seconds",
+                 "web_all_singer_pictures", "web_music_kbps", "web_voice_kbps")
 
 
 def library_mark(svc: Service) -> str:

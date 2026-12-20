@@ -41,6 +41,7 @@ class Voice:
 @pytest.fixture
 def quick(service, monkeypatch):
     """One sentence for any song instead of hundreds."""
+    service.settings.update({"radio_story_chance": 0})
     monkeypatch.setattr(radio, "general", lambda lang, s: {
         "ident": [f"{radio.station(lang, s)}!"], "time": {"1:00": f"one {lang}"}})
     return service
@@ -299,3 +300,93 @@ def test_mid_batch_change_never_reuses_mixed_pronunciations(quick):
     presenter.revision = lambda s: ("a" * 64, "dorna")
     assert presenter.tick() == 2
     assert radio.active_revision(quick) == "a" * 64
+
+
+def test_stories_are_sourced_matched_to_the_recording_and_only_published_when_ready(quick):
+    quick.settings.update({"radio_story_chance": 100})
+    add(quick, "a", "فرنگیس", "Siavash Ghomayshi")
+    add(quick, "b", "فرنگیس", "Nobody")
+    add(quick, "c", "طلوع", "سیاوش قمیشی")
+    add(quick, "d", "طلوع", "Siavash Ghomayshi", "en")
+    assert not radio.manifest(quick)["songs"]["a"].get("stories")
+    radio.Presenter(quick, Voice()).tick()
+    p = radio.plan(quick)
+    songs = radio.manifest(quick)["songs"]
+    exact, general = (songs[k]["stories"] for k in ("a", "c"))
+    assert all(x["source"].startswith("https://") for x in exact + general)
+    assert all("فرنگیس" in p.clips[x["clip"]].text for x in exact)
+    assert all("فرنگیس" not in p.clips[x["clip"]].text for x in general)
+    assert not songs["b"].get("stories") and not songs["d"].get("stories")
+    assert exact[0]["clip"] in set(radio.named(radio.manifest(quick, {"a"})))
+    assert exact[0]["clip"] not in set(radio.named(radio.manifest(quick, {"c"})))
+
+
+def test_radio_stories_take_the_place_of_the_back_announcement_and_do_not_repeat():
+    assert js("""
+    const cfg = {...radio.DEFAULTS, radio_story_chance: 100};
+    data.songs.a.stories = [{clip:"story1"}, {clip:"story2"}];
+    const pick = (heard) => radio.breakClips({n:1, song:"a", next:"b", radio:data, cfg,
+        heard, random:()=>0}).map(x=>x.clip);
+    const picks = [pick([]), pick(["story1"]), pick(["story1", "story2"])];
+    cfg.radio_story_chance = 0;
+    return [...picks, pick([])];
+    """, **RADIO) == [["story1", "b-next"], ["story2", "b-next"], ["a-out", "b-next"],
+                     ["a-out", "b-next"]]
+
+
+def test_music_pauses_swell_between_sentences_and_fade_after_the_last():
+    result = js("""
+    const sounds = ["out","chime","ident","next"].map(what=>({what,buffer:{duration:2}}));
+    const opts = {...radio.DEFAULTS, radio_duck_seconds:1, radio_music_gap:2,
+                  radio_music_peak:70, radio_fade_seconds:2, radio_music_level:20};
+    const p = radio.talkPlan(sounds,opts);
+    return [p,radio.bedStart(100,15,p.duration),radio.bedStart(100,14,p.duration),
+      radio.bedStart(100,35,p.duration,[[0,28],[62,68]]),radio.bedStart(5,0,p.duration),
+      radio.bedStart(100,20,p.duration,[[0,100]])];
+    """)
+    plan, *positions = result
+    assert plan["starts"] == [1, 5, 7, 11]
+    assert plan["duration"] == 15
+    assert plan["gains"] == [[1, .2], [3, .2], [4, .7], [5, .2], [9, .2], [10, .7],
+                             [11, .2], [13, .2], [14, .7], [15, 0]]
+    assert positions == [None, 42.5, 6.5, 0, None]
+
+
+def test_a_quiet_tail_and_gaps_in_the_instrumental_do_not_count_as_music(quick):
+    from karaoke import visuals
+
+    add(quick, "a", "Song", "Artist", "en")
+    d = quick.song_dir("a")
+    d.mkdir(exist_ok=True, parents=True)
+    levels = d / "levels.bin"
+    music = bytes([100, 90, 90, 0, 0, 100, 90, 90, 1, 0])
+    levels.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 1, 1, len(music)) + music +
+                       bytes([255] * len(music)))
+    assert radio.manifest(quick)["songs"]["a"]["music"] == [[0, 3], [5, 8]]
+    levels.write_bytes(b"partial")
+    assert radio.manifest(quick)["songs"]["a"]["musicError"] is True
+
+
+def test_audio_graph_uses_only_the_instrumental_and_can_cancel_before_advancing():
+    assert js("""
+    const calls=[], ramps=[], mix=[];
+    const gain=log=>({value:1,cancelScheduledValues(){},setValueAtTime(){},
+                      linearRampToValueAtTime(v,t){log.push([t,v]);}});
+    const ctx={currentTime:10,sampleRate:44100,
+      createGain(){return {gain:gain(mix),connect(){},disconnect(){}};},
+      createBuffer(){return {name:"end"};},
+      createBufferSource(){return {connect(){},
+           start(t,offset){calls.push(this);this.at=t;this.offset=offset;},
+                                    stop(at){this.stopped=at??true;}};}};
+    const sounds=[{what:"out",buffer:{duration:1,name:"out"}},
+      {what:"next",buffer:{duration:2,name:"next"}}];
+    const plan=radio.talkPlan(sounds,{...radio.DEFAULTS,radio_duck_seconds:1,
+        radio_music_gap:2,radio_fade_seconds:2});
+    const stop=radio.talk(ctx,sounds,{music:{gain:gain(ramps)},to:{},plan,
+      bed:{buffer:{name:"instrumental"},offset:24},done(){throw Error("cancelled");}});
+    const starts=calls.map(c=>[c.buffer.name,c.at,c.offset,c.loop]);
+    const end=calls[0].stopped;
+    stop();
+    return [starts,end,ramps,mix.at(-1),calls.every(c=>c.stopped===true),calls.at(-1).onended];
+    """) == [[["instrumental", 10, 24, True], ["out", 11, 0, False],
+              ["next", 14, 0, False], ["end", 18, 0, False]], 18, [[11, 0]], [18, 0], True, None]

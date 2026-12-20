@@ -228,6 +228,35 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
     return {"out": Line(lang, out, artist), "next": Line(lang, nxt, artist)}
 
 
+@cache
+def _stories() -> dict[str, list[dict[str, Any]]]:
+    """Short, sourced scripts. Match credits exactly, never by fuzzy search or title alone."""
+    from .service import singer_key
+
+    index: dict[str, list[dict[str, Any]]] = {}
+    rows = json.loads(NAMES_FILE.with_name("radio_stories.json").read_text("utf-8"))
+    for row in rows:
+        key = singer_key(row["artist"])
+        for alias in {key, singer_key(_known_names().get(key))} - {""}:
+            index.setdefault(alias, []).append(row)
+    return index
+
+
+def stories(song: dict[str, Any], lang: str, names: dict[str, str]) -> list[tuple[Line, str]]:
+    from .service import singer_key
+
+    title = singer_key(re.sub(r"\([^)]*\)|\[[^]]*\]", " ", song["title"]))
+    who = said_singer(song["artist"], lang, song.get("language"), names) if lang == "fa" else ""
+    exact, general = [], []
+    for item in _stories().get(singer_key(song["artist"]), []):
+        titles = item.get("titles")
+        if titles and title not in {singer_key(t) for t in titles}:
+            continue
+        for text in item.get(lang, []):
+            (exact if titles else general).append((Line(lang, text, who), item["source"]))
+    return exact or general
+
+
 def messages(settings: Any) -> list[Line]:
     """The owner's own, one a line, each in the language it is written in."""
     return [Line("fa" if _ARABIC.search(t) else "en", t)
@@ -259,7 +288,7 @@ class Plan:
     clips: dict[str, Line | None]  # None: the chime
     langs: dict[str, dict[str, Any]]
     messages: list[str]
-    songs: dict[str, dict[str, str]]
+    songs: dict[str, dict[str, Any]]
 
 
 def active_revision(svc: Service) -> str:
@@ -289,9 +318,36 @@ def plan(svc: Service, revision: str | None = None) -> Plan:
         if song["status"] != "ready":
             continue
         sung_in = svc.language_of(song)
-        out.songs[song["id"]] = {"lang": language_for(sung_in, s)} | {
+        lang = language_for(sung_in, s)
+        info = out.songs[song["id"]] = {"lang": lang} | {
             k: add(line) for k, line in song_lines(song, sung_in, s, names).items()}
+        if s["radio_story_chance"] and (items := stories(song, lang, names)):
+            info["stories"] = [{"clip": add(line), "source": url} for line, url in items]
     return out
+
+
+def music_spans(data: bytes, percent: int) -> list[list[int]]:
+    """Whole seconds of sustained instrumental, measured separately from the singer.
+    The reference level is relative to this recording (visuals.measure)."""
+    from .visuals import HEADER, MAGIC
+
+    if len(data) < HEADER.size:
+        raise ValueError("Incomplete music levels")
+    magic, fps, bands, frames = HEADER.unpack_from(data)
+    if magic != MAGIC or not fps or not bands or len(data) < HEADER.size + 2 * frames * bands:
+        raise ValueError("Invalid music levels")
+    seconds = frames // fps
+    if not seconds:
+        return []
+    music = np.frombuffer(data, np.uint8, seconds * fps * bands, HEADER.size)
+    level = music.reshape(seconds, -1).mean(axis=1)
+    above = level > np.median(level) * percent / 100
+    return np.flatnonzero(np.diff(np.r_[False, above, False])).reshape(-1, 2).tolist()
+
+
+@cache
+def _spans(path: Path, modified: int, percent: int) -> list[list[int]]:
+    return music_spans(path.read_bytes(), percent)
 
 
 def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
@@ -306,12 +362,26 @@ def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
             return {k: x for k, x in v.items() if x in have}
         return [x for x in v if x in have]
 
+    def ready(sid: str, song: dict[str, Any]) -> dict[str, Any]:
+        info = {k: v for k, v in song.items() if k == "lang" or k != "stories" and v in have}
+        if items := [x for x in song.get("stories", []) if x["clip"] in have]:
+            info["stories"] = items
+        levels = svc.song_dir(sid) / "levels.bin"
+        if levels.is_file():
+            try:
+                info["music"] = _spans(levels, levels.stat().st_mtime_ns,
+                                       svc.settings["radio_music_threshold"])
+            except (OSError, ValueError) as exc:
+                log.error("Radio music levels unavailable, using song duration",
+                          extra={"fallback": True, "song_id": sid, "cause": type(exc).__name__})
+                info["musicError"] = True
+        return info
+
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
-        "songs": {sid: {k: v for k, v in x.items() if k == "lang" or v in have}
-                  for sid, x in p.songs.items() if ids is None or sid in ids},
+        "songs": {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids},
     }
 
 
