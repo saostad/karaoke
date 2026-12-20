@@ -60,6 +60,7 @@ class Service:
         self._drawing = threading.Lock()  # one song picture at a time
         self.pipeline = None  # set by attach_pipeline
         self.exporter = None  # set by export.Exporter
+        self._moods: dict[str, tuple[int, dict[str, int] | None]] = {}
         self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
         self._written_in: dict[str, tuple[int, str | None]] = {}  # song: (lyrics version, language)
         self._random_backgrounds: dict[str, str] = {}  # audio-only song: last auto-picked id
@@ -699,6 +700,30 @@ class Service:
                 log.error("could not measure the song's sound",
                           extra={"song_id": song_id, "error": str(exc)})
                 raise ServiceError("The song's sound could not be read", 502) from exc
+        return out
+
+    def moods(self) -> dict[str, dict[str, int]]:
+        """Each ready song's mood (visuals.mood), for DJ Mix. Songs not measured yet are left
+        out: that takes seconds each, and playing or publishing them does it."""
+        out, missing = {}, 0
+        for song in self.db.songs():
+            if song["status"] != "ready":
+                continue
+            path = self.song_dir(song["id"]) / "levels.bin"
+            try:
+                made = path.stat().st_mtime_ns
+                known = self._moods.get(song["id"])
+                if known is None or known[0] != made:
+                    known = self._moods[song["id"]] = (made, visuals.mood(path.read_bytes()))
+            except OSError:
+                known = None
+            if known and known[1]:
+                out[song["id"]] = known[1]
+            else:
+                missing += 1
+        if missing:
+            log.warning("songs without a mood: DJ Mix matches them by language and length",
+                        extra={"fallback": True, "songs": missing})
         return out
 
     # lyrics --------------------------------------------------------------------------

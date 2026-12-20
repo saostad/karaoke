@@ -466,6 +466,11 @@ FIELDS: tuple[Field, ...] = (
           "The next one down in the list the song was picked from (search results and filters "
           "included); after the last, the first. Each screen can turn it on or off with the "
           "player's Autoplay switch (⏭ on the TV), which it remembers.", group="Display"),
+    Field("dj_variety", "DJ Mix: variety", 8, "int",
+          "DJ Mix goes on with one of this many songs closest in mood to the one playing. "
+          "1 always takes the closest; more is less predictable.", min=1, max=50, group="Display"),
+    Field("dj_artist_gap", "DJ Mix: songs before the same singer again", 4, "int",
+          "Where there are enough songs close in mood.", min=1, max=20, group="Display"),
     Field("autoplay_wait_seconds", "Autoplay: wait before the next song (seconds)", 8, "int",
           "Its name shows meanwhile, with Play now and Stop. 0 starts it at once.", min=0,
           max=60, group="Display"),

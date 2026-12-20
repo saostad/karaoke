@@ -340,6 +340,22 @@ def test_levels_are_made_once_and_again_for_new_stems(service, songs, monkeypatc
         service.levels(songs[0])
 
 
+def test_moods_of_the_measured_songs_are_read_once(service, songs, measured, monkeypatch, caplog):
+    path = service.song_dir(songs[0]) / "levels.bin"
+    path.write_bytes(measured)
+    for song in songs:
+        service.db.update_song(song, status="ready")
+    assert service.moods() == {songs[0]: visuals.mood(measured)}
+    assert any(getattr(r, "fallback", False) for r in caplog.records)  # the songs without one
+    reads = []
+    monkeypatch.setattr(visuals, "mood", lambda data: reads.append(1) or {"e": 1})
+    service.moods()
+    assert not reads
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))  # measured again
+    assert service.moods() == {songs[0]: {"e": 1}} and len(reads) == 1
+
+
 def test_a_video_is_made_with_what_the_player_showed_when_it_was_asked_for(service, songs):
     class Exporter:
         def wake(self):

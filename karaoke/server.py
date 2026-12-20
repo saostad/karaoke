@@ -285,6 +285,11 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                 "plays_since": svc.db.plays_since(),  # when plays began to be counted
                 "tv_songs_per_row": svc.settings["tv_songs_per_row"]})
 
+    @app.get("/api/moods")
+    def moods():
+        """The sound of each song ({id: visuals.mood}), to find one like another (DJ Mix)."""
+        return {"moods": svc.moods()}
+
     @app.get("/api/singers")
     def find_singers(q: str = "", language: str = ""):
         """The singers (of the songs in a language) whose name fits q, in either alphabet."""

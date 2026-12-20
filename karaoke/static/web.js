@@ -45,6 +45,22 @@ function rank(typed, words) {
   if (typed.length >= MIN_INSIDE && words.some((w) => w.includes(typed))) return 1;
   return words.some((w) => soundsLike(typed, w)) ? 2 : null;
 }
+// Is a (with at most one character wrong, missing, extra or swapped) the start of word?
+function nearly(typed, word) {
+  if (typed.length < 3) return false;
+  for (let i = 0; i < typed.length; i++) {
+    if (typed[i] === word[i]) continue;
+    const rest = typed.slice(i + 1), after = word.slice(i);
+    return after.slice(1).startsWith(rest) || after.slice(1).startsWith(typed.slice(i)) || after.startsWith(rest)
+      || (typed[i] === word[i + 1] && typed[i + 1] === word[i] && word.slice(i + 2).startsWith(typed.slice(i + 2)));
+  }
+  return true;
+}
+// Does a singer's name fit what was typed, in either alphabet? Each word typed has to.
+export function nameFits(query, name) {
+  const words = wordsOf(name);
+  return wordsOf(query).every((t) => rank(t, words) !== null || words.some((w) => nearly(t, w)));
+}
 // songs: of the catalog, each with find = {title: words, artist: words, lines: [[text, " its words"]]}.
 // Returns [{id, line}], the best first.
 export function search(query, songs, lyricsFrom) {
@@ -157,6 +173,9 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
         songs: list, filters, runtime: null, found: q.trim() ? search(q, list, settings.search_lyrics_from) : null,
         refresh_seconds: settings.song_list_refresh_seconds, tv_songs_per_row: settings.tv_songs_per_row,
       };
+    }
+    if (url.pathname === "/api/moods" && method === "GET") {
+      return { moods: Object.fromEntries(catalog.songs.filter((s) => s.mood).map((s) => [s.id, s.mood])) };
     }
     if (url.pathname === "/api/backgrounds" && method === "GET") {
       const id = url.searchParams.get("song_id");

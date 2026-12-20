@@ -364,6 +364,12 @@ you type.
 
 **Pick of the day** starts the same way on the phone, computer, web player, TV and Android
 Auto when they have the same songs. Use the arrow on the banner for more picks.
+The four buttons under it work on the phone, computer and web player, as in Android Auto.
+**DJ Mix** starts near the last song you sang and goes on with songs of a similar mood,
+keeping the same singer apart; while a song plays, the mix comes after it. **Surprise me**
+starts with a song you haven't sung lately, **Shuffle all** mixes everything, and
+**Pick a singer** lists every singer. The first three follow the chip you chose and turn
+Autoplay on. Settings → Display sets how freely DJ Mix picks and how far apart it keeps a singer.
 **Sing again** uses this device's history. **Recently added** shows the newest songs.
 The category rows and **Rediscover** spread songs and artists across rows. They refresh daily
 and when the app starts. **Shuffle** gives Rediscover a fresh mix on the phone or computer.

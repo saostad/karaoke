@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
-import { categories, categoryName, fromVideo, homeRows, localDay, matchesType } from "./home.js";
-import { webServer, wordsOf } from "./web.js";
+import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
+import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
 const $playerHost = document.getElementById("playerHost");
@@ -231,6 +231,7 @@ const routes = [
   [/^#\/?$/, viewHome],
   [/^#\/search$/, viewSearch],
   [/^#\/library(?:\?(.*))?$/, viewLibrary],
+  [/^#\/singers$/, viewSingers],
   [/^#\/playlists$/, viewPlaylists],
   [/^#\/playlist\/(\w+)$/, viewPlaylist],
   [/^#\/play\/(\w+)$/, viewPlayer],
@@ -277,6 +278,14 @@ function saveOrder(ids, playlist = null) {
   sessionSet("playPlaylist", playlist || null);
 }
 function keepPlayOrder(songs, playlist) { saveOrder(songs.map((x) => x.id), playlist); }
+// A list on the page. While a song plays in the mini-player, what it goes on to stays: the list
+// is the play order only once a song is picked from it.
+let listed = null;
+function keepListOrder(songs, playlist = null) {
+  listed = { ids: songs.map((x) => x.id), playlist };
+  if (TV || !activePlayer) playFromList();
+}
+function playFromList() { if (listed) saveOrder(listed.ids, listed.playlist); }
 function savedOrder(id) {
   let order = null;
   try { order = JSON.parse(sessionGet("playOrder") || "null"); } catch (e) { console.warn("[karaoke] autoplay order unreadable", e); }
@@ -334,6 +343,7 @@ function lastFirst(songs, id) {
 let routeSeq = 0;  // which route() call is the latest: a retry of an older one is dropped
 async function route() {
   const seq = ++routeSeq;
+  listed = null;
   if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
   const hash = location.hash || "#/";
   const navBase = hash.split("?")[0] === "#" ? "#/" : hash.split("?")[0];
@@ -369,7 +379,7 @@ async function route() {
   }
   for (const [re, view] of routes) {
     const m = hash.match(re);
-    if (m && WEB && ![viewHome, viewSearch, viewLibrary, viewPlayer, viewPlaylists, viewPlaylist].includes(view)) break;
+    if (m && WEB && ![viewHome, viewSearch, viewSingers, viewLibrary, viewPlayer, viewPlaylists, viewPlaylist].includes(view)) break;
     if (m) {
       try { await view(...m.slice(1)); } catch (e) {
         if (seq !== routeSeq) return;
@@ -399,6 +409,10 @@ async function route() {
   location.hash = "#/";
 }
 window.addEventListener("hashchange", route);
+document.addEventListener("click", (ev) => {
+  const id = ev.target.closest?.("a[href^='#/play/']")?.getAttribute("href").slice("#/play/".length);
+  if (id && id !== activePlayer?.id) playFromList();  // before the page's own click handlers
+}, true);
 // The header's search icon goes straight to typing. The page is opened within the tap itself:
 // an iPhone shows its keyboard only for a box focused during one.
 document.getElementById("topSearch").onclick = (e) => {
@@ -515,10 +529,11 @@ async function playOnScreen(id, { tvOnly = false, shelf } = {}) {
   try {
     const command = { action: "play_song", id };
     // Send the selected list (including a shuffle) along with the song. Remote has no queue.
-    const order = shelf ? shelf.songs.map((s) => s.id) : location.hash !== "#/remote" && savedOrder(id);
+    const from = !shelf && listed?.ids.includes(id) ? listed : null;
+    const order = shelf ? shelf.songs.map((s) => s.id) : from ? from.ids : location.hash !== "#/remote" && savedOrder(id);
     if (order) {
       command.order = order;
-      command.playlist = shelf ? shelf.playlist : sessionGet("playPlaylist");
+      command.playlist = shelf ? shelf.playlist : from ? from.playlist : sessionGet("playPlaylist");
     }
     if (tvOnly) {
       // Check now, even if the TV wasn't open at the last poll. Never send the player to itself.
@@ -1230,7 +1245,9 @@ async function songMenu(id, shelf) {
     const value = dlg.returnValue;
     if (value === "play") {
       if (!TV && !PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
-      if (shelf) keepPlayOrder(shelf.songs, shelf.playlist);
+      if (activePlayer?.id !== id) {
+        if (shelf) keepPlayOrder(shelf.songs, shelf.playlist); else playFromList();
+      }
       playSong(id);
     } else if (value === "tv") playOnScreen(id, { tvOnly: true, shelf });
     else if (value === "edit") location.hash = `#/edit/${id}`;
@@ -1395,6 +1412,78 @@ function playPlaylist(songs, shuffle = false, playlist = null) {
 }
 const playlistLength = (songs) => fmt(songs.reduce((t, s) => t + (s.gone ? 0 : s.duration || 0), 0));
 
+// Home's four mixes, as on Android Auto (car/CarService.kt quickPlayItems).
+const mixesHtml = () => `<div class="home-mixes" role="group" aria-label="Quick play">${[
+  ["dj", "DJ Mix", "Songs in the mood of the one playing"], ["surprise", "Surprise me", "Songs you haven't sung lately"],
+  ["shuffle", "Shuffle all", "All the songs, shuffled"], ["singers", "Pick a singer", "All the singers"],
+].map(([id, name, hint]) => `<button class="mix-tile ${id}" data-mix="${id}" title="${hint}"><i>${icon({ surprise: "sparkle", singers: "mic" }[id] || id)}</i><span>${name}</span></button>`).join("")}</div>`;
+let mixing = false;
+async function playMix(kind, songs, all) {
+  if (kind === "singers") { location.hash = "#/singers"; return; }
+  if (mixing || !songs.length) return;
+  mixing = true;
+  if (!PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
+  try {
+    const recent = recentIds();
+    if (kind !== "dj") { startMix(kind === "surprise" ? surpriseQueue(songs, recent) : shuffleQueue(songs)); return; }
+    const [{ moods }, { values: cfg }] = await Promise.all([api("/api/moods"), getSettings()]);
+    const last = [activePlayer?.id, sessionGet("lastSung"), ...recent].find((id) => id && all.some((s) => s.id === id));
+    const seed = all.find((s) => s.id === last) || songs[Math.floor(Math.random() * songs.length)];
+    if (!moods[seed.id]) {
+      console.warn("[karaoke] DJ Mix without the song's mood", { fallback: true, song: seed.id });
+      toast("This song's mood isn't known yet, so DJ Mix goes by language and length.", "err");
+    }
+    const queue = djQueue(seed, songs, { moods, recent, variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap });
+    if (activePlayer?.id === seed.id && activePlayer.isPlaying()) {  // the song goes on; the mix comes after it
+      keepPlayOrder([seed, ...queue]);
+      await autoplayOn();
+      toast(queue.length ? `DJ Mix: “${queue[0].title}” is next.` : "There are no other songs to mix.");
+    } else startMix(last && queue.length ? queue : [seed, ...queue]);
+  } catch (e) { report(e, "Could not start the mix"); } finally { mixing = false; }
+}
+function startMix(songs) {
+  if (songs.length > 1 && songs[0].id === activePlayer?.id) songs.push(songs.shift());  // another song than now
+  autoplayOn().catch((e) => report(e, "Could not turn on Autoplay"));
+  playPlaylist(songs);
+}
+// A mix is more than one song: Autoplay goes on with it, and says so if it was off.
+async function autoplayOn() {
+  if (localStorageGet("autoplay", (await getSettings()).values.autoplay_next ? "1" : "0") === "1") return;
+  if (activePlayer) activePlayer.autoplayOn();
+  localStorageSet("autoplay", "1");
+  toast("Autoplay on: the next song plays when this one ends.");
+}
+
+// Every singer, the most songs first (Home's "Pick a singer").
+async function viewSingers() {
+  $app.innerHTML = `${addDrawerHtml()}<h1 class="lib-title">Singers <span class="lib-count" id="singerCount"></span></h1>
+    <div class="finder">${icon("search", "find-ic")}<input type="search" id="singerFind" placeholder="Search singers…" aria-label="Search singers" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" dir="auto"></div>
+    <div class="artist-grid" id="singers"><div class="muted">Loading…</div></div>`;
+  const grid = document.getElementById("singers"), find = document.getElementById("singerFind");
+  let songs = [], singers = [], alive = true;
+  const draw = () => {
+    const found = singers.filter((s) => nameFits(find.value, s.name));
+    document.getElementById("singerCount").textContent = found.length || "";
+    grid.innerHTML = found.length ? artistCardsHtml(found, songs, found.length) : `<div class="muted">No singer found.</div>`;
+  };
+  const load = async () => {
+    const res = await api("/api/songs");
+    if (!alive) return;
+    songs = res.songs;
+    singers = res.filters.singers;
+    draw();
+  };
+  const tools = mountHeaderTools(() => load().catch((e) => report(e, "Could not load the singers")));
+  cleanup = () => { alive = false; tools.detach(); };
+  roomForKeyboard(find, grid);
+  find.oninput = draw;
+  grid.onclick = (ev) => {
+    const card = ev.target.closest("[data-artist]");
+    if (card) location.hash = `#/library?singer=${encodeURIComponent(card.dataset.artist)}`;
+  };
+  await load();
+}
+
 async function viewPlaylists() {
   const draw = async () => {
     const lists = await playlistsSync();
@@ -1436,7 +1525,7 @@ async function viewPlaylist(id) {
   let songs = await playlistSongs(p), renaming = false;
   const draw = () => {
     const ready = songs.filter((s) => !s.gone);
-    keepPlayOrder(ready, p.id);  // a song opened from here: autoplay goes on down the playlist
+    keepListOrder(ready, p.id);  // a song opened from here: autoplay goes on down the playlist
     $app.innerHTML = `
       <a class="muted small pl-back" href="#/playlists">← Playlists</a>
       <div class="pl-head">
@@ -1590,7 +1679,6 @@ async function viewHome() {
     <div id="requestsBox"></div>
     <div class="home-head">
       <h1 class="home-greet">${greeting()}</h1>
-      <button class="lib-btn" id="surpriseBtn" title="Play a random song">🎲 Surprise me</button>
     </div>
     <div class="chip-row" id="homeChips"></div>
     <div id="homeQueue"></div>
@@ -1654,7 +1742,7 @@ async function viewHome() {
       if (!WEB && !lastSongs.length) tools.setAddOpen(true);
       return;
     }
-    keepPlayOrder(ready);
+    keepListOrder(ready);
     const rows = homeRows(ready, { recent, playlists, languages: lastFilters?.languages, day, web: WEB, varietySeed, mixSeed });
     queues = new Map(rows.map((row) => [row.key, row]));
     const picks = queues.get("picks").songs;
@@ -1677,7 +1765,7 @@ async function viewHome() {
     });
     feedEl.innerHTML = rows.map((r) => {
       const attr = `data-home-row="${esc(r.key)}"`;
-      if (r.key === "picks") return dailyPicksHtml(picks, pickIndex);
+      if (r.key === "picks") return dailyPicksHtml(picks, pickIndex) + mixesHtml();
       if (r.key === "library") return "";
       // The chips already give direct access to languages and the selected category.
       if (r.language || (r.type && (type || r.songs.length === ready.length))) return "";
@@ -1755,15 +1843,9 @@ async function viewHome() {
     renderFeed();
   };
 
-  document.getElementById("surpriseBtn").onclick = () => {
-    const ready = filteredReady();
-    if (!ready.length) { toast("No songs ready yet"); return; }
-    const mix = shuffled(ready);
-    keepPlayOrder(mix);
-    location.hash = `#/play/${mix[0].id}`;
-  };
-
   feedEl.addEventListener("click", (ev) => {
+    const mix = ev.target.closest("[data-mix]");
+    if (mix) { playMix(mix.dataset.mix, filteredReady(), lastSongs); return; }
     const tvBtn = ev.target.closest("[data-hero-tv]");
     if (tvBtn) { playOnScreen(tvBtn.dataset.heroTv, { shelf: homeShelf(tvBtn) }); return; }
     if (ev.target.closest("#reshuffleHome")) {
@@ -1773,7 +1855,8 @@ async function viewHome() {
       return;
     }
     const row = homeShelf(ev.target);
-    if (row && ev.target.closest("a[href^='#/play/']")) keepPlayOrder(row.songs, row.playlist);
+    const opened = ev.target.closest("a[href^='#/play/']")?.getAttribute("href").slice("#/play/".length);
+    if (row && opened && opened !== activePlayer?.id) keepPlayOrder(row.songs, row.playlist);
     const artistBtn = ev.target.closest("[data-artist]");
     if (artistBtn) {
       const params = new URLSearchParams({ singer: artistBtn.dataset.artist });
@@ -1862,7 +1945,7 @@ async function viewSearch() {
       const res = await api(songsUrl(q, { language: "", singer: "" }));
       if (!alive || asked !== turn) return;
       const list = res.found ? foundSongs(res) : [];
-      keepPlayOrder(list.map((x) => x.song).filter((x) => x.status === "ready"));
+      keepListOrder(list.map((x) => x.song).filter((x) => x.status === "ready"));
       body.innerHTML = list.length
         ? `<div class="muted small" style="margin:10px 0 4px">${list.length} ${list.length === 1 ? "result" : "results"}</div>
            <div class="songs">${list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), false, line)).join("")}</div>`
@@ -2121,7 +2204,7 @@ async function viewLibrary(qs = "") {
       note.textContent = `A song counts as played after ${PLAY_COUNTS_AFTER} seconds of it, on any device: this computer, the phone app, the TV, the web player and Android Auto. The web player's and the car's plays come in within a few minutes. `
         + (res.plays_since ? `Counted since ${new Date(res.plays_since * 1000).toLocaleDateString(undefined, { dateStyle: "medium" })}.` : "None counted yet.");
       renderBanner(lastList, songs, !!res.found);
-      keepPlayOrder(lastList.filter((x) => x.status === "ready"));
+      keepListOrder(lastList.filter((x) => x.status === "ready"));
 
       const html = list.length ? list.map(({ song: s, line }) => songRow(s, warningsOpen.has(s.id), s.id === last, line, !!filter.singer)).join("") :
         res.found ? `<div class="card muted">${nothingFound(query)}</div>` :
@@ -5932,6 +6015,8 @@ function backgroundPanel(song, button, panel, changed, player) {
 // Material-style icons (24px grid).
 const ICON = {
   more: "M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  dj: "M5 13h3v7H5zm5.5-5h3v12h-3zM16 12h3v8h-3zM18.5 2l.9 2.6L22 5.5l-2.6.9-.9 2.6-.9-2.6L15 5.5l2.6-.9z",
+  sparkle: "M10.5 5l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5L3 12.5l5.5-2zM18.5 2l.9 2.6L22 5.5l-2.6.9-.9 2.6-.9-2.6L15 5.5l2.6-.9z",
   share: "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z",
   link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
   chat: "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z",
@@ -7317,6 +7402,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       minimize, expand,
       toggle: () => toggle(),
       pause: () => { if (player.playing) toggle(); },
+      autoplayOn: () => { autoNext = true; showAuto(); },
       close: (opts) => destroyPlayer(opts),
       isPlaying: () => player.playing,
       isRecording: () => !!recorder?.recording(),

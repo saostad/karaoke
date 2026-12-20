@@ -209,6 +209,20 @@ h2 { font-size: 18px; margin: 22px 0 10px; letter-spacing: -.01em; }
 /* Jump back in (2x3 quick-pick grid like Spotify Home) */
 .quick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
 @media (min-width: 720px) { .quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } }
+/* Home's mixes: one row of four, in the colours they have in the car (CarArtCard.kt) */
+.home-mixes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 22px; }
+.mix-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+  min-width: 0; min-height: 92px; padding: 8px 2px; border: 0; border-radius: 12px; color: var(--text);
+  font-size: 12px; font-weight: 700; line-height: 1.2; text-align: center; transition: filter .15s;
+  background: linear-gradient(135deg, hsl(var(--a) 55% 38%), hsl(var(--b) 60% 18%)); }
+.mix-tile:hover { filter: brightness(1.12); background: linear-gradient(135deg, hsl(var(--a) 55% 38%), hsl(var(--b) 60% 18%)); }
+.mix-tile.dj { --a: 278; --b: 326; }
+.mix-tile.surprise { --a: 24; --b: 352; }
+.mix-tile.shuffle { --a: 196; --b: 238; }
+.mix-tile.singers { --a: 334; --b: 282; }
+.mix-tile i { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%;
+  background: rgb(255 255 255 / .16); font-size: 23px; }
+@media (min-width: 720px) { .mix-tile { flex-direction: row; gap: 12px; min-height: 72px; font-size: 15px; } }
 .quick-card { display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 10px 0 0;
   border-radius: 8px; overflow: hidden; background: rgb(255 255 255 / .07);
   border: 1px solid rgb(255 255 255 / .06); color: var(--text); text-decoration: none;
@@ -340,6 +354,8 @@ body:not(.tv-on) .tv-only { display: none !important; }
 .artist-card { flex: none; width: 110px; scroll-snap-align: start; display: flex; flex-direction: column;
   align-items: center; gap: 7px; padding: 8px 6px; border-radius: 12px; background: none; border: 0;
   color: var(--text); cursor: pointer; text-align: center; transition: background .15s; min-height: 0; }
+.artist-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; margin-top: 10px; }
+.artist-grid .artist-card { width: auto; min-width: 0; }
 .artist-card:hover { background: rgb(255 255 255 / .06); }
 @media (min-width: 720px) { .artist-card { width: 132px; } }
 .artist-av { position: relative; width: 92px; height: 92px; border-radius: 50%; overflow: hidden;

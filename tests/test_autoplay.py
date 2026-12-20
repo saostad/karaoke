@@ -110,3 +110,30 @@ def test_tv_playlist_updates_and_shuffle_wrap_in_both_directions():
         assert after("b", preview=True, **args)["ids"] == expected
         assert after("b", **args)["next"] == (expected[0] if expected else None)
         assert after("b", step=-1, **args)["next"] == (expected[-1] if expected else None)
+
+
+def test_a_list_on_the_page_is_the_play_order_only_once_a_song_is_picked_from_it():
+    if not (node := shutil.which("node")):
+        pytest.skip("node is needed to run app.js")
+    script = """
+const src = require("fs").readFileSync(process.argv[1], "utf8").replace(/\\r\\n/g, "\\n");
+const at = src.indexOf("let orderRevision =");
+const part = src.slice(at, src.indexOf("function savedOrder", at)) +
+  "return [keepPlayOrder, keepListOrder, playFromList];";
+const run = (activePlayer, TV = false) => {
+  const session = {};
+  const [keepPlayOrder, keepListOrder, playFromList] = new Function(
+    "sessionSet", "TV", "activePlayer", part)((k, v) => { session[k] = v; }, TV, activePlayer);
+  keepPlayOrder([{id: "mix"}]);
+  keepListOrder([{id: "a"}, {id: "b"}], "party");
+  const before = session.playOrder;
+  playFromList();
+  return [before, session.playOrder, session.playPlaylist];
+};
+console.log(JSON.stringify([run({}), run(null), run({}, true)]));
+"""
+    out = subprocess.run([node, "-e", script, str(APP_JS)], capture_output=True, text=True,
+                         check=True, encoding="utf-8")
+    picked = ['["a","b"]', "party"]
+    assert json.loads(out.stdout) == [['["mix"]', *picked], ['["a","b"]', *picked],
+                                      ['["a","b"]', *picked]]

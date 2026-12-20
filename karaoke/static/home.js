@@ -111,3 +111,70 @@ export function homeRows(songs, { recent = [], playlists = [], languages = [], d
   if (allArtists) rows.push(...artists.filter((a) => a !== spotlight));
   return rows;
 }
+
+// ---------- mixes: DJ Mix, Surprise me, Shuffle all (CarDj.kt is the same for the car) ----------
+// How different two songs sound (0 = alike). moods: { id: visuals.mood }.
+export function moodDistance(a, b, moods = {}) {
+  const x = moods[a.id], y = moods[b.id];
+  let far = 0;
+  if (x && y) {
+    const apart = (k) => Math.abs(x[k] - y[k]) / 100;
+    far += 1.6 * apart("e") + 1.8 * apart("r") + 1.1 * apart("h") + apart("p") + .9 * apart("b") + .5 * apart("v");
+    // Half and double tempo feel alike; with hardly any beat, the tempo measured says little.
+    const tempo = Math.min(Math.abs(x.t - y.t), Math.abs(x.t - y.t * 2), Math.abs(x.t * 2 - y.t));
+    far += 1.4 * Math.min(x.r, y.r) / 100 * Math.min(1, tempo / 45);
+  } else if (fromVideo(a) !== fromVideo(b)) far += .15;
+  if (a.language && b.language && a.language !== b.language) far += .95;
+  if (a.duration > 0 && b.duration > 0) far += .25 * Math.min(1, Math.abs(a.duration - b.duration) / 180);
+  return far;
+}
+// All the songs in an order that flows from seed (which is not in it): each is close in mood to
+// the one before and to the seed, with singers apart and songs sung lately later.
+export function djQueue(seed, songs, { moods = {}, recent = [], variety = 8, artistGap = 4, random = Math.random } = {}) {
+  const lately = new Set(recent);
+  const pool = songs.filter((s) => s.id !== seed.id)
+    .map((song) => ({ song, who: artist(song), base: .35 * moodDistance(seed, song, moods) + (lately.has(song.id) ? .3 : 0) }));
+  const queue = [], singers = [artist(seed)];
+  let now = seed;
+  while (pool.length) {
+    const top = [];  // the closest, best first: [score, place in pool]
+    for (let i = 0; i < pool.length; i++) {
+      const { song, who, base } = pool[i];
+      let score = base + .65 * moodDistance(now, song, moods);
+      if (who) score += who === artist(now) ? 1.6 : singers.includes(who) ? .55 : 0;
+      if (top.length === variety && score >= top[top.length - 1][0]) continue;
+      let at = top.length;
+      while (at && top[at - 1][0] > score) at--;
+      top.splice(at, 0, [score, i]);
+      if (top.length > variety) top.pop();
+    }
+    const weights = top.map(([score]) => 1 / (score - top[0][0] + .12) ** 2);
+    let r = random() * weights.reduce((a, b) => a + b, 0), k = 0;
+    while (k < top.length - 1 && (r -= weights[k]) > 0) k++;
+    [{ song: now }] = pool.splice(top[k][1], 1);
+    queue.push(now);
+    singers.push(artist(now));
+    if (singers.length > artistGap) singers.shift();
+  }
+  return queue;
+}
+// Shuffled, with the same singer not twice in a row where possible.
+export function shuffleQueue(songs, random = Math.random) {
+  const left = [...songs], queue = [];
+  for (let i = left.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [left[i], left[j]] = [left[j], left[i]];
+  }
+  while (left.length) {
+    const last = queue.length ? artist(queue[queue.length - 1]) : "";
+    const at = last ? left.findIndex((s) => artist(s) !== last) : 0;
+    queue.push(...left.splice(Math.max(0, at), 1));
+  }
+  return queue;
+}
+// Shuffled, songs not sung lately first.
+export function surpriseQueue(songs, recent = [], random = Math.random) {
+  const lately = new Set(recent);
+  return [...shuffleQueue(songs.filter((s) => !lately.has(s.id)), random),
+    ...shuffleQueue(songs.filter((s) => lately.has(s.id)), random)];
+}
