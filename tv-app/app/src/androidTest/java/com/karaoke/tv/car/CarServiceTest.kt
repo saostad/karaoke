@@ -125,4 +125,55 @@ class CarServiceTest {
         Thread.sleep(500)
         assertEquals("bb22", on { browser.currentMediaItem?.mediaId })
     }
+
+    /** Dorna Radio: over a song's end the presenter speaks (on the car's screen too), goes on
+     *  after it has ended, and then the next song starts. */
+    @Test fun theRadioSpeaksBetweenTheSongs() {
+        val store = Store(root)
+        val site = "https://karaoke.example.com"
+        store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio").put("radio_talk_after", 0.2))
+        // A sentence after each song, kept on the phone already (the website can't be reached here).
+        val clips = File(context.cacheDir, "radio").apply { mkdirs() }
+        for (name in listOf("0000000000000a11.mp3", "0000000000000b22.mp3")) assets.open("vocals.mp3").use { i -> File(clips, name).outputStream().use { i.copyTo(it) } }
+        val radio = JSONObject("""{"on": true, "chime": null, "messages": [], "langs": {"en": {"ident": [], "hello": {}, "time": {},
+            "sky": {}, "temp": {}, "next": []}}, "songs": {"aa11": {"lang": "en", "out": "0000000000000a11.mp3"},
+            "bb22": {"lang": "en", "out": "0000000000000b22.mp3"}}}""")
+        val listed = listOf(Listed("aa11", "La Prueba", "Prueba", 6.0), Listed("bb22", "Segunda", "Prueba", 6.0))
+        store.setListed(site, "\"1\"", listed, JSONObject().put("songs", org.json.JSONArray(listed.map { it.toJson() })).put("radio", radio).toString().toByteArray())
+
+        val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        val tile = home.single { it.mediaId == CarBrowse.ACTION_RADIO }
+        assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId(CarBrowse.ACTION_RADIO).build()); browser.prepare(); browser.play() }
+        Thread.sleep(500)
+        val first = on { browser.currentMediaItem?.mediaId }
+        assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.contains("Dorna Radio: On"))
+        val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
+        assertEquals("the singer as recorded on the radio", 100, (on { browser.mediaButtonPreferences }
+            .first { it.displayName.toString().startsWith("Singer louder") }.displayName.toString().filter(Char::isDigit)).toInt())
+        var onAir = false
+        var afterTheSong = false
+        val until = System.currentTimeMillis() + 20000
+        while (System.currentTimeMillis() < until && on { browser.currentMediaItem?.mediaId } == first) {
+            on {
+                if (browser.mediaMetadata.title.toString() == "● Dorna Radio") {
+                    onAir = true
+                    // The song is over, the presenter isn't: the car shows it playing.
+                    if (browser.currentPosition >= 5900 && browser.playWhenReady) afterTheSong = true
+                }
+            }
+            Thread.sleep(100)
+        }
+        assertTrue("the presenter was on the car's screen", onAir)
+        assertTrue("she went on after the song, shown playing", afterTheSong)
+        assertTrue("then the next song", on { browser.currentMediaItem?.mediaId } != first)
+        Thread.sleep(500)
+        assertTrue(on { browser.isPlaying })
+        assertEquals(1, prefs.getInt("radio_breaks", -1))
+
+        // Another pick: the songs go on without the presenter.
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare() }
+        Thread.sleep(500)
+        assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.none { it.endsWith(": On") && it.startsWith("Dorna") })
+    }
 }

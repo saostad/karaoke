@@ -42,6 +42,18 @@
     <!-- Songs played in the car are kept on the phone up to this size; past it, the ones
          played longest ago go first (Songs for the car can clear it all). -->
     <integer name="car_cache_max_mb">6000</integer>
+    <!-- Dorna Radio in the car (CarRadio), as on the other screens (static/radio.js): how often
+         it looks whether the presenter's time has come, and how often the music's level moves
+         under her; what is said is loaded this long ahead; the music goes down this long as she
+         starts, the sentences are this far apart, and the music fades away this long before she
+         ends. A notice (no presenter now) stays on the car's screen this long. -->
+    <integer name="car_radio_check_ms">250</integer>
+    <integer name="car_radio_ramp_ms">40</integer>
+    <integer name="car_radio_plan_ahead_seconds">30</integer>
+    <integer name="car_radio_duck_ms">700</integer>
+    <integer name="car_radio_gap_ms">220</integer>
+    <integer name="car_radio_fade_out_ms">1200</integer>
+    <integer name="car_radio_notice_ms">6000</integer>
 
     <!-- Protocol values shared with the server (karaoke/discovery.py); not settings. The
          server's own address and port are not here: they come from its answer. -->

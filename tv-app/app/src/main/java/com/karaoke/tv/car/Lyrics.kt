@@ -36,7 +36,9 @@ data class LyricRules(
  * A song's timed lyrics, timed as the player in static/app.js times them (lineShowTimes,
  * lineClearTimes, introSkip): `offsetMs` is the song's sync (positive: the lyrics come later).
  */
-class Lyrics(val lines: List<Line>, private val offsetMs: Int, private val rules: LyricRules) {
+class Lyrics(val lines: List<Line>, private val offsetMs: Int, private val rules: LyricRules,
+             /** When the last word sung ends (seconds, on the lyrics' clock); -1: nothing is sung. */
+             private val lastWord: Double = lines.maxOfOrNull { it.end } ?: -1.0) {
     private val showAt = lines.mapIndexed { i, ln ->
         val prevEnd = if (i > 0) lines[i - 1].end else 0.0
         minOf(ln.start, maxOf(ln.start - rules.leadIn, prevEnd))
@@ -64,10 +66,19 @@ class Lyrics(val lines: List<Line>, private val offsetMs: Int, private val rules
         return if (at > 0) (at * 1000).toLong() else 0
     }
 
+    /** When the radio's presenter starts, on the song's clock (static/radio.js talkTime): [after]
+     *  seconds behind the last word sung; null: at the song's end (nothing is sung, or it is
+     *  over by then). */
+    fun talkAt(after: Double, duration: Double): Double? {
+        val at = lastWord + offsetMs / 1000.0 + after
+        return if (lastWord < 0 || at >= duration - 1) null else at
+    }
+
     companion object {
         /** From a published song (songs/<id>.json). Lines without words are left out. */
         fun of(song: JSONObject, rules: LyricRules): Lyrics {
             val out = mutableListOf<Line>()
+            var lastWord = -1.0
             val lines = song.getJSONObject("lyrics").getJSONObject("data").getJSONArray("lines")
             for (i in 0 until lines.length()) {
                 val ln = lines.getJSONObject(i)
@@ -78,9 +89,10 @@ class Lyrics(val lines: List<Line>, private val offsetMs: Int, private val rules
                 }
                 val first = words.getJSONObject(0).getDouble("start")
                 val last = words.getJSONObject(words.length() - 1).getDouble("end")
+                for (w in 0 until words.length()) lastWord = maxOf(lastWord, words.getJSONObject(w).optDouble("end", last))
                 out += Line(ln.optDouble("start", first), ln.optDouble("end", last), text)
             }
-            return Lyrics(out, song.optInt("offset_ms", 0), rules)
+            return Lyrics(out, song.optInt("offset_ms", 0), rules, lastWord)
         }
     }
 }

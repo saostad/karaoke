@@ -51,6 +51,7 @@ private fun parseDuration(duration: String) = (duration.substringBefore(':').toI
 class TvHome(private val activity: Activity, private val actions: Actions) {
     interface Actions {
         fun play(song: Song)
+        fun radio()
         fun find()
         fun filter()
         fun add()
@@ -87,7 +88,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val HOLD_MS = ViewConfiguration.getLongPressTimeout().toLong() // OK held this long: the quick menu
     }
 
-    private enum class Zone { CARDS, ARTISTS, LIBRARY, ADD_SONG, FILTER, SEARCH }
+    private enum class Zone { CARDS, RADIO, ARTISTS, LIBRARY, ADD_SONG, FILTER, SEARCH }
 
     private val main = Handler(Looper.getMainLooper())
     private val ease = PathInterpolator(.2f, .8f, .2f, 1f)
@@ -113,6 +114,9 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private val backViews = Array(2) { object : View(activity) { override fun hasOverlappingRendering() = false } }
     private val backArts = Array(2) { ArtDrawable(0f, 0.22f) }
     private var backLayer = 0
+    // Songs without end, with a presenter between them (static/app.js playMix "radio").
+    private val radioText = label("", 1.25f, ink, true)
+    private val radioBtn = pill(R.drawable.ic_tv_radio, radioText).apply { visibility = View.GONE }
     private val artistsBtn = pill(R.drawable.ic_car_artists, label("Artists", 1.25f, ink, true))
     private val libraryBtn = pill(R.drawable.ic_car_library, label("All songs", 1.25f, ink, true))
     private val dots = LinearLayout(activity)
@@ -196,6 +200,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val right = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             clipChildren = false
+            addView(radioBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(artistsBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(libraryBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
             addView(addBtn, LinearLayout.LayoutParams(-2, px(3.2f)).apply { marginEnd = px(1f) })
@@ -354,6 +359,9 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         }
         menu.update(playlists)
         anyReady = o.optBoolean("anyReady")
+        // The station's name; none from a server without the radio, or with it off.
+        radioText.text = o.optString("radio")
+        radioBtn.visibility = if (anyReady && radioText.text.isNotEmpty()) View.VISIBLE else View.GONE
         addBtn.visibility = if (anyReady) View.VISIBLE else View.GONE
         if (!anyReady && zone == Zone.ADD_SONG) toButton(Zone.FILTER)
         source = (0 until list.length()).map { g ->
@@ -677,6 +685,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private fun cardAt(line: Int, c: Int) = shownLines[line]?.card(c)
 
     private fun button(z: Zone) = when (z) {
+        Zone.RADIO -> radioBtn
         Zone.ARTISTS -> artistsBtn
         Zone.LIBRARY -> libraryBtn
         Zone.ADD_SONG -> addBtn
@@ -842,6 +851,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
                     select(artist to g.cursor(artist), false)
                 }
                 Zone.LIBRARY -> select(groups.indexOfFirst { it.key == HomeShelves.LIBRARY } to 0, false)
+                Zone.RADIO -> actions.radio()
                 Zone.ADD_SONG -> actions.add()
                 Zone.FILTER -> actions.filter()
                 Zone.SEARCH -> actions.find()
@@ -863,7 +873,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val now = SystemClock.uptimeMillis()
         if (event.repeatCount > 0 && now - lastMove < REPEAT_MS) return true
         when (zone) {
-            Zone.ARTISTS, Zone.LIBRARY, Zone.ADD_SONG, Zone.FILTER, Zone.SEARCH -> when (dir) {
+            Zone.RADIO, Zone.ARTISTS, Zone.LIBRARY, Zone.ADD_SONG, Zone.FILTER, Zone.SEARCH -> when (dir) {
                 1 -> select(at to col, false)
                 2, 3 -> {
                     val buttons = Zone.entries.filter { it != Zone.CARDS && button(it).visibility == View.VISIBLE }

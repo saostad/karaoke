@@ -164,3 +164,15 @@ def test_the_music_fades_in_when_a_song_starts_and_starts_over():
                                  ["ramp", 1, pytest.approx(sound + 3)]]
     assert again["sound"] > first["sound"] + 7
     assert seek["plan"] == [["set", 1, pytest.approx(seek["sound"])]]  # full volume
+
+
+def test_each_screen_declares_the_keys_it_answers():
+    """A screen that sets `onKey` without declaring it stops with a ReferenceError (a module is
+    strict): the TV's home screen showed no songs after the mini-player came."""
+    src = (HERE.parent / "karaoke" / "static" / "app.js").read_text(encoding="utf-8")
+    starts = [m.start() for m in re.finditer(r"^(?:async )?function \w+", src, re.M)] + [len(src)]
+    declared = re.compile(r"\n  (?:let|const|var) onKey\b")
+    undeclared = [re.match(r"(?:async )?function (\w+)", src[a:]).group(1)
+                  for a, b in zip(starts, starts[1:], strict=False)
+                  if re.search(r"\n  onKey = ", src[a:b]) and not declared.search(src[a:b])]
+    assert undeclared == []

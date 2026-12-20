@@ -1234,6 +1234,20 @@ body.tv .toast { font-size: 1.2rem; padding: .8rem 1.6rem; border-radius: 2rem; 
 .on-air .up-title { font-size: 1.25em; font-weight: 700; overflow-wrap: anywhere; }
 .on-air button { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; }
 @media (prefers-reduced-motion: reduce) { .radio-chip i, .on-air-head i, .on-air { animation: none; } }
+/* On the TV: the station under the song's name, and the break as big as "Next song" */
+.tvp .radio-chip { position: static; transform: none; display: inline-flex; width: fit-content; margin-top: .9rem; gap: .6rem;
+  min-height: 0; padding: .35rem 1rem; font-size: 1.15rem; background: rgb(0 0 0 / .4); }
+.tvp .radio-chip[hidden] { display: none; }
+.tvp :is(.radio-chip, .on-air-head) i { width: .7rem; height: .7rem; }
+.tvp .on-air { width: 42rem; gap: .4rem; padding: 2rem 2.5rem 2.5rem; border: .08rem solid rgb(255 255 255 / .15); border-radius: 1.8rem;
+  background: linear-gradient(155deg, #262239, #151320); box-shadow: 0 1.4rem 5rem rgb(0 0 0 / .5); font-size: 1.4rem; }
+.tvp .on-air-head { gap: .7rem; font-size: 1.2rem; }
+.tvp .on-air-head b { color: var(--tv-text); font-size: 1.6rem; }
+.tvp .on-air .muted { color: #c8c3d9; font-size: 1.2rem; }
+.tvp .on-air .up-title { font-size: 2.7rem; line-height: 1.4; font-weight: 800; }
+.tvp .on-air button { gap: .5rem; height: 4.2rem; margin-top: 1.6rem; padding: 0 3rem; border-radius: 3rem;
+  background: var(--tv-glass); color: var(--tv-text); font-size: 1.5rem; font-weight: 700; }
+.tvp .on-air button:focus { background: var(--tv-gold); color: var(--tv-bg); box-shadow: 0 0 0 .2rem #191624, 0 0 0 .35rem var(--tv-gold); }
 /* Keep the last lyrics and player controls out of the TV's next-song prompt. */
 .tvp.between-songs :is(.tvp-info, .lyrics, .tvp-controls, .tvp-progress) { visibility: hidden; }
 .tvp.between-songs .tvp-scrim { background: rgb(7 6 12 / .64); }

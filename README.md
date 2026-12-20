@@ -382,8 +382,13 @@ The voice is made on the computer by [Smart Voices](https://github.com/saostad/s
 which has to run there with its Persian (Pocket) and English voices installed; that Persian
 voice is for non-commercial use. Every sentence is spoken once and kept in `~/Karaoke/radio`, so
 the phone and the web player need nothing. A name that may be said wrong is left out. The
-weather comes from [Open-Meteo](https://open-meteo.com/), through the web player. The TV app and
-Android Auto don't have the radio yet.
+weather comes from [Open-Meteo](https://open-meteo.com/), through the web player.
+
+On the TV, **Dorna Radio** is at the top of Home, next to Artists; OK on **Skip** goes on to the
+next song while the presenter speaks, and turning Autoplay off ends the radio. In Android Auto it
+is the last tile of Quick play. Its first button then reads **Dorna Radio: On**: press it to go on
+without the presenter (the songs go on as DJ Mix).
+
 **Sing again** uses this device's history. **Recently added** shows the newest songs.
 The category rows and **Rediscover** spread songs and artists across rows. They refresh daily
 and when the app starts. **Shuffle** gives Rediscover a fresh mix on the phone or computer.

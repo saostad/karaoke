@@ -47,6 +47,7 @@ object CarArtCard {
         val size = px.coerceIn(128, 1024)
         val f = size.toFloat()
         val (h1, h2) = when (glyph) {
+            "radio" -> 356 to 18     // crimson → coral, as Home's radio tile
             "dj" -> 278 to 326       // electric violet → magenta
             "surprise" -> 24 to 352  // warm amber → coral
             "shuffle" -> 196 to 238  // bright cyan → indigo
@@ -99,6 +100,7 @@ object CarArtCard {
 
             val mode = glyph.ifEmpty { if (preferNote) "note" else "" }
             when (mode) {
+                "radio" -> drawRadioEmblem(c, cx, cy, f * 0.14f)
                 "dj" -> drawDjEmblem(c, cx, cy, f * 0.14f)
                 "surprise" -> drawSurpriseEmblem(c, cx, cy, f * 0.14f)
                 "shuffle" -> drawShuffleEmblem(c, cx, cy, f * 0.14f)
@@ -150,6 +152,32 @@ object CarArtCard {
             close()
         }
         c.drawPath(flag, paint)
+    }
+
+    /** A radio set: its body, the speaker and the dial (the same icon as on the other screens). */
+    private fun drawRadioEmblem(c: Canvas, cx: Float, cy: Float, r: Float) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(242, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        val body = Path().apply {
+            addRoundRect(cx - r, cy - r * 0.5f, cx + r, cy + r, r * 0.16f, r * 0.16f, Path.Direction.CW)
+        }
+        c.drawPath(body, fill)
+        val cut = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(255, 120, 24, 40)
+            style = Paint.Style.FILL
+        }
+        c.drawCircle(cx - r * 0.42f, cy + r * 0.3f, r * 0.34f, cut) // the speaker
+        c.drawRoundRect(cx + r * 0.12f, cy - r * 0.22f, cx + r * 0.8f, cy - r * 0.08f, r * 0.05f, r * 0.05f, cut) // the dial
+        c.drawRoundRect(cx + r * 0.38f, cy - r * 0.22f, cx + r * 0.5f, cy + r * 0.3f, r * 0.05f, r * 0.05f, cut)
+        val strap = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = fill.color
+            style = Paint.Style.STROKE
+            strokeWidth = r * 0.12f
+            strokeCap = Paint.Cap.ROUND
+        }
+        c.drawLine(cx - r * 0.7f, cy - r * 0.5f, cx + r * 0.6f, cy - r * 1.02f, strap) // the aerial
     }
 
     /** Equalizer bars + sparkle star for DJ Mix cards. */

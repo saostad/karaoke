@@ -18,6 +18,7 @@ object CarBrowse {
     const val ARTIST_PREFIX = "artist:"
     const val CATEGORY = "category:"
     const val ACTION_DJ = "action:dj"
+    const val ACTION_RADIO = "action:radio"
     const val ACTION_SURPRISE = "action:surprise"
     const val ACTION_SHUFFLE_ALL = "action:shuffle:all"
     const val ACTION_SHUFFLE_OFFLINE = "action:shuffle:offline"

@@ -24,6 +24,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import org.json.JSONObject
 
 /** The lyrics as a picture: the song's name, the line being sung, and the next one. */
@@ -83,6 +85,16 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     private var shown: Shown? = null
     private var art: ByteArray? = null
     private var renderGen = 0L
+    private var onAir: Shown? = null // the radio's presenter speaks: shown instead of the lyrics
+
+    /** The radio (CarRadio): while its presenter speaks after a song has ended, the car shows
+     *  it playing, and Pause and Play are for the presenter. */
+    interface Radio {
+        fun sounding(): Boolean
+        /** Play or Pause pressed; true if the radio took it. */
+        fun setPlay(play: Boolean): Boolean
+    }
+    var radio: Radio? = null
     private val tick = object : Runnable {
         override fun run() {
             update()
@@ -118,6 +130,25 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         main.removeCallbacks(tick)
         io.shutdown()
         renderer.shutdown()
+    }
+
+    /** The song now playing's lyrics, once read (null while they come, or without them). */
+    fun lyricsNow(): Lyrics? = lyrics?.takeIf { lyricsFor == exo.currentMediaItem?.mediaId }
+
+    /** Shows [shown] instead of the lyrics (the radio's presenter speaks), or the lyrics again. */
+    fun showOnAir(shown: Shown?) {
+        if (shown == onAir) return
+        onAir = shown
+        requested = null
+        update()
+    }
+
+    /** The radio changed what the car should show (playing or not). */
+    fun changed() = invalidateState()
+
+    override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (radio?.setPlay(playWhenReady) == true) { invalidateState(); return Futures.immediateVoidFuture() }
+        return super.handleSetPlayWhenReady(playWhenReady)
     }
 
     /** As on the other screens: start a little before the singing (Skip the intro). */
@@ -167,7 +198,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
             requested = null
             load(id)
         }
-        val now = lyrics?.at(exo.currentPosition / 1000.0) ?: Shown(null, null)
+        val now = onAir ?: lyrics?.at(exo.currentPosition / 1000.0) ?: Shown(null, null)
         if (now == requested && (art != null || renderGen > 0L)) return
         requested = now
         val meta = exo.currentMediaItem?.mediaMetadata
@@ -192,7 +223,9 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     }
 
     override fun getState(): State {
-        val s = super.getState()
+        val s = super.getState().let {
+            if (radio?.sounding() == true) it.buildUpon().setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build() else it
+        }
         val words = shown ?: return s
         val base = s.currentMetadata
         val m = base.buildUpon()

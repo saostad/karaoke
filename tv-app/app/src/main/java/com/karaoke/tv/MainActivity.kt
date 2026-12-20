@@ -993,6 +993,7 @@ class MainActivity : Activity() {
             val order = org.json.JSONArray(home?.playOrder(song).orEmpty())
             page("play(${JSONObject.quote(song.id)}, ${JSONObject.quote(song.playlist)}, $order)")
         }
+        override fun radio() = page("radio()")
         override fun find() = page("find()")
         override fun filter() = page("filter()")
         override fun add() = page("add()")

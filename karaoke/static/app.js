@@ -292,7 +292,7 @@ function playFromList() {
   saveOrder(listed.ids, listed.playlist);
 }
 // Radio: the songs of a mix with a presenter between them, until something else is picked.
-const radioOn = () => !TV && sessionGet("radio") !== null;
+const radioOn = () => sessionGet("radio") !== null;
 function radioOff() {
   if (!radioOn()) return;
   sessionSet("radio", null);
@@ -1435,7 +1435,7 @@ async function playMix(kind, songs, all) {
   if (kind === "singers") { location.hash = "#/singers"; return; }
   if (mixing || !songs.length) return;
   mixing = true;
-  if (!PHONE_APP) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
+  if (!PHONE_APP && !TV) getWebAudioBridge().ctx.resume().catch(() => {});  // the tap lets it play sound
   try {
     const recent = recentIds();
     if (kind === "surprise" || kind === "shuffle") { startMix(kind === "surprise" ? surpriseQueue(songs, recent) : shuffleQueue(songs)); return; }
@@ -6225,6 +6225,9 @@ async function viewTvLibrary() {
   // Filter, Add a new song and the songs. Browsers, and older apps, draw it here.
   const NATIVE = typeof window.KaraokeHome?.home === "function";
   const listSeen = { text: "" };  // the song list as last read: unchanged, it isn't read again
+  // The home screen's Radio button: the station's name, none if it is off in Settings.
+  const radioName = () => (settingsCache?.values.radio_on === false ? "" : settingsCache?.values.radio_name || RADIO_DEFAULTS.radio_name);
+  if (NATIVE) getSettings().catch((e) => console.warn("[karaoke] the radio button shows the default name, the settings can't be read", { fallback: true }, e));
   const last = sessionGet("lastSung");
   songEnded = false;
   let clockTimer = null;
@@ -6692,7 +6695,7 @@ async function viewTvLibrary() {
     const key = JSON.stringify([localDay(), again.map((x) => x.id),
       ready.map((x) => [x.id, x.title, x.artist, x.duration, x.language, fromVideo(x), x.singer_picture]),
       busy.map((x) => [x.id, preparing(x)]), filter.language, filter.singer,
-      playlists.map((p) => [p.id, p.name, p.songs.map((x) => x.id)]), perRow]);
+      playlists.map((p) => [p.id, p.name, p.songs.map((x) => x.id)]), perRow, radioName()]);
     if (key === lastKey) return;  // keep focus and scroll stable while nothing changed
     lastKey = key;
     addBtn.hidden = WEB || !ready.length;
@@ -6719,7 +6722,7 @@ async function viewTvLibrary() {
         ready: x.status === "ready", video: !!x.has_video, prep: x.status === "ready" ? null : preparing(x),
         hue: artHue(x.id + x.title), thumb: `/media/${x.id}/thumb.jpg`, alt: x.singer_picture || "", playlist });
       window.KaraokeHome.home(JSON.stringify({
-        perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
+        radio: radioName(), perRow, filter: filter.on ? filterName(filter, filters) : "All songs", anyReady: ready.length > 0,
         playlists: playlists.map((p) => ({ id: p.id, name: p.name, songs: p.songs.map((r) => r.id) })),  // the quick menu's
         groups: shelves.map((g) => ({ ...g, playlist: !!g.playlist, songs: g.songs.map((x) => item(x, g.playlist)) })),
       }));
@@ -6789,7 +6792,7 @@ async function viewTvLibrary() {
     if (song.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
     location.hash = `#/play/${song.id}`;
   }
-  onKey = (e) => {
+  const onKey = (e) => {
     if (adding()) {  // Done is the only button
       if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
       return;
@@ -6838,6 +6841,7 @@ async function viewTvLibrary() {
   }
   // What the TV app's home screen asks for (NATIVE).
   if (NATIVE) window.karaokeHome = {
+    radio: () => playMix("radio", songs.filter((x) => x.status === "ready"), songs),
     play(id, playlist, ids) {
       const list = playlist && playlists.find((p) => p.id === playlist);
       if (list) keepPlayOrder(list.songs, list.id);
@@ -7046,6 +7050,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     <div class="tvp-info">
       <div class="tvp-title" dir="auto">${esc(song.title)}</div>
       <div class="tvp-sub" dir="auto">${esc(song.artist || "")}</div>
+      <div class="radio-chip" id="radioChip" hidden><i></i><span dir="auto">${esc(cfg.radio_name || "Radio")}</span></div>
     </div>
     <div class="lyrics" id="lyrics"></div>
     <div class="tvp-load" id="loading">
@@ -7815,13 +7820,15 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       <div class="muted small">Next</div><div class="up-title" dir="auto">${esc(plan.next.title)}</div>
       ${plan.next.artist ? `<div class="muted small" dir="auto">${esc(plan.next.artist)}</div>` : ""}
       <button data-skip>${icon("next")} Skip</button>`;
-    mine.el.querySelector("[data-skip]").onclick = (ev) => { ev.stopPropagation(); go(); };
+    const skip = mine.el.querySelector("[data-skip]");
+    skip.onclick = (ev) => { ev.stopPropagation(); go(); };
     stage.append(mine.el);
+    if (TV) { hideBar(); skip.focus(); }  // the remote's OK skips to the next song
     mine.stop = talk(player.ctx, plan.sounds, { music: player.gainAll, to: player.lagNode, level: cfg.radio_music_level / 100, done: go });
     return true;
   }
   const PLAN_AHEAD = 30;
-  if (!TV) radioTimer = setInterval(() => {
+  radioTimer = setInterval(() => {
     if (talking && !talking.over && (!player.playing || player.time < talking.from - 1)) {  // paused, or moved back
       stopTalk();
       radioBreak = null;
@@ -8174,6 +8181,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (e.key === "MediaRewind") { seekTo(player.time - 10); return; }
     if (TV) {
       if (tvPlOpen()) { tvPlaylistsKey(e); return; }
+      if (e.key === "Enter" && talking?.el.contains(document.activeElement)) { e.preventDefault(); document.activeElement.click(); return; }
       if (barOpen()) {  // controls open: D-pad moves between them, OK presses the focused one
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); spatialMove(DPAD[e.key], ".tvb", bar); showBar(); }
         else if (e.key === "ArrowDown") { e.preventDefault(); hideBar(); }

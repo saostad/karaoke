@@ -50,6 +50,7 @@ class CarService : MediaLibraryService() {
     private lateinit var sync: Sync
     private lateinit var stems: Stems
     private lateinit var player: LyricsPlayer
+    private lateinit var radio: CarRadio
     private var session: MediaLibrarySession? = null
     private var djMode = false
     private val prefs by lazy { getSharedPreferences("car", MODE_PRIVATE) }
@@ -134,8 +135,13 @@ class CarService : MediaLibraryService() {
             }
         })
         player = LyricsPlayer(stems.player, { id -> store.find(id)?.let { CarCache.songJson(this, store.site, it) } },
-            { store.rules }, LyricCard(resources.getInteger(R.integer.car_card_px)),
+            // On the radio, songs start near the singing, as on the other screens.
+            { store.rules.let { if (::radio.isInitialized && radio.on) it.copy(skipIntro = true) else it } },
+            LyricCard(resources.getInteger(R.integer.car_card_px)),
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
+        radio = CarRadio(this, stems.player, store, player, HttpWeb(resources.getInteger(R.integer.car_connect_timeout_ms),
+            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android")) { session?.setMediaButtonPreferences(buttons()) }
+        player.radio = radio
         session = MediaLibrarySession.Builder(this, player, Library())
             .setMediaButtonPreferences(buttons())
             // Android Auto interpolates the progress bar locally; periodic position ticks trigger
@@ -238,6 +244,7 @@ class CarService : MediaLibraryService() {
         asking.shutdown()
         savePlayback(stems.player.currentMediaItem?.mediaId,
             stems.player.currentPosition.coerceAtLeast(0L), recordHistory = false)
+        radio.release()
         player.stopLyrics()
         session?.run { player.release(); release() }
         session = null
@@ -271,9 +278,11 @@ class CarService : MediaLibraryService() {
         val now = (stems.singer * 100).toInt()
         val shuffling = stems.player.shuffleModeEnabled
         return ImmutableList.of(
-            CommandButton.Builder(if (djMode) CommandButton.ICON_SHUFFLE_STAR else CommandButton.ICON_RADIO)
+            // On the radio, this button turns it off (the songs go on as DJ Mix).
+            CommandButton.Builder(when { radio.on -> CommandButton.ICON_SIGNAL; djMode -> CommandButton.ICON_SHUFFLE_STAR
+                    else -> CommandButton.ICON_RADIO })
                 .setSessionCommand(TOGGLE_DJ)
-                .setDisplayName(if (djMode) "DJ: On" else "DJ: Off").build(),
+                .setDisplayName(when { radio.on -> "${radio.rules.name}: On"; djMode -> "DJ: On"; else -> "DJ: Off" }).build(),
             CommandButton.Builder(if (shuffling) CommandButton.ICON_SHUFFLE_ON else CommandButton.ICON_SHUFFLE_OFF)
                 .setSessionCommand(TOGGLE_SHUFFLE)
                 .setDisplayName(if (shuffling) "Shuffle: On" else "Shuffle: Off").build(),
@@ -286,11 +295,30 @@ class CarService : MediaLibraryService() {
 
     private fun singer(by: Float) {
         stems.setSinger(Math.round((stems.singer + by) * 100) / 100f)
-        prefs.edit().putInt("singer", (stems.singer * 100).toInt()).apply()
+        // The radio keeps its own level (100% at first: the songs as recorded), as on the other screens.
+        prefs.edit().putInt(if (radio.on) PREF_RADIO_SINGER else "singer", (stems.singer * 100).toInt()).apply()
+        session?.setMediaButtonPreferences(buttons())
+    }
+
+    /** Dorna Radio: the songs of DJ Mix, with the presenter between them (CarRadio). */
+    private fun radioOn() {
+        djMode = true
+        stems.player.shuffleModeEnabled = false
+        radio.start()
+        stems.setSinger(prefs.getInt(PREF_RADIO_SINGER, radio.rules.singerVolume) / 100f)
+        session?.setMediaButtonPreferences(buttons())
+    }
+
+    /** Anything else picked, or the radio's button pressed: the songs go on without the presenter. */
+    private fun radioOff() {
+        if (!radio.on) return
+        radio.stop()
+        stems.setSinger(prefs.getInt("singer", resources.getInteger(R.integer.car_singer_start)) / 100f)
         session?.setMediaButtonPreferences(buttons())
     }
 
     private fun toggleDj() {
+        if (radio.on) { radioOff(); return }
         djMode = !djMode
         if (djMode) {
             stems.player.shuffleModeEnabled = false
@@ -301,7 +329,7 @@ class CarService : MediaLibraryService() {
 
     private fun toggleShuffle() {
         val next = !stems.player.shuffleModeEnabled
-        if (next) djMode = false
+        if (next) { radioOff(); djMode = false }
         stems.player.shuffleModeEnabled = next
         if (next && stems.player.mediaItemCount <= 1) {
             val all = playableSongs()
@@ -370,6 +398,10 @@ class CarService : MediaLibraryService() {
                 if (songs.size == 1) "1 song" else "${songs.size} songs", "shuffle", "Quick play"),
             actionItem(CarBrowse.ACTION_SINGERS, "Pick a singer",
                 if (artistsCount == 1) "1 singer" else "$artistsCount singers", "singer", "Quick play", browsable = true),
+        ) + listOfNotNull(
+            // A web player with the radio (its settings name the station), unless it is off there.
+            if (store.playerSettings.let { it.has("radio_name") && it.optBoolean("radio_on", true) }) actionItem(CarBrowse.ACTION_RADIO, radio.rules.name,
+                "Songs with a presenter between them", "radio", "Quick play") else null,
         )
     }
 
@@ -632,6 +664,7 @@ class CarService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val asked = mediaItems.singleOrNull()
             val askedId = asked?.mediaId
+            if (askedId != CarBrowse.ACTION_RADIO) radioOff()
             if (askedId != null) {
                 resolveAction(askedId)?.let { return Futures.immediateFuture(it) }
             }
@@ -663,6 +696,12 @@ class CarService : MediaLibraryService() {
             val all = playableSongs()
             if (all.isEmpty()) return null
             val list: List<Kept> = when {
+                id == CarBrowse.ACTION_RADIO -> {
+                    val curId = stems.player.currentMediaItem?.mediaId ?: prefs.getString(PREF_LAST_SONG, null)
+                    val seed = all.firstOrNull { it.id == curId } ?: all.random()
+                    radioOn()
+                    CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                }
                 id == CarBrowse.ACTION_DJ -> {
                     djMode = true
                     stems.player.shuffleModeEnabled = false
@@ -737,6 +776,7 @@ class CarService : MediaLibraryService() {
         const val PREF_PLAYS = "plays_waiting" // PlaysOutbox
         const val PREF_LAST_SONG = "last_song"
         const val PREF_LAST_POS_MS = "last_pos_ms"
+        const val PREF_RADIO_SINGER = "radio_singer"
         // MediaDescriptionCompat.EXTRA_DOWNLOAD_STATUS / STATUS_DOWNLOADED: the car shows a "downloaded" mark.
         const val EXTRA_DOWNLOAD_STATUS = "android.media.extra.DOWNLOAD_STATUS"
         const val STATUS_DOWNLOADED = 2L

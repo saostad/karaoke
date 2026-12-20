@@ -3,7 +3,7 @@
 
 // For a song list published before the radio (the same as karaoke/config.py: tests/test_radio.py).
 export const DEFAULTS = {
-  radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
+  radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
   radio_weather_every: 6, radio_singer_volume: 100, radio_talk_after: 1.5, radio_music_level: 22, radio_chime: true,
 };
 
