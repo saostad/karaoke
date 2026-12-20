@@ -481,3 +481,90 @@ def test_joining_mid_song_waits_until_the_break_and_does_not_layer_two_themes():
     assert plan["starts"] == [0, 11] and plan["duration"] == 16
     assert plan["bedAt"] == 10 and plan["fadeOut"] == 1
     assert plan["gains"][:2] == [[1, 0], [10, 0]]
+
+
+def test_presenter_gain_changes_only_speech_and_uses_the_original_take(quick):
+    add(quick, "a", "سفر", "Moein")
+    quick.settings.update({"radio_opening": True, "radio_story_chance": 100,
+                           "radio_station_music": True, "radio_presenter_db": 0})
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.tick()
+    old = radio.manifest(quick)
+    before = old["songs"]["a"]
+    audio, rate = sf.read(quick.radio_dir / before["next"])
+    voice.said.clear()
+    quick.settings.update({"radio_presenter_db": 2.5})
+    assert radio.manifest(quick) == old  # live while the new mix is prepared
+    presenter.tick()
+    new = radio.manifest(quick)
+    after = new["songs"]["a"]
+    assert new["chime"] == old["chime"] and new["beds"] == old["beds"]
+    assert new["langs"]["fa"]["opening"] == old["langs"]["fa"]["opening"]
+    assert [x["source"] for x in before["stories"]] == [x["source"] for x in after["stories"]]
+    assert before["stories"][0]["clip"] != after["stories"][0]["clip"]
+    assert before["next"] != after["next"]
+    changed, hz = sf.read(quick.radio_dir / after["next"])
+    assert hz == rate and changed.shape == audio.shape
+    assert 20 * np.log10(np.std(changed) / np.std(audio)) == pytest.approx(2.5, abs=.15)
+    quick.settings.update({"radio_presenter_db": -2})
+    presenter.tick()
+    softer, _ = sf.read(quick.radio_dir / radio.manifest(quick)["songs"]["a"]["next"])
+    assert 20 * np.log10(np.std(softer) / np.std(audio)) == pytest.approx(-2, abs=.15)
+    assert voice.said == []  # no re-synthesis and no gain applied twice
+
+
+def test_presenter_gain_keeps_quiet_syllables_linear_and_limits_only_peaks():
+    samples = np.array([-.99, -.08, 0, .12, .99], dtype=np.float32)
+    assert np.array_equal(radio.presenter_gain(samples, 0, 78), samples)
+    raised = radio.presenter_gain(samples, 2.5, 78)
+    assert np.allclose(raised[1:-1], samples[1:-1] * 10 ** (2.5 / 20))
+    assert .7 < raised[-1] <= .78 and raised[-1] == -raised[0]
+
+
+def test_encoded_voice_peaks_are_checked_before_publication(tmp_path, monkeypatch):
+    from karaoke import media
+
+    out = tmp_path / "voice.mp3"
+    rates = []
+
+    def overshoot(wav, encoded, bitrate, channels):
+        assert not out.exists() and channels == 1
+        rates.append(bitrate)
+        samples, rate = sf.read(wav)
+        # Simulate a transient that still overshoots at the higher bitrate.
+        samples[1] *= 1.5 if bitrate == radio.KBPS else 1.4
+        sf.write(encoded, samples, rate, format="WAV")
+
+    monkeypatch.setattr(media, "transcode", overshoot)
+    radio.save(np.array([.1, .6, -.2]), 24000, out, peak=78)
+    samples, _ = sf.read(out)
+    assert rates[0] < rates[1] == rates[2]
+    assert .77 < samples[1] <= .78
+    assert samples[2] == pytest.approx(-2 * samples[0], abs=.0001)
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_existing_recordings_upgrade_together_without_a_new_performance(quick):
+    quick.settings.update({"radio_presenter_db": 0})
+    presenter = radio.Presenter(quick, Voice())
+    presenter.tick()
+    old = radio.manifest(quick)
+    # The original library has MP3s only. Simulate an unreadable take mid-upgrade.
+    shutil.rmtree(quick.radio_dir / "takes")
+    damaged = quick.radio_dir / old["langs"]["en"]["time"]["1:00"]
+    original = damaged.read_bytes()
+    damaged.write_bytes(b"damaged")
+    quick.settings.update({"radio_presenter_db": 2.5})
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.tick()
+    assert presenter.status["state"] == "error"
+    assert radio.manifest(quick) == old
+    assert not (quick.radio_dir / "presenter.json").exists()
+    damaged.write_bytes(original)
+    presenter.tick()
+    assert presenter.status["state"] == "ready"
+    assert radio.active_mix(quick) == (2.5, 78)
+    assert not damaged.exists() and voice.said == []
+    assert radio.manifest(quick)["langs"]["en"] != old["langs"]["en"]

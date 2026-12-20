@@ -25,7 +25,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -337,6 +337,20 @@ class Plan:
     langs: dict[str, dict[str, Any]]
     messages: list[str]
     songs: dict[str, dict[str, Any]]
+    takes: dict[str, str] = field(default_factory=dict)  # broadcast file → original speech
+
+
+def presenter_mix(settings: Any) -> tuple[float, int]:
+    return float(settings["radio_presenter_db"]), settings["radio_presenter_peak"]
+
+
+def active_mix(svc: Service) -> tuple[float, int]:
+    """Existing libraries predate the gain control and contain the unboosted takes."""
+    path = svc.radio_dir / "presenter.json"
+    if not path.exists():
+        return 0.0, svc.settings["radio_presenter_peak"]
+    gain, peak = json.loads(path.read_text("utf-8"))
+    return gain, peak
 
 
 def active_revision(svc: Service) -> str:
@@ -344,14 +358,22 @@ def active_revision(svc: Service) -> str:
     return path.read_text(encoding="utf-8").strip() if path.exists() else ""
 
 
-def plan(svc: Service, revision: str | None = None) -> Plan:
+def plan(svc: Service, revision: str | None = None, *,
+         mix: tuple[float, int] | None = None) -> Plan:
     if revision is None:
         revision = active_revision(svc)
     s = svc.settings
+    gain, peak = mix or presenter_mix(s)
     out = Plan({CHIME: None}, {}, [], {})
 
     def add(line: Line) -> str:
         name = clip_name(line, s, revision)
+        if not line.opening:
+            take = name
+            if gain:
+                key = f"{take} {gain} {peak}"
+                name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
+            out.takes[name] = take
         out.clips.setdefault(name, line)
         return name
 
@@ -407,7 +429,7 @@ def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
     ids: only these songs."""
     if not svc.settings["radio_on"]:
         return {"on": False, "langs": {}, "messages": [], "songs": {}}
-    p, have = plan(svc), made(svc)
+    p, have = plan(svc, mix=active_mix(svc)), made(svc)
 
     def there(v: Any) -> Any:
         if isinstance(v, dict):
@@ -528,6 +550,21 @@ def levelled(sound: np.ndarray, rate: int) -> np.ndarray:
     return np.tanh(sound * gain * 0.9) / 0.9 if np.abs(sound).max() * gain > 0.95 else sound * gain
 
 
+def presenter_gain(sound: np.ndarray, db: float, peak: int) -> np.ndarray:
+    """Fixed boost, with a smooth knee only on peaks. No time-varying gain."""
+    gain = 10 ** (db / 20)
+    result = sound * gain
+    if gain <= 1:
+        return result
+    limit = peak / 100
+    knee = limit / gain
+    above = np.abs(result) > knee
+    high = np.abs(result[above]) - knee
+    width = limit - knee
+    result[above] = np.sign(result[above]) * (knee + width * np.tanh(high / width))
+    return result
+
+
 def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray, int]:
     """Mix the spoken station name into the original stereo theme once, for all players."""
     import soundfile as sf
@@ -550,19 +587,40 @@ def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray
     return np.tanh(mix), hz
 
 
-def save(sound: np.ndarray, rate: int, out: Path) -> None:
+def save(sound: np.ndarray, rate: int, out: Path, *, peak: int | None = None) -> None:
     import soundfile as sf
 
     from . import media
 
     out.parent.mkdir(parents=True, exist_ok=True)
     wav = out.with_suffix(".wav")
+    encoded = out.with_suffix(".mix.mp3")
     try:
         sf.write(wav, sound, rate, subtype="PCM_16")
         channels = 1 if sound.ndim == 1 else sound.shape[1]
-        media.transcode(wav, out, KBPS if channels == 1 else 160, channels)
+        # Maximum MPEG-2 Layer III bitrate for the 24 kHz voice.
+        full_rate = 160
+        media.transcode(wav, encoded, KBPS if channels == 1 else full_rate, channels)
+
+        def decoded_peak() -> float:
+            return float(np.max(np.abs(sf.read(encoded, dtype="float32")[0])))
+
+        if peak is not None and decoded_peak() > peak / 100:
+            # MP3 can recreate peaks above the input ceiling. Spend more bits on
+            # those clips first, then trim the whole take only if still necessary.
+            media.transcode(wav, encoded, full_rate, channels)
+            previous = float("inf")
+            while (level := decoded_peak()) > peak / 100:
+                if level >= previous:
+                    raise VoiceError("Can't limit the radio voice. Check the peak setting.")
+                previous = level
+                sound = sound * (peak / 100 / level)
+                sf.write(wav, sound, rate, subtype="PCM_16")
+                media.transcode(wav, encoded, full_rate, channels)
+        encoded.replace(out)
     finally:
         wav.unlink(missing_ok=True)
+        encoded.unlink(missing_ok=True)
 
 
 class Presenter:
@@ -578,7 +636,28 @@ class Presenter:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def make(self, name: str, line: Line | None) -> None:
+    def _take(self, line: Line, take: str) -> tuple[np.ndarray, int]:
+        """Use one lossless source for every adjustment, including a return to 0 dB."""
+        import soundfile as sf
+
+        folder = self.svc.radio_dir
+        master = folder / "takes" / (Path(take).stem + ".flac")
+        if master.is_file():
+            return sf.read(master, dtype="float32")
+        if (folder / take).is_file():
+            # Upgrade an existing recording without asking the model to perform it again.
+            sound, rate = sf.read(folder / take, dtype="float32")
+        else:
+            raw, rate = sf.read(io.BytesIO(self.voice(line, self.svc.settings)), dtype="float32")
+            sound = levelled(raw, rate)
+        master.parent.mkdir(parents=True, exist_ok=True)
+        tmp = master.with_suffix(".tmp")
+        sf.write(tmp, sound, rate, format="FLAC", subtype="PCM_24")
+        tmp.replace(master)
+        return sound, rate
+
+    def make(self, name: str, line: Line | None, take: str | None,
+             mix: tuple[float, int]) -> None:
         import soundfile as sf
 
         s, out = self.svc.settings, self.svc.radio_dir / name
@@ -591,14 +670,16 @@ class Presenter:
             save(levelled(chime(), 44100) * 0.5, 44100, out)
             return
         try:
-            sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
+            if take:
+                sound, rate = self._take(line, take)
+                sound = presenter_gain(sound, *mix)
+            else:
+                sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
+                sound, rate = opening_mix(sound, rate, s)
+            save(sound, rate, out, peak=mix[1] if take and mix[0] > 0 else None)
         except sf.LibsndfileError as exc:
-            raise VoiceError("Smart Voices sent a sound that can't be read.") from exc
-        if line.opening:
-            sound, rate = opening_mix(sound, rate, s)
-        else:
-            sound = levelled(sound, rate)
-        save(sound, rate, out)
+            log.error("Could not process radio audio", extra={"clip": name}, exc_info=True)
+            raise VoiceError("Check the saved radio recordings and Smart Voices.") from exc
         of = voice_of(line.lang, s)
         model = of.get("model") or of["voice"]
         if line.lang == "fa" and self.model:
@@ -625,7 +706,10 @@ class Presenter:
                             extra={"fallback": True})
                 self.status = self.status | {"state": "error", "error": str(exc)}
                 return 0
-        clips = plan(self.svc, revision).clips
+        mix = presenter_mix(s)
+        batch = plan(self.svc, revision, mix=mix)
+        clips = batch.clips
+        adjusting = active_mix(self.svc) != mix
         have, total, spoken, error = made(self.svc), len(clips), 0, None
         for name, line in clips.items():
             if self._stop.is_set():
@@ -634,9 +718,9 @@ class Presenter:
                 continue
             self.status = {"state": "speaking", "done": len(have & clips.keys()) + spoken,
                            "total": total, "error": None, "model": self.model,
-                           "updating": revision != active}
+                           "updating": revision != active, "adjusting": adjusting}
             try:
-                self.make(name, line)
+                self.make(name, line, batch.takes.get(name), mix)
                 spoken += 1
             except Refused as exc:
                 self._refused.add(name)
@@ -650,6 +734,12 @@ class Presenter:
                                 extra={"fallback": True, "error": str(exc)})
                 break
         else:
+            if mix != presenter_mix(s):
+                log.warning("Radio gain changed while processing. Retaining previous mix.",
+                            extra={"fallback": True})
+                self.status = self.status | {"state": "error", "adjusting": True,
+                                             "error": "Gain changed. Preparing the new mix."}
+                return spoken
             if revision != active:
                 # Only switch manifests once a complete new set exists. Changing the
                 # dictionary while a batch renders must never publish mixed readings.
@@ -662,6 +752,9 @@ class Presenter:
                             if line and line.lang == "fa":
                                 (self.svc.radio_dir / name).unlink(missing_ok=True)
                                 self.svc.db.drop_radio_clip(name)
+                                if name in batch.takes:
+                                    take = Path(batch.takes[name]).with_suffix(".flac")
+                                    (self.svc.radio_dir / "takes" / take).unlink(missing_ok=True)
                     log.warning("Incomplete Persian batch, retaining previous radio clips",
                                 extra={"fallback": True})
                     self.status = self.status | {
@@ -673,9 +766,18 @@ class Presenter:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(revision, encoding="utf-8")
                 tmp.replace(path)
+            if adjusting:
+                path = self.svc.radio_dir / "presenter.json"
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(mix), encoding="utf-8")
+                tmp.replace(path)
             for old in have - clips.keys():
                 (self.svc.radio_dir / old).unlink(missing_ok=True)
                 self.svc.db.drop_radio_clip(old)
+            keep = set(batch.takes.values())
+            for master in (self.svc.radio_dir / "takes").glob("*.flac"):
+                if master.with_suffix(".mp3").name not in keep:
+                    master.unlink(missing_ok=True)
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
                        "error": error, "last": error, "model": self.model,
