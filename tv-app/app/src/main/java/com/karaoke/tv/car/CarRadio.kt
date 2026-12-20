@@ -10,6 +10,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -45,6 +46,7 @@ class CarRadio(
     /** A break: what is said between this song and the next, loaded ahead. */
     private class Plan(val n: Int, val song: String, val next: String?) {
         var music: List<LongRange>? = null
+        var theme: Sound? = null
         var ready = false
         var quiet = false // nothing is said: the next song comes as without the radio
         var sounds: List<Sound> = emptyList()
@@ -69,6 +71,7 @@ class CarRadio(
     private var talking: Talk? = null
     private var resume: Plan? = null // paused while the presenter spoke after the song
     private var endedWaiting = false // the song ended before its break was ready
+    private var opened = false
     private var told = false // the presenter couldn't speak: said once a radio session
     private var voice: ExoPlayer? = null
     private var bed: ExoPlayer? = null
@@ -91,6 +94,14 @@ class CarRadio(
                 if (talking != null) stopTalk()
                 exo.volume = 1f
                 plan = null; resume = null; endedWaiting = false
+                if (on) {
+                    val intro = mediaItem?.mediaId == OPENING_ID
+                    exo.pauseAtEndOfMediaItems = !intro
+                    if (intro) {
+                        opened = true
+                        screen.showOnAir(Shown(rules.name, "On air"))
+                    } else if (opened && breaks == 0) screen.showOnAir(null)
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -99,9 +110,34 @@ class CarRadio(
         })
     }
 
-    /** Radio on: the songs are queued already; the breaks count from the first. */
+    /** Queue the mixed intro as a normal playable item. Pause, skip and audio focus
+     * work before the first song too. Resolve its cached file off the playback thread. */
+    fun prepareOpening(song: String, ready: (MediaItem?) -> Unit) {
+        val site = store.site
+        val name = rules.name
+        io.execute {
+            val item = try {
+                manifestNow().opening(song)?.let { key ->
+                    val file = clip(site, key)
+                    require(length(file) > 0)
+                    MediaItem.Builder().setMediaId(OPENING_ID).setUri(Uri.fromFile(file))
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle(name).setIsPlayable(true).build())
+                        .build()
+                }
+            } catch (e: Exception) {
+                Log.e(LOG, "Radio intro unavailable, starting first song (fallback=true)", e)
+                main.post { if (on) tell("Intro unavailable. Starting the first song.") }
+                null
+            }
+            main.post { ready(item) }
+        }
+    }
+
+    /** Radio on: the breaks count from the first song. */
     fun start() {
+        if (on) stop()
         on = true
+        opened = false
         told = false
         heard.clear()
         breaks = 0
@@ -161,7 +197,7 @@ class CarRadio(
             return
         }
         if (t != null) { duck(t); return }
-        if (!exo.isPlaying || exo.currentMediaItem == null) return
+        if (!exo.isPlaying || exo.currentMediaItem == null || exo.currentMediaItem?.mediaId == OPENING_ID) return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         val at = screen.lyricsNow()?.talkAt(rules.talkAfter, duration / 1000.0)?.let { (it * 1000).toLong() }
         val position = exo.currentPosition
@@ -181,9 +217,11 @@ class CarRadio(
     /** Keep a natural outro when it lasts. Otherwise use only the current instrumental,
      * from the same downloaded file or Media3 cache that played the song. */
     private fun startBed(t: Talk) {
-        val item = exo.currentMediaItem ?: return
+        val theme = t.plan.theme
+        val item = theme?.let { MediaItem.fromUri(Uri.fromFile(it.file)) } ?: exo.currentMediaItem ?: return
         val length = exo.duration.takeIf { it > 0 } ?: 0
-        val offset = t.mix.bedStart(length, if (t.over) 0 else length - t.from, t.plan.music) ?: return
+        val offset = theme?.let { t.mix.stationOffset(it.ms) }
+            ?: t.mix.bedStart(length, if (t.over) 0 else length - t.from, t.plan.music) ?: return
         val files = DefaultDataSource.Factory(context, CarCache.streaming(context))
         val source = ProgressiveMediaSource.Factory(files).createMediaSource(item)
         bed = ExoPlayer.Builder(context)
@@ -306,6 +344,7 @@ class CarRadio(
         val next = if (exo.hasNextMediaItem()) exo.getMediaItemAt(index + 1).mediaId else null
         val p = Plan(breaks, song, next)
         val alreadyHeard = heard.toSet()
+        val playedOpening = opened
         val rules = rules
         val site = store.site
         if (next == null || io.isShutdown) { p.ready = true; p.quiet = true; return p }
@@ -326,9 +365,21 @@ class CarRadio(
                 } else null
                 val now = Calendar.getInstance()
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
-                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), weather, heard = alreadyHeard)
+                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), weather, heard = alreadyHeard, opened = playedOpening)
                 if (said.isEmpty()) throw CarError("the presenter's voice isn't ready yet")
-                said.map { Sound(it.what, clip(site, it.clip), 0L) }.map { Sound(it.what, it.file, length(it.file)) }
+                radio.bed(p.n)?.let { key ->
+                    try {
+                        val file = clip(site, key)
+                        p.theme = Sound("music", file, length(file).also { require(it > 0) })
+                    } catch (e: Exception) {
+                        Log.e(LOG, "Station music unavailable, using song instrumental (fallback=true)", e)
+                        main.post { if (plan === p) tell("Station music unavailable. Using song music.") }
+                    }
+                }
+                said.map {
+                    val file = clip(site, it.clip)
+                    Sound(it.what, file, length(file))
+                }
             } catch (e: Exception) {
                 Log.w(LOG, "fallback: the radio goes on without its presenter (song=$song, fallback=true): ${e.message}")
                 main.post { tell("No presenter now: ${(e as? CarError)?.message ?: "the web player can't be reached"}.") }
@@ -390,9 +441,10 @@ class CarRadio(
         return RadioWeather(o.getString("sky"), o.getDouble("temp").roundToInt())
     }
 
-    private companion object {
-        const val LOG = "KaraokeCar"
-        const val PREF_BREAKS = "radio_breaks"
-        val CLIP = Regex("[0-9a-f]{16}[.]mp3")
+    companion object {
+        const val OPENING_ID = "radio-opening"
+        private const val LOG = "KaraokeCar"
+        private const val PREF_BREAKS = "radio_breaks"
+        private val CLIP = Regex("[0-9a-f]{16}[.]mp3")
     }
 }

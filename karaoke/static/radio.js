@@ -5,7 +5,8 @@
 export const DEFAULTS = {
   radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
   radio_weather_every: 6, radio_singer_volume: 100, radio_talk_after: 1.5, radio_music_level: 22, radio_chime: true,
-  radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 1.2,
+  radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 2.4,
+  radio_skip_intro: false,
 };
 
 const due = (every, n) => every > 0 && n % every === 0;
@@ -25,9 +26,18 @@ export function talkTime(lines, offsetMs, after, duration) {
   return last < 0 || at >= duration - 1 ? null : at;
 }
 
-// What is said between `song` and `next` (ids), as clips to play one after another. n: the
-// breaks so far, from 0; radio: GET /api/radio; cfg: the settings.
-export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], random = Math.random }) {
+export function openingClip(radio, song) {
+  const lang = radio.songs[song]?.lang || Object.keys(radio.langs)[0];
+  return radio.on && radio.langs[lang]?.opening?.[0];
+}
+
+export const stationBed = (radio, n) => radio.beds?.length ? radio.beds[n % radio.beds.length] : null;
+
+// Work backwards from the last beat so the music resolves after the final word.
+export const stationOffset = (length, duration) => (length - duration % length) % length;
+
+// If Radio was selected halfway through a song, welcome the listener at its end.
+export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], opened = false, joining = false, random = Math.random }) {
   const of = radio.songs[song] || {}, to = radio.songs[next] || {};
   const lang = radio.langs[of.lang] ? of.lang : Object.keys(radio.langs)[0];
   const says = radio.langs[lang];
@@ -35,11 +45,15 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const one = (list) => list?.length && list[Math.floor(random() * list.length)];
   const before = [], after = [];
   const stories = of.stories?.filter((s) => !heard.includes(s.clip));
-  if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
+  const welcome = joining && !n && openingClip(radio, song);
+  if (welcome) before.push({ what: "opening", clip: welcome });
+  else if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
   else if (of.out) before.push({ what: "out", clip: of.out });
   const add = (what, clip) => { if (clip) after.push({ what, clip }); };
   // The station at the first break (with a greeting), and when there is nothing else to say.
-  if (n === 0) add("ident", says.hello?.[partOfDay(now.getHours())] || one(says.ident));
+  if (n === 0) {
+    if (!opened && !welcome) add("ident", says.hello?.[partOfDay(now.getHours())] || one(says.ident));
+  }
   else if (due(cfg.radio_ident_every, n)) add("ident", one(says.ident));
   if (due(cfg.radio_time_every, n + 1)) add("time", says.time?.[timeClip(now)]);
   if (weather && due(cfg.radio_weather_every, n + 1)) {
@@ -49,12 +63,12 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   if (radio.messages.length && due(cfg.radio_message_every, n + 1)) {
     add("message", radio.messages[(Math.round((n + 1) / cfg.radio_message_every) - 1) % radio.messages.length]);
   }
-  if (!before.length && !after.length) add("ident", one(says.ident));
+  if (!before.length && !after.length && !(opened && n === 0)) add("ident", one(says.ident));
   if (to.next) add("next", to.next);
-  else if (next && after.every((x) => x.what === "ident") && !before.length) add("next", one(says.next));
+  else if (next) add("next", one(radio.langs[to.lang]?.next || says.next));
   const all = [...before, ...after];
   const ident = all.findIndex((x) => x.what === "ident");
-  if (ident >= 0 && cfg.radio_chime && radio.chime) all.splice(ident, 0, { what: "chime", clip: radio.chime });
+  if (ident >= 0 && cfg.radio_chime && radio.chime && !stationBed(radio, n)) all.splice(ident, 0, { what: "chime", clip: radio.chime });
   return all;
 }
 export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
@@ -62,6 +76,16 @@ export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
 // Keep the song audible between sentences. Chime and station ID form a single unit.
 // Times are relative to the start of the break. The last rise trails into the next song.
 export function talkPlan(sounds, cfg) {
+  if (sounds[0]?.what === "opening") {
+    const bedAt = sounds[0].buffer.duration;
+    if (sounds.length === 1) return { starts: [0], gains: [], duration: bedAt };
+    // The opener already contains its own music. Fade the playing song out at
+    // the top and bring up the next bed only after the opener's closing chord.
+    const rest = talkPlan(sounds.slice(1), cfg);
+    return { bedAt, fadeOut: cfg.radio_duck_seconds, duration: bedAt + rest.duration,
+      starts: [0, ...rest.starts.map(t => t + bedAt)],
+      gains: [[cfg.radio_duck_seconds, 0], [bedAt, 0], ...rest.gains.map(([t,v]) => [t + bedAt, v])] };
+  }
   const level = cfg.radio_music_level / 100, peak = cfg.radio_music_peak / 100;
   const fade = cfg.radio_fade_seconds, gap = cfg.radio_music_gap;
   let t = cfg.radio_duck_seconds;
@@ -111,12 +135,12 @@ export function talk(ctx, sounds, { music, to, plan, bed, done }) {
   original.setValueAtTime(now, start);
   let gain = original;
   if (bed) {
-    original.linearRampToValueAtTime(0, start + plan.starts[0]);
+    original.linearRampToValueAtTime(0, start + (plan.fadeOut ?? plan.starts[0]));
     const layer = ctx.createGain();
     layer.connect(mix);
     gain = layer.gain;
     gain.setValueAtTime(0, start);
-    play(bed.buffer, layer, start, bed.offset, true).stop(end);
+    play(bed.buffer, layer, start + (plan.bedAt || 0), bed.offset, true).stop(end);
   }
   for (const [at, value] of plan.gains) gain.linearRampToValueAtTime(value, start + at);
   sounds.forEach(({ buffer }, i) => play(buffer, mix, start + plan.starts[i]));

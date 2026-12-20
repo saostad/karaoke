@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, talk, talkPlan, talkTime, weatherDue } from "./radio.js";
+import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, openingClip, stationBed, stationOffset, talk, talkPlan, talkTime, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -302,6 +302,7 @@ const radioOn = () => sessionGet("radio") !== null;
 function radioOff() {
   if (!radioOn()) return;
   sessionSet("radio", null);
+  sessionSet("radioOpening", null);
   activePlayer?.showRadio();
 }
 function savedOrder(id) {
@@ -1451,7 +1452,14 @@ async function playMix(kind, songs, all) {
     const recent = recentIds();
     if (kind === "surprise" || kind === "shuffle") { startMix(kind === "surprise" ? surpriseQueue(songs, recent) : shuffleQueue(songs)); return; }
     const [{ moods }, { values: cfg }] = await Promise.all([api("/api/moods"), getSettings()]);
-    const onAir = () => { if (kind === "radio") { sessionSet("radio", "0"); sessionSet("radioQuiet", null); sessionSet("radioStories", null); activePlayer?.showRadio(); } };
+    const onAir = (fresh) => {
+      if (kind !== "radio") return;
+      sessionSet("radio", "0");
+      sessionSet("radioOpening", fresh ? "pending" : "joining");
+      sessionSet("radioQuiet", null);
+      sessionSet("radioStories", null);
+      activePlayer?.showRadio();
+    };
     const last = [activePlayer?.id, sessionGet("lastSung"), ...recent].find((id) => id && all.some((s) => s.id === id));
     const seed = all.find((s) => s.id === last) || songs[Math.floor(Math.random() * songs.length)];
     if (!moods[seed.id]) {
@@ -1464,7 +1472,7 @@ async function playMix(kind, songs, all) {
       await autoplayOn();
       onAir();
       toast(!queue.length ? "There are no other songs to mix." : `${kind === "radio" ? cfg.radio_name || "Radio" : "DJ Mix"}: “${queue[0].title}” is next.`);
-    } else { startMix(last && queue.length ? queue : [seed, ...queue]); onAir(); }
+    } else { startMix(last && queue.length ? queue : [seed, ...queue]); onAir(true); }
   } catch (e) { report(e, "Could not start the mix"); } finally { mixing = false; }
 }
 function startMix(songs) {
@@ -7566,7 +7574,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const behind = backdrop.show(song.background_now, tell);
     if (TV) $("backBtn").dataset.label = `Background: ${song.background_now.label}`;
     // From where it starts (Skip the music before the singing): it plays once that part is here.
-    const from = introSkip(lines, offsetMs, cfg.skip_intro || radioOn(), cfg.skip_intro_seconds);
+    const from = introSkip(lines, offsetMs, radioOn() ? cfg.radio_skip_intro : cfg.skip_intro, cfg.skip_intro_seconds);
     await Promise.all([player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell, from), behind]);
   } catch (e) {
     if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
@@ -7683,13 +7691,20 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
     }, 700);
     try {
-      if (talking?.over) { stopTalk(); resumeTalk = radioBreak; }  // only the presenter is on: a pause
+      if (talking?.over) { resumeTalk = talking.plan; stopTalk(); }  // only the presenter is on: a pause
       else if (resumeTalk && radioOn()) { const plan = resumeTalk; resumeTalk = null; await startTalk(plan); }
       else if (player.playing) { player.pause(); backdrop.pause(); }
+      else if (radioOn() && sessionGet("radioOpening") === "pending") {
+        sessionSet("radioOpening", null);
+        await startTalk(planOpening());
+      }
       else { recorder?.pausePreview(); await player.play(); if (player.playing && !minimized) backdrop.play(); }
       showPlaying();
       sendState(true);
-    } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
+    } catch (e) {
+      if (talking?.plan.opening) stopTalk();
+      if (alive) { showPlaying(); report(e, "Playback failed"); }
+    } finally { clearTimeout(blocked); }
   }
   // Autoplay: on this screen, as chosen here with its button, else as in Settings → Display.
   let autoNext = localStorageGet("autoplay", cfg.autoplay_next ? "1" : "0") === "1";
@@ -7873,12 +7888,32 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (!chip) return;
     chip.hidden = !radioOn();
     if (!radioOn()) {
+      const opening = talking?.plan.opening;
       if (talking) { stopTalk(); player.gainAll.gain.value = 1; }
+      if (opening) toggle();
       radioBreak = null;
     }
   }
   if (!TV) $("radioChip").onclick = () => { radioOff(); toast("Radio off. The songs go on without a presenter."); };
   showRadio();
+  async function loadClip(clip) {
+    const res = await fetch(`/radio/${clip}`);
+    if (!res.ok) throw new Error(`Missing radio clip (HTTP ${res.status})`);
+    return player.ctx.decodeAudioData(await res.arrayBuffer());
+  }
+  function planOpening() {
+    const plan = { opening: true, next: song, sounds: [] };
+    plan.ready = (async () => {
+      const radio = await api("/api/radio");
+      const clip = openingClip(radio, id);
+      if (clip) plan.sounds.push({ what: "opening", buffer: await loadClip(clip) });
+      else if (radio.langs[radio.songs[id]?.lang]?.opening) throw new Error("Opening not ready");
+    })().catch((e) => {
+      console.error("[karaoke] radio intro unavailable", { fallback: true, song: id }, e);
+      if (alive) toast("Radio intro unavailable. Starting the first song.", "err");
+    });
+    return plan;
+  }
   // The next song, and what is said before it: loaded ahead, so the break starts in time.
   function planBreak() {
     const n = Number(sessionGet("radio")) || 0;
@@ -7896,15 +7931,19 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       plan.music = radio.songs[id]?.music;
       if (radio.songs[id]?.musicError && alive) toast("Music levels unavailable. Radio will use the song length.", "err");
       const heard = (sessionGet("radioStories") || "").split(",").filter(Boolean);
-      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: plan.weather, heard });
+      const intro = sessionGet("radioOpening");
+      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: plan.weather, heard,
+        opened: intro === "done", joining: intro === "joining" });
       plan.story = clips.find((c) => c.what === "story");
       if (plan.story) plan.heard = [...heard, plan.story.clip].join(",");
       if (!clips.length && radio.on) throw new Error("the presenter's voice isn't ready yet");
-      plan.sounds = await Promise.all(clips.map(async ({ what, clip }) => {
-        const res = await fetch(`/radio/${clip}`);
-        if (!res.ok) throw new Error(`a radio clip is missing (error ${res.status})`);
-        return { what, buffer: await player.ctx.decodeAudioData(await res.arrayBuffer()) };
-      }));
+      const track = stationBed(radio, n);
+      const theme = track && loadClip(track).catch((e) => {
+        console.error("[karaoke] station music unavailable", { fallback: true, song: id }, e);
+        if (alive) toast("Station music unavailable. Using the song’s instrumental.", "err");
+      });
+      plan.sounds = await Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));
+      plan.theme = await theme;
       // The next song's files: in the browser's cache by the time it starts.
       for (const track of ["instrumental", "vocals"]) fetch(`/media/${next.id}/${track}.mp3`).then((r) => r.arrayBuffer()).catch((e) => console.warn("[karaoke] the next song couldn't be loaded ahead", e));
     })().catch((e) => {
@@ -7919,22 +7958,35 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   }
   // Over the music, or after it (the song ended first); then the next song. False: not on now.
   async function startTalk(plan) {
-    const mine = talking = { el: document.createElement("div"), over: !player.playing, from: player.time };
+    const mine = talking = { plan, el: document.createElement("div"), over: !player.playing, from: player.time };
+    if (plan.opening) {
+      if (bridge) await bridge.ensurePlaying();
+      else if (player.ctx.state === "suspended") await player.ctx.resume();
+    }
     await plan.ready;
     if (talking !== mine) return true;  // stopped meanwhile
     const go = () => {
       if (talking !== mine) return;
       stopTalk();
+      if (plan.opening) {
+        if (plan.sounds.length) sessionSet("radioOpening", "done");
+        if (alive && !leaving && !handingOff) toggle();
+        return;
+      }
       sessionSet("radio", String(plan.n + 1));
       goToTrack(plan.next.id);
     };
     if (!plan.next || !alive || leaving || handingOff) { plan.quiet = true; stopTalk(); return false; }
     if (!plan.sounds.length) { if (mine.over) go(); else { plan.quiet = true; stopTalk(); } return true; }
     const timing = talkPlan(plan.sounds, cfg);
-    const from = bedStart(player.duration, mine.over ? 0 : player.duration - player.time, timing.duration, plan.music);
     let bed;
-    if (from !== null) {
-      try { bed = await player.radioBed(from, timing.duration); }
+    const length = timing.duration - (timing.bedAt || 0);
+    const from = plan.opening || plan.theme ? null
+      : bedStart(player.duration, mine.over || timing.bedAt ? 0 : player.duration - player.time, length, plan.music);
+    if (plan.theme) {
+      bed = { buffer: plan.theme, offset: stationOffset(plan.theme.duration, length) };
+    } else if (from !== null) {
+      try { bed = await player.radioBed(from, length); }
       catch (e) {
         console.error("[karaoke] instrumental unavailable, using the original outro", { fallback: true, song: id }, e);
         if (alive) toast("The instrumental couldn't load. Only the original ending will play under the presenter.", "err");
@@ -7955,6 +8007,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (TV) { hideBar(); skip.focus(); }  // the remote's OK skips to the next song
     mine.stop = talk(player.ctx, plan.sounds, { music: player.gainAll, to: player.lagNode, plan: timing, bed, done: go });
     if (plan.story) sessionSet("radioStories", plan.heard);
+    if (plan.opening) showPlaying();
     return true;
   }
   const PLAN_AHEAD = 30;
@@ -8007,6 +8060,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stopUpNext();
     recorder?.pausePreview();
     recorder?.stopIfRecording();
+    if (talking?.over) { toggle(); return; }
     if (!player.playing && !player.starting) return;
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
@@ -8042,7 +8096,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   }
   syncMediaSession();
   // The start of the singing, a few seconds early (Settings → Display: skip the intro).
-  const singStart = () => introSkip(lines, offsetMs, cfg.skip_intro || radioOn(), cfg.skip_intro_seconds);
+  const singStart = () => introSkip(lines, offsetMs, radioOn() ? cfg.radio_skip_intro : cfg.skip_intro, cfg.skip_intro_seconds);
   // Songs come up from silence when they start, and when they start over.
   function startOver() { player.fadeIn = cfg.fade_in_seconds; seekTo(singStart()); }
   function setVocals(v) {
@@ -8358,7 +8412,11 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     setKeyActive(true);
   }
   const skipped = singStart();
-  player.fadeIn = cfg.fade_in_seconds;  // for the first ▶, whenever that is
+  // On a cold vocal start the first word must already be at full volume.
+  const vocalAt = lines.find((line) => line.words.length)?.words[0].start;
+  player.fadeIn = radioOn() && vocalAt != null
+    ? Math.max(0, Math.min(cfg.fade_in_seconds, vocalAt + offsetMs / 1000 - skipped))
+    : cfg.fade_in_seconds;
   if (skipped) seekTo(skipped);  // quietly: Settings → Display → Skip the music before the singing
   if (TV) {  // on the TV, picking a song means "sing it now"
     await toggle();
@@ -8371,7 +8429,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   function sendState(force = false, closed = false) {
     if (WEB) return;
     const st = closed ? { action: "state", song_id: null } : {
-      action: "state", song_id: id, title: song.title, playing: player.playing,
+      action: "state", song_id: id, title: song.title, playing: sounding(),
       t: player.time, duration: player.duration, vocals: player.gainV.gain.value, offset_ms: offsetMs,
     };
     fetch("/api/remote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(st) })

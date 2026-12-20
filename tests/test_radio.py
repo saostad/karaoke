@@ -42,7 +42,8 @@ class Voice:
 @pytest.fixture
 def quick(service, monkeypatch):
     """One sentence for any song instead of hundreds."""
-    service.settings.update({"radio_story_chance": 0})
+    service.settings.update({"radio_story_chance": 0, "radio_opening": False,
+                             "radio_station_music": False})
     monkeypatch.setattr(radio, "general", lambda lang, s: {
         "ident": [f"{radio.station(lang, s)}!"], "time": {"1:00": f"one {lang}"}})
     return service
@@ -394,3 +395,89 @@ def test_audio_graph_uses_only_the_instrumental_and_can_cancel_before_advancing(
     return [starts,end,ramps,mix.at(-1),calls.every(c=>c.stopped===true),calls.at(-1).onended];
     """) == [[["instrumental", 10, 24, True], ["out", 11, 0, False],
               ["next", 14, 0, False], ["end", 18, 0, False]], 18, [[11, 0]], [18, 0], True, None]
+
+
+def test_farsi_introductions_finish_the_sentence_and_keep_safe_titles(service):
+    names = radio.persian_names(service.settings)
+    for title in ("سفر", "Safar ｜ معین - سفر", "Safar | معین - سفر", "Safar", "song.net"):
+        for i in range(12):
+            song = {"id": str(i), "title": title, "artist": "Moein"}
+            line = radio.song_lines(song, "fa", service.settings, names)["next"]
+            assert line.artist == "معین" and "معین" in line.text
+            assert ("«سفر»" in line.text) == ("سفر" in title)
+            assert line.text.endswith(("می‌شنویم.", "گوش می‌کنیم.", "انتخاب کردیم."))
+            assert "Safar" not in line.text and "song.net" not in line.text
+    song = {"id": "m", "title": "Safar | ابی - سفر", "artist": "Moein"}
+    assert "سفر" not in radio.song_lines(song, "fa", service.settings, names)["next"].text
+
+
+def test_intro_pace_only_changes_the_next_announcement(service):
+    add(service, "m", "سفر", "Moein")
+    first = radio.plan(service)
+    service.settings.update({"radio_intro_pace": 85})
+    second = radio.plan(service)
+    assert first.songs["m"]["next"] != second.songs["m"]["next"]
+    assert first.songs["m"]["out"] == second.songs["m"]["out"]
+    assert first.langs == second.langs
+    assert second.clips[second.songs["m"]["next"]].speed == .85
+
+
+def test_station_intro_is_stereo_and_contains_the_selected_voice(quick):
+    quick.settings.update({"radio_opening": True, "radio_station_music": True,
+                           "radio_name_fa": "رادیو دورنا"})
+    p = radio.plan(quick)
+    assert len(radio.station_music()) == 3
+    assert all(radio.CLIP.fullmatch(name) for name in radio.station_music())
+    line = p.clips[p.langs["fa"]["opening"][0]]
+    assert line.opening and "رادیو دورنا" in line.text
+    quick.settings.update({"radio_name_fa": "رادیو نو"})
+    assert p.langs["fa"]["opening"] != radio.plan(quick).langs["fa"]["opening"]
+    assert p.langs["en"]["opening"] == radio.plan(quick).langs["en"]["opening"]
+    presenter = radio.Presenter(quick, Voice())
+    presenter.tick()
+    m = radio.manifest(quick)
+    assert m["beds"] == list(radio.station_music())
+    assert all((quick.radio_dir / n).read_bytes() == radio.station_music()[n].read_bytes()
+               for n in m["beds"])
+    music, rate = sf.read(quick.radio_dir / m["langs"]["fa"]["opening"][0])
+    assert music.shape == (rate * 10, 2)
+    assert not np.allclose(music[:, 0], music[:, 1])
+    # The test presenter sings 200 Hz. It must be audible on top of the theme.
+    mid = len(music) // 2
+    spectrum = np.abs(np.fft.rfft(music[mid - rate // 5:mid + rate // 5, 0]))
+    assert spectrum.argmax() == 80
+    quick.settings.update({"radio_opening": False, "radio_station_music": False})
+    m = radio.manifest(quick)
+    assert m["beds"] == [] and "opening" not in m["langs"]["fa"]
+
+
+def test_tune_in_once_and_line_up_station_music_with_the_end_of_the_break():
+    assert js("""
+    data.langs.fa.opening=["fa-open"];
+    data.langs.en.opening=["en-open"];
+    data.beds=["A","B","C"];
+    const cfg=radio.DEFAULTS;
+    const clips = (n,next) => radio.breakClips({n,song:"a",next,radio:data,cfg,opened:true})
+        .map(c=>c.clip);
+    return [radio.openingClip(data,"a"),radio.openingClip(data,"b"),
+        [0,1,2,3].map(n=>radio.stationBed(data,n)),
+        clips(0,"b"),clips(1,"c"),clips(2,"b").includes("chime"),
+        [10,24,28].map(d=>radio.stationOffset(24,d)),
+        radio.talkPlan([{what:"opening",buffer:{duration:10}}],cfg)];
+    """, **RADIO) == ["fa-open", "en-open", ["A", "B", "C", "A"],
+                      ["a-out", "b-next"], ["a-out", "fa-next"], False,
+                      [14, 0, 20], {"starts": [0], "gains": [], "duration": 10}]
+
+
+def test_joining_mid_song_waits_until_the_break_and_does_not_layer_two_themes():
+    clips, plan = js("""
+    data.langs.fa.opening = ["welcome"];
+    const cfg = {...radio.DEFAULTS,radio_duck_seconds:1,radio_fade_seconds:2};
+    const clips = radio.breakClips({n:0,song:"a",next:"b",radio:data,cfg,joining:true});
+    const plan = radio.talkPlan(clips.map(({what},i)=>({what,buffer:{duration:i ? 3 : 10}})),cfg);
+    return [clips.map(c=>c.clip),plan];
+    """, **RADIO)
+    assert clips == ["welcome", "b-next"]
+    assert plan["starts"] == [0, 11] and plan["duration"] == 16
+    assert plan["bedAt"] == 10 and plan["fadeOut"] == 1
+    assert plan["gains"][:2] == [[1, 0], [10, 0]]

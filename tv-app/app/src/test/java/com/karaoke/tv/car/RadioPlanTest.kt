@@ -89,4 +89,26 @@ class RadioPlanTest {
         assertEquals(0L, mix.bedStart(5000, 0))
         assertNull(mix.bedStart(100000, 20000, listOf(0L..100000L)))
     }
+
+    @Test fun openingAndMusicEndOnTheSameCueAsTheWebPlayer() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,"chime":"bell","beds":["one","two","three"],
+            "langs":{"fa":{"opening":["start"],"ident":["id"],"next":["generic"]}},
+            "songs":{"a":{"lang":"fa","out":"out"},"b":{"lang":"fa","next":"intro"}}}"""))
+        assertEquals("start", station.opening("a"))
+        assertNull(radio.opening("a"))
+        assertEquals(listOf("one","two","three","one"), (0..3).map { station.bed(it) })
+        val rules = RadioRules()
+        fun parts(n: Int, next: String) =
+            RadioPlan.clips(n, "a", next, station, rules, 9, 0, opened = true).map { it.clip }
+        assertEquals(listOf("out", "intro"), parts(0, "b"))
+        assertEquals(listOf("out", "generic"), parts(1, "a"))
+        assertEquals(listOf("out", "id", "intro"), parts(2, "b"))
+        val mix = RadioMix(rules, listOf("next" to 6900L))
+        assertEquals(10000L, mix.duration)
+        assertEquals(14000L, mix.stationOffset(24000L))
+        assertEquals(0L, mix.stationOffset(10000L))
+        assertEquals(2000L, mix.stationOffset(4000L))
+        assertEquals(false, rules.skipIntro)
+        assertEquals(true, RadioRules.from(JSONObject("""{"radio_skip_intro":true}""")).skipIntro)
+    }
 }

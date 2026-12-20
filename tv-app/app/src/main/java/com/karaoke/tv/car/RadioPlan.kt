@@ -16,6 +16,7 @@ data class RadioSays(
     val sky: Map<String, String> = emptyMap(), // "clear-day", "rain", …
     val temp: Map<String, String> = emptyMap(), // "-3", "21"
     val next: List<String> = emptyList(),
+    val opening: String? = null,
 )
 
 /** A song's own sentences: its language, the one after it ("that was …") and before it ("now, …"). */
@@ -30,7 +31,13 @@ data class RadioManifest(
     val langs: Map<String, RadioSays> = emptyMap(),
     val messages: List<String> = emptyList(),
     val songs: Map<String, RadioSong> = emptyMap(),
+    val beds: List<String> = emptyList(),
 ) {
+    fun opening(song: String): String? =
+        (langs[songs[song]?.lang] ?: langs.values.firstOrNull())?.opening
+
+    fun bed(n: Int): String? = if (beds.isEmpty()) null else beds[n % beds.size]
+
     companion object {
         private fun list(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optString(it).takeIf(String::isNotEmpty) }
         private fun map(o: JSONObject?) = o?.keys()?.asSequence()?.associateWith { o.optString(it) }
@@ -48,9 +55,11 @@ data class RadioManifest(
                     val s = langs.getJSONObject(k)
                     RadioSays(list(s.optJSONArray("ident")), map(s.optJSONObject("hello")),
                         map(s.optJSONObject("time")), map(s.optJSONObject("sky")),
-                        map(s.optJSONObject("temp")), list(s.optJSONArray("next")))
+                        map(s.optJSONObject("temp")), list(s.optJSONArray("next")),
+                        list(s.optJSONArray("opening")).firstOrNull())
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
+                beds = list(o.optJSONArray("beds")),
                 songs = songs?.keys()?.asSequence()?.associateWith { k ->
                     val s = songs.getJSONObject(k)
                     val stories = s.optJSONArray("stories")
@@ -86,7 +95,8 @@ data class RadioRules(
     val gapMs: Long = 1600,
     val peak: Int = 65,
     val duckMs: Long = 700,
-    val fadeMs: Long = 1200,
+    val fadeMs: Long = 2400,
+    val skipIntro: Boolean = false,
 ) {
     companion object {
         fun from(settings: JSONObject?): RadioRules {
@@ -109,6 +119,7 @@ data class RadioRules(
                 settings.optInt("radio_music_peak", d.peak).coerceIn(0, 100),
                 ms("radio_duck_seconds", d.duckMs).coerceAtLeast(1),
                 ms("radio_fade_seconds", d.fadeMs).coerceAtLeast(1),
+                settings.optBoolean("radio_skip_intro", d.skipIntro),
             )
         }
     }
@@ -141,7 +152,7 @@ object RadioPlan {
     /** The clips between [song] and [next] (ids), one after another. n: the breaks so far, from 0. */
     fun clips(n: Int, song: String, next: String?, radio: RadioManifest, rules: RadioRules,
               hour: Int, minute: Int, weather: RadioWeather? = null, random: Random = Random.Default,
-              heard: Set<String> = emptySet()): List<RadioClip> {
+              heard: Set<String> = emptySet(), opened: Boolean = false): List<RadioClip> {
         val of = radio.songs[song] ?: RadioSong()
         val to = next?.let { radio.songs[it] } ?: RadioSong()
         val says = radio.langs[of.lang] ?: radio.langs.values.firstOrNull()
@@ -155,8 +166,9 @@ object RadioPlan {
         } else if (of.out.isNotEmpty()) before += RadioClip("out", of.out)
         fun add(what: String, clip: String?) { if (!clip.isNullOrEmpty()) after += RadioClip(what, clip) }
         // The station at the first break (with a greeting), and when there is nothing else to say.
-        if (n == 0) add("ident", says.hello[partOfDay(hour)] ?: one(says.ident))
-        else if (due(rules.identEvery, n)) add("ident", one(says.ident))
+        if (n == 0) {
+            if (!opened) add("ident", says.hello[partOfDay(hour)] ?: one(says.ident))
+        } else if (due(rules.identEvery, n)) add("ident", one(says.ident))
         if (due(rules.timeEvery, n + 1)) add("time", says.time[timeClip(hour, minute)])
         if (weather != null && due(rules.weatherEvery, n + 1)) {
             add("weather", says.sky[weather.sky])
@@ -166,12 +178,12 @@ object RadioPlan {
             val i = Math.round((n + 1).toDouble() / rules.messageEvery).toInt() - 1
             add("message", radio.messages[i % radio.messages.size])
         }
-        if (before.isEmpty() && after.isEmpty()) add("ident", one(says.ident))
+        if (before.isEmpty() && after.isEmpty() && !(opened && n == 0)) add("ident", one(says.ident))
         if (to.next.isNotEmpty()) add("next", to.next)
-        else if (next != null && after.all { it.what == "ident" } && before.isEmpty()) add("next", one(says.next))
+        else if (next != null) add("next", one(radio.langs[to.lang]?.next ?: says.next))
         val all = (before + after).toMutableList()
         val ident = all.indexOfFirst { it.what == "ident" }
-        if (ident >= 0 && rules.chime && radio.chime.isNotEmpty()) all.add(ident, RadioClip("chime", radio.chime))
+        if (ident >= 0 && rules.chime && radio.chime.isNotEmpty() && radio.bed(n) == null) all.add(ident, RadioClip("chime", radio.chime))
         return all
     }
 }
@@ -190,6 +202,9 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
         }
     }
     val duration = parts.sumOf { it.ms }
+
+    // Align the musical ending with the end of the presenter’s fade, even across loops.
+    fun stationOffset(length: Long): Long = (length - duration % length) % length
 
     fun bedStart(length: Long, remaining: Long, spans: List<LongRange>? = null): Long? {
         fun covers(at: Long) = spans == null || spans.any { at >= it.first && at + duration <= it.last }

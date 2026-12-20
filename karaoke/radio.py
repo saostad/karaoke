@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import re
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -30,6 +31,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+from .config import FIELDS_BY_KEY
 
 if TYPE_CHECKING:
     from .service import Service
@@ -98,10 +101,20 @@ class Line:
     lang: str  # fa | en
     text: str
     artist: str = ""
+    speed: float | None = None
+    opening: bool = False
 
 
 def station(lang: str, settings: Any) -> str:
     return (settings["radio_name_fa"] if lang == "fa" else settings["radio_name"]).strip()
+
+
+def opening(lang: str, settings: Any) -> Line:
+    st = station(lang, settings)
+    text = (f"شما به {st} گوش می‌دهید. از خاطره‌های دیروز تا ریتم امروز، با شما هستیم."
+            if lang == "fa" else
+            f"You’re listening to {st}. Old favorites, fresh sounds. Let’s turn it up!")
+    return Line(lang, text, opening=True)
 
 
 def general(lang: str, settings: Any) -> dict[str, Any]:
@@ -119,7 +132,8 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                       "afternoon": f"عصر شما بخیر. به {st} گوش می‌دهید.",
                       "evening": f"شب شما بخیر. اینجا {st} است.",
                       "night": f"اگر هنوز بیدارید، {st} همراه شماست."},
-            "next": ["برویم سراغ آهنگ بعدی.", "و حالا، یک آهنگ دیگر."],
+            "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
+                     "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
             "time": {f"{h}:{m:02}": fa_time(h, m) for h, m in times},
             "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
@@ -209,23 +223,43 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
     lang = language_for(sung_in, settings)
     who = said_singer(song["artist"], lang, sung_in, names)
     what = said_title(song["title"], lang, sung_in, settings["radio_title_letters"])
+    if lang == "fa" and who and not what:
+        # Some uploads have "Latin title | خواننده - عنوان". Only trust an exact artist.
+        parts = re.split(r"[|｜]", song["title"])
+        if len(parts) == 2:
+            pair = re.split(r"\s+[-–—]\s+", parts[1].strip(), maxsplit=1)
+            if len(pair) == 2 and pair[0] == who:
+                what = said_title(pair[1], lang, sung_in, settings["radio_title_letters"])
     if who and what == who:
         what = ""
     if not who:
         return {}
+    pick = int(hashlib.md5(song["id"].encode()).hexdigest(), 16)
     if lang == "fa":
-        ways = [(f"این «{what}» بود، با صدای {who}.", f"حالا گوش می‌کنیم به «{what}»، از {who}."),
-                (f"«{what}» را شنیدید، از {who}.", f"و حالا {who}، با «{what}».")] if what else \
-            [(f"این آهنگ از {who} بود.", f"حالا گوش می‌کنیم به آهنگی از {who}."),
-             (f"از {who} شنیدید.", f"و حالا، {who}.")]
+        previous = [f"این «{what}» بود، با صدای {who}.", f"«{what}» را شنیدید، از {who}."] \
+            if what else [f"این آهنگ از {who} بود.", f"از {who} شنیدید."]
+        upcoming = [
+            f"در ادامه، با صدای {who}، ترانهٔ «{what}» را می‌شنویم.",
+            f"حالا، ترانهٔ «{what}» را با صدای {who} می‌شنویم.",
+            f"از {who}، ترانهٔ «{what}» را برایتان انتخاب کردیم.",
+            f"این بار، به ترانهٔ «{what}» با صدای {who} گوش می‌کنیم.",
+        ] if what else [
+            f"آهنگ بعدی را با صدای {who} می‌شنویم.",
+            f"در ادامه، با هم به ترانه‌ای از {who} گوش می‌کنیم.",
+            f"این بار، آهنگی از {who} برایتان انتخاب کردیم.",
+        ]
+        out, nxt = previous[pick % len(previous)], upcoming[pick % len(upcoming)]
     else:
         ways = [(f"That was {who}, with {what}.", f"Next up: {what}, by {who}."),
                 (f"You just heard {what}, by {who}.", f"And now, {who}, with {what}.")] if what \
             else [(f"That was {who}.", f"Next up: {who}."),
                   (f"You just heard {who}.", f"And now, {who}.")]
-    out, nxt = ways[int(hashlib.md5(song["id"].encode()).hexdigest(), 16) % len(ways)]
+        out, nxt = ways[pick % len(ways)]
     artist = who if lang == "fa" else ""
-    return {"out": Line(lang, out, artist), "next": Line(lang, nxt, artist)}
+    limits = FIELDS_BY_KEY["radio_speed"]
+    pace = settings["radio_speed"] * settings["radio_intro_pace"] / 100
+    speed = max(limits.min, min(pace, limits.max))
+    return {"out": Line(lang, out, artist), "next": Line(lang, nxt, artist, speed)}
 
 
 @cache
@@ -271,13 +305,27 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
 
 
 def clip_name(line: Line, settings: Any, revision: str = "") -> str:
-    what = [MADE, line.lang, line.text, voice_of(line.lang, settings), settings["radio_speed"]]
+    what = [MADE, line.lang, line.text, voice_of(line.lang, settings),
+            line.speed or settings["radio_speed"]]
     if revision and line.lang == "fa":
         what.extend([revision, line.artist])
+    if line.opening:
+        what.extend([music_id("opening"), settings["radio_music_level"]])
     return hashlib.md5(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16] + ".mp3"
 
 
 CHIME = f"{hashlib.md5(f'chime {MADE}'.encode()).hexdigest()[:16]}.mp3"
+MUSIC = Path(__file__).with_name("radio_music")
+
+
+@cache
+def music_id(track: str) -> str:
+    return hashlib.sha256((MUSIC / f"{track}.mp3").read_bytes()).hexdigest()[:16] + ".mp3"
+
+
+@cache
+def station_music() -> dict[str, Path]:
+    return {music_id(track): MUSIC / f"{track}.mp3" for track in ("neon", "silk", "sunrise")}
 
 
 @dataclass
@@ -285,7 +333,7 @@ class Plan:
     """Everything to say: clips, by name (the most needed first), and the manifest's shape with
     names in it."""
 
-    clips: dict[str, Line | None]  # None: the chime
+    clips: dict[str, Line | None]  # None for instrumental files
     langs: dict[str, dict[str, Any]]
     messages: list[str]
     songs: dict[str, dict[str, Any]]
@@ -312,6 +360,10 @@ def plan(svc: Service, revision: str | None = None) -> Plan:
             k: [add(Line(lang, t)) for t in v] if isinstance(v, list)
             else {at: add(Line(lang, t)) for at, t in v.items()}
             for k, v in general(lang, s).items()}
+        if s["radio_opening"]:
+            out.langs[lang]["opening"] = [add(opening(lang, s))]
+    if s["radio_station_music"]:
+        out.clips.update(dict.fromkeys(station_music()))
     out.messages = [add(m) for m in messages(s)]
     names = persian_names(s)
     for song in svc.db.songs():
@@ -380,6 +432,7 @@ def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
 
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
+        "beds": there(station_music().keys()) if svc.settings["radio_station_music"] else [],
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
         "songs": {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids},
@@ -430,7 +483,7 @@ def speak(line: Line, settings: Any) -> bytes:
     """The sentence as a WAV file, from Smart Voices (its README: HTTP API)."""
     url = settings["radio_voice_url"].rstrip("/")
     ask = {"text": line.text, "language": line.lang, "format": "wav", "input": "plain",
-           "speed": settings["radio_speed"], **voice_of(line.lang, settings)}
+           "speed": line.speed or settings["radio_speed"], **voice_of(line.lang, settings)}
     if line.lang == "fa":
         ask.update(persianProfile="radio", persianArtist=line.artist)
     req = urllib.request.Request(f"{url}/v1/speak", json.dumps(ask).encode(),
@@ -475,6 +528,28 @@ def levelled(sound: np.ndarray, rate: int) -> np.ndarray:
     return np.tanh(sound * gain * 0.9) / 0.9 if np.abs(sound).max() * gain > 0.95 else sound * gain
 
 
+def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray, int]:
+    """Mix the spoken station name into the original stereo theme once, for all players."""
+    import soundfile as sf
+
+    music, hz = sf.read(MUSIC / "opening.mp3", dtype="float32")
+    line = levelled(voice, rate)
+    line = np.interp(np.arange(0, len(line), rate / hz), np.arange(len(line)), line)
+    # The score is five bars at 120 bpm. Repeat the two middle bars for longer
+    # station names or slower speech, preserving both the hook and its resolution.
+    bar = 2 * hz
+    while len(line) > len(music) - 2 * bar:
+        music = np.concatenate((music[:3 * bar], music[bar:]))
+    at = (len(music) - len(line)) // 2
+    end = at + len(line)
+    under = settings["radio_music_level"] / 100
+    gain = np.interp(np.arange(len(music)), [at - bar // 4, at, end, end + bar // 4],
+                     [1, under, under, 1])
+    mix = music * gain[:, None]
+    mix[at:end] += line[:, None]
+    return np.tanh(mix), hz
+
+
 def save(sound: np.ndarray, rate: int, out: Path) -> None:
     import soundfile as sf
 
@@ -484,7 +559,8 @@ def save(sound: np.ndarray, rate: int, out: Path) -> None:
     wav = out.with_suffix(".wav")
     try:
         sf.write(wav, sound, rate, subtype="PCM_16")
-        media.transcode(wav, out, KBPS, 1)
+        channels = 1 if sound.ndim == 1 else sound.shape[1]
+        media.transcode(wav, out, KBPS if channels == 1 else 160, channels)
     finally:
         wav.unlink(missing_ok=True)
 
@@ -506,6 +582,11 @@ class Presenter:
         import soundfile as sf
 
         s, out = self.svc.settings, self.svc.radio_dir / name
+        if line is None and name != CHIME:
+            tmp = out.with_suffix(".part")
+            shutil.copyfile(station_music()[name], tmp)
+            tmp.replace(out)
+            return
         if line is None:
             save(levelled(chime(), 44100) * 0.5, 44100, out)
             return
@@ -513,7 +594,11 @@ class Presenter:
             sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
         except sf.LibsndfileError as exc:
             raise VoiceError("Smart Voices sent a sound that can't be read.") from exc
-        save(levelled(sound, rate), rate, out)
+        if line.opening:
+            sound, rate = opening_mix(sound, rate, s)
+        else:
+            sound = levelled(sound, rate)
+        save(sound, rate, out)
         of = voice_of(line.lang, s)
         model = of.get("model") or of["voice"]
         if line.lang == "fa" and self.model:

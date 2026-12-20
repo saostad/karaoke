@@ -31,6 +31,7 @@ import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.karaoke.tv.Discovery
 import com.karaoke.tv.R
 import java.io.FileNotFoundException
@@ -79,7 +80,8 @@ class CarService : MediaLibraryService() {
     private fun heard(): Boolean {
         val now = SystemClock.elapsedRealtime()
         val p = stems.player
-        val counted = counter.tick(p.currentMediaItem?.mediaId, p.isPlaying, now - heardAt, p.duration)
+        val song = p.currentMediaItem?.mediaId?.takeUnless { it == CarRadio.OPENING_ID }
+        val counted = counter.tick(song, p.isPlaying, now - heardAt, p.duration)
         heardAt = now
         if (counted != null) {
             outbox.add(counted, System.currentTimeMillis())
@@ -135,8 +137,8 @@ class CarService : MediaLibraryService() {
             }
         })
         player = LyricsPlayer(stems.player, { id -> store.find(id)?.let { CarCache.songJson(this, store.site, it) } },
-            // On the radio, songs start near the singing, as on the other screens.
-            { store.rules.let { if (::radio.isInitialized && radio.on) it.copy(skipIntro = true) else it } },
+            // The radio has its own choice of full or shortened song intros.
+            { store.rules.let { if (::radio.isInitialized && radio.on) it.copy(skipIntro = radio.rules.skipIntro) else it } },
             LyricCard(resources.getInteger(R.integer.car_card_px)),
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
         radio = CarRadio(this, stems.player, store, player, HttpWeb(resources.getInteger(R.integer.car_connect_timeout_ms),
@@ -255,7 +257,7 @@ class CarService : MediaLibraryService() {
     private fun recentIds(): List<String> = CarBrowse.parseRecents(prefs.getString(PREF_RECENTS, null))
 
     private fun savePlayback(songId: String?, positionMs: Long, recordHistory: Boolean) {
-        if (songId.isNullOrBlank()) return
+        if (songId.isNullOrBlank() || songId == CarRadio.OPENING_ID) return
         val editor = prefs.edit()
             .putString(PREF_LAST_SONG, songId)
             .putLong(PREF_LAST_POS_MS, positionMs.coerceAtLeast(0L))
@@ -666,7 +668,15 @@ class CarService : MediaLibraryService() {
             val askedId = asked?.mediaId
             if (askedId != CarBrowse.ACTION_RADIO) radioOff()
             if (askedId != null) {
-                resolveAction(askedId)?.let { return Futures.immediateFuture(it) }
+                resolveAction(askedId)?.let { queue ->
+                    if (askedId != CarBrowse.ACTION_RADIO) return Futures.immediateFuture(queue)
+                    val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                    radio.prepareOpening(queue.mediaItems.first().mediaId) { intro ->
+                        future.set(if (intro == null) queue else MediaSession.MediaItemsWithStartPosition(
+                            listOf(intro) + queue.mediaItems, 0, C.TIME_UNSET))
+                    }
+                    return future
+                }
             }
             val selected = askedId?.takeIf(CarBrowse::isSelection)
             val all = playableSongs()
