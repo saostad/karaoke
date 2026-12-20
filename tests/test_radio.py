@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -363,7 +364,10 @@ def test_a_quiet_tail_and_gaps_in_the_instrumental_do_not_count_as_music(quick):
     levels.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 1, 1, len(music)) + music +
                        bytes([255] * len(music)))
     assert radio.manifest(quick)["songs"]["a"]["music"] == [[0, 3], [5, 8]]
+    # Windows can report the same write time twice. Reproduce that on every platform.
+    original = levels.stat().st_mtime_ns
     levels.write_bytes(b"partial")
+    os.utime(levels, ns=(original, original))
     assert radio.manifest(quick)["songs"]["a"]["musicError"] is True
 
 

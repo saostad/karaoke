@@ -346,7 +346,7 @@ def music_spans(data: bytes, percent: int) -> list[list[int]]:
 
 
 @cache
-def _spans(path: Path, modified: int, percent: int) -> list[list[int]]:
+def _spans(path: Path, stamp: tuple[int, int, int], percent: int) -> list[list[int]]:
     return music_spans(path.read_bytes(), percent)
 
 
@@ -369,8 +369,9 @@ def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
         levels = svc.song_dir(sid) / "levels.bin"
         if levels.is_file():
             try:
-                info["music"] = _spans(levels, levels.stat().st_mtime_ns,
-                                       svc.settings["radio_music_threshold"])
+                stat = levels.stat()
+                stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                info["music"] = _spans(levels, stamp, svc.settings["radio_music_threshold"])
             except (OSError, ValueError) as exc:
                 log.error("Radio music levels unavailable, using song duration",
                           extra={"fallback": True, "song_id": sid, "cause": type(exc).__name__})
