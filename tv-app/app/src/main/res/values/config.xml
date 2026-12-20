@@ -10,6 +10,10 @@
     <!-- Fade from the connecting screen to the karaoke screen once the page has loaded. -->
     <integer name="reveal_fade_ms">450</integer>
 
+    <!-- Native TV quick play, as fractions of screen width (83 and 36 px at 1080p). -->
+    <fraction name="tv_quick_height">4.3%</fraction>
+    <fraction name="tv_quick_icon">1.9%</fraction>
+
     <!-- Android Auto (car/): downloading songs from the web player, and playing them. -->
     <integer name="car_connect_timeout_ms">10000</integer>
     <integer name="car_read_timeout_ms">30000</integer>

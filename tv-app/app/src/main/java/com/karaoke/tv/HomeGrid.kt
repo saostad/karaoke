@@ -6,6 +6,11 @@ class HomeGrid(
     val perRow: Int,
     val featured: Boolean,
 ) {
+    companion object {
+        const val TOOLBAR = -1
+        const val QUICK_PLAY = -2
+    }
+
     val firstRow = if (featured) 1 else 0
     private val cursors = IntArray(sizes.size)
 
@@ -24,11 +29,21 @@ class HomeGrid(
         return if (to in 0 until sizes[row]) row to to else null
     }
 
-    /** Row -1 is the toolbar. Every shelf remembers its own song. */
-    fun vertical(row: Int, down: Boolean): Pair<Int, Int>? {
-        val to = row + if (down) 1 else -1
-        if (to < 0) return -1 to 0
-        return if (to in sizes.indices) to to cursor(to) else null
+    /** Top to bottom: toolbar, optional daily banner, optional quick play, then shelves. */
+    fun vertical(row: Int, down: Boolean, quickPlay: Boolean = false): Pair<Int, Int>? {
+        if (row == TOOLBAR && !down) return null
+        val aboveQuick = if (featured) 0 else TOOLBAR
+        val next = when {
+            row == QUICK_PLAY -> if (down) firstRow else aboveQuick
+            quickPlay && down && row == aboveQuick -> QUICK_PLAY
+            quickPlay && !down && row == firstRow -> QUICK_PLAY
+            else -> row + if (down) 1 else -1
+        }
+        return when {
+            next == TOOLBAR || next == QUICK_PLAY -> next to 0
+            next in sizes.indices -> next to cursor(next)
+            else -> null
+        }
     }
 
     fun window(row: Int, before: Int, after: Int): IntRange =

@@ -172,6 +172,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
     private val shownHeads = HashMap<Int, LinearLayout>()
     private val spareLines = ArrayList<LineView>()
     private var zone = Zone.CARDS
+    private var lastQuick: Zone? = null
     private var at = 0
     private var col = 0
     private var pendingFocus: String? = null
@@ -293,8 +294,11 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         // The lists of songs, under the title area, which stays.
         quickRow.clipChildren = false
         quickRow.visibility = View.GONE
+        val height = activity.resources.getFraction(R.fraction.tv_quick_height, width.toInt(), 1).roundToInt()
+        val iconSize = activity.resources.getFraction(R.fraction.tv_quick_icon, width.toInt(), 1).roundToInt()
         for (z in quick) {
             val item = button(z)
+            item.getChildAt(0).layoutParams.apply { this.width = iconSize; this.height = iconSize }
             item.gravity = Gravity.CENTER
             quickRow.addView(item, LinearLayout.LayoutParams(0, -1, when (z) {
                 Zone.MINI -> 1.35f
@@ -303,7 +307,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
                 else -> 1f
             }).apply { marginStart = px(.45f); marginEnd = px(.45f) })
         }
-        view.addView(quickRow, FrameLayout.LayoutParams(px(89f), px(3.35f)).apply {
+        view.addView(quickRow, FrameLayout.LayoutParams(px(89f), height).apply {
             leftMargin = px(3.5f); topMargin = px(21f)
         })
         lists.clipChildren = true
@@ -327,7 +331,8 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         val visible = visibleQuick().isNotEmpty()
         quickRow.visibility = if (visible) View.VISIBLE else View.GONE
         val params = lists.layoutParams as FrameLayout.LayoutParams
-        params.topMargin = px(if (visible) 24.85f else 20.35f)
+        val row = quickRow.layoutParams as FrameLayout.LayoutParams
+        params.topMargin = if (visible) row.topMargin + row.height + px(.5f) else px(20.35f)
         lists.layoutParams = params
         if (zone in quick && zone !in visibleQuick()) toButton(visibleQuick().firstOrNull() ?: Zone.SEARCH)
     }
@@ -797,6 +802,7 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
             dots.visibility = View.GONE
         } else lit(button(zone), false)
         zone = z
+        if (z in quick) lastQuick = z
         lit(button(z), true)
     }
 
@@ -934,38 +940,30 @@ class TvHome(private val activity: Activity, private val actions: Actions) {
         // Held down, a key repeats faster than the lines can slide: one line at a time.
         val now = SystemClock.uptimeMillis()
         if (event.repeatCount > 0 && now - lastMove < REPEAT_MS) return true
-        when (zone) {
-            Zone.MINI, Zone.RADIO, Zone.DJ, Zone.SURPRISE, Zone.SHUFFLE, Zone.SINGERS -> when (dir) {
-                0 -> toButton(Zone.SEARCH)
-                1 -> select(at to col, false)
-                2, 3 -> {
-                    val buttons = visibleQuick()
-                    buttons.getOrNull(buttons.indexOf(zone) + if (dir == 2) -1 else 1)?.let { toButton(it) }
-                }
+        if (dir == 0 || dir == 1) {
+            val buttons = visibleQuick()
+            val row = when (zone) {
+                Zone.CARDS -> at
+                in quick -> HomeGrid.QUICK_PLAY
+                else -> HomeGrid.TOOLBAR
             }
-            Zone.ARTISTS, Zone.LIBRARY, Zone.ADD_SONG, Zone.FILTER, Zone.SEARCH -> when (dir) {
-                1 -> visibleQuick().firstOrNull()?.let { toButton(it) } ?: select(at to col, false)
-                2, 3 -> {
-                    val buttons = Zone.entries.filter { it != Zone.CARDS && it !in quick && button(it).visibility == View.VISIBLE }
-                    val next = buttons.indexOf(zone) + if (dir == 2) -1 else 1
-                    buttons.getOrNull(next)?.let { toButton(it) }
-                }
+            val to = g.vertical(row, down = dir == 1, quickPlay = buttons.isNotEmpty()) ?: return true
+            when (to.first) {
+                HomeGrid.TOOLBAR -> toButton(Zone.SEARCH)
+                HomeGrid.QUICK_PLAY -> toButton(lastQuick?.takeIf { it in buttons } ?: buttons.first())
+                else -> select(to, true)
             }
-            Zone.CARDS -> when (dir) {
-                0, 1 -> {
-                    val to = g.vertical(at, down = dir == 1)
-                    when {
-                        to == null -> return true
-                        to.first < 0 -> toButton(visibleQuick().firstOrNull() ?: Zone.SEARCH)
-                        else -> { select(to, true); lastMove = now }
-                    }
-                }
-                2, 3 -> {
-                    val to = g.horizontal(at, right = dir == 3)
-                    if (to != null) { select(to, true); lastMove = now }
-                    else if (dir == 2 && at == 0 && anyReady) toButton(Zone.ADD_SONG)
-                }
+            lastMove = now
+        } else if (zone == Zone.CARDS) {
+            val to = g.horizontal(at, right = dir == 3)
+            if (to != null) { select(to, true); lastMove = now }
+            else if (dir == 2 && at == 0 && anyReady) toButton(Zone.ADD_SONG)
+        } else {
+            val buttons = if (zone in quick) visibleQuick() else Zone.entries.filter {
+                it != Zone.CARDS && it !in quick && button(it).visibility == View.VISIBLE
             }
+            val next = buttons.indexOf(zone) + if (dir == 2) -1 else 1
+            buttons.getOrNull(next)?.let { toButton(it) }
         }
         return true
     }

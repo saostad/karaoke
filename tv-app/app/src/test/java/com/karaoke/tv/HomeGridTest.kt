@@ -6,6 +6,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HomeGridTest {
+    @Test fun remoteTraversesTheBannerButtonsAndShelvesInDisplayOrder() {
+        val grid = HomeGrid(listOf(5, 20, 6), 4, true)
+        grid.remember(0, 3)
+        grid.remember(1, 11)
+        val rows = listOf(HomeGrid.TOOLBAR to 0, 0 to 3, HomeGrid.QUICK_PLAY to 0, 1 to 11, 2 to 0)
+        for ((upper, lower) in rows.zipWithNext()) {
+            assertEquals(lower, grid.vertical(upper.first, down = true, quickPlay = true))
+            assertEquals(upper, grid.vertical(lower.first, down = false, quickPlay = true))
+        }
+        assertNull(grid.vertical(HomeGrid.TOOLBAR, down = false, quickPlay = true))
+        assertNull(grid.vertical(2, down = true, quickPlay = true))
+    }
+
+    @Test fun remoteSkipsOnlyTheRowsThatAreHidden() {
+        val filtered = HomeGrid(listOf(6, 10), 4, false)
+        assertEquals(HomeGrid.QUICK_PLAY to 0, filtered.vertical(0, down = false, quickPlay = true))
+        assertEquals(0 to 0, filtered.vertical(HomeGrid.QUICK_PLAY, down = true, quickPlay = true))
+        assertEquals(HomeGrid.TOOLBAR to 0, filtered.vertical(HomeGrid.QUICK_PLAY, down = false, quickPlay = true))
+        assertEquals(HomeGrid.QUICK_PLAY to 0, filtered.vertical(HomeGrid.TOOLBAR, down = true, quickPlay = true))
+        assertEquals(0 to 0, filtered.vertical(HomeGrid.TOOLBAR, down = true))
+        assertEquals(HomeGrid.TOOLBAR to 0, filtered.vertical(0, down = false))
+        val picks = HomeGrid(listOf(4, 5), 4, true)
+        assertEquals(1 to 0, picks.vertical(0, down = true))
+        assertEquals(0 to 0, picks.vertical(1, down = false))
+        val bannerOnly = HomeGrid(listOf(5), 4, true)
+        assertNull(bannerOnly.vertical(HomeGrid.QUICK_PLAY, down = true, quickPlay = true))
+    }
+
     @Test fun oneRowPerGroupRegardlessOfLength() {
         val grid = HomeGrid(listOf(5, 20, 86, 1), 4, true)
         grid.remember(1, 10)
