@@ -1091,6 +1091,28 @@ class MainActivity : Activity() {
             }
         }
 
+        /** The web player's address, for links to its songs ("": not known yet). */
+        @JavascriptInterface
+        fun webSite(): String = carStore(applicationContext).site
+
+        /** Share a song: Android's own sheet (copy, WhatsApp, messages…), without Karaoke in it. */
+        @JavascriptInterface
+        fun share(title: String, text: String) {
+            if (isTv || text.length > 4_000) return
+            main.post {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, title).putExtra(Intent.EXTRA_SUBJECT, title)
+                    .putExtra(Intent.EXTRA_TEXT, text)
+                try {
+                    startActivity(Intent.createChooser(send, null)
+                        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName)))
+                } catch (e: ActivityNotFoundException) {
+                    Log.e(LOG, "Sharing a song", e)
+                    Toast.makeText(this@MainActivity, R.string.share_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         @JavascriptInterface
         fun webPlayed(id: String) {
             if (isTv || !Regex("[a-zA-Z0-9_]{1,64}").matches(id)) return

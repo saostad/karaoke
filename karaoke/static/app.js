@@ -1206,6 +1206,7 @@ async function songMenu(id, shelf) {
       ${ready ? `<button value="play" class="primary">${icon("play")} Sing ${PHONE_APP ? "on this phone" : "here"}</button>` : ""}
       ${ready && !WEB && !TV ? `<button value="tv">${icon("cast")} Play on TV</button>` : ""}
       ${ready ? `<button value="playlist">${icon("playlist")}<strong>Add to playlist<span>${playlistsGet().filter((p) => p.songs.some((x) => x.id === id)).map((p) => esc(p.name)).join(", ") || "Or a new one"}</span></strong></button>` : ""}
+      ${ready && !TV ? `<button value="share">${icon("share")} Share</button>` : ""}
       ${WEB ? "" : `<button value="edit">${icon("edit")} Edit song and lyrics</button>
         <button value="ask" class="danger">${icon("trash")} Delete from the library</button>`}
     </div>
@@ -1234,6 +1235,7 @@ async function songMenu(id, shelf) {
     } else if (value === "tv") playOnScreen(id, { tvOnly: true, shelf });
     else if (value === "edit") location.hash = `#/edit/${id}`;
     else if (value === "playlist") addToPlaylist(song);
+    else if (value === "share") shareSong(song);
     else if (value === "delete") {
       if (!await deleteFromLibrary(song)) return;
       // Off this page at once (its next refresh agrees).
@@ -1241,6 +1243,80 @@ async function songMenu(id, shelf) {
         .forEach((el) => (el.closest(".song") || el).remove());
     }
   });
+  document.body.append(dlg);
+  dlg.showModal();
+}
+// Share a song: its page on the web player, which opens for anyone (the home server's address
+// works only at home). The phone's own share sheet, or a box with the usual choices.
+async function songShareUrl(song) {
+  let site = PHONE_LIBRARY ? window.KaraokeTV.webSite?.() : WEB ? location.origin : "";
+  if (!WEB) {
+    const web = await api("/api/web");
+    site = web.url;
+    if (site && web.finished && song.created_at > web.finished) {
+      toast(web.auto ? "This song is still on its way to the website. The link works in a few minutes."
+        : "This song isn't on the website yet. Publish it in Settings → Web player.", "err");
+    }
+  }
+  if (!site) throw new Error("the web player's address isn't set (Settings → Web player)");
+  return `${site.replace(/\/+$/, "")}/#/play/${encodeURIComponent(song.id)}`;
+}
+async function shareSong(song) {
+  try {
+    const url = await songShareUrl(song);
+    const title = [song.title, song.artist].filter(Boolean).join(" – ");
+    if (PHONE_APP && window.KaraokeTV.share) { window.KaraokeTV.share(title, `${title}\n${url}`); return; }
+    if (navigator.share && matchMedia("(hover: none)").matches) {
+      try { await navigator.share({ title, text: title, url }); return; } catch (e) {
+        if (e.name === "AbortError") return;  // closed without choosing
+        console.warn("[karaoke] share sheet unavailable, showing Karaoke's own choices", { fallback: true }, e);
+      }
+    }
+    shareBox(title, url);
+  } catch (e) { report(e, "Could not share the song"); }
+}
+function shareBox(title, url) {
+  const text = encodeURIComponent(`${title}\n${url}`);
+  const places = {
+    whatsapp: ["chat", "WhatsApp", `https://wa.me/?text=${text}`],
+    telegram: ["send", "Telegram", `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(title)}`],
+    sms: ["sms", "Text message", `sms:?&body=${text}`],
+    email: ["mail", "Email", `mailto:?subject=${encodeURIComponent(title)}&body=${text}`],
+  };
+  document.querySelector("dialog.pl-dialog")?.remove();
+  const dlg = document.createElement("dialog");
+  dlg.className = "pl-dialog song-menu";
+  dlg.innerHTML = `<form method="dialog"><h3>Share</h3><div class="muted small pl-song" dir="auto">${esc(title)}</div>
+    <input class="share-link" readonly aria-label="Link to the song" value="${esc(url)}">
+    <div class="pl-remove">
+      <button value="copy" class="primary" autofocus>${icon("link")} Copy link</button>
+      ${Object.entries(places).map(([id, [pic, name]]) => `<button value="${id}">${icon(pic)} ${name}</button>`).join("")}
+    </div>
+    <div class="pl-foot"><span></span><button value="">Cancel</button></div></form>`;
+  dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });  // outside the box
+  dlg.addEventListener("submit", async (ev) => {
+    const value = ev.submitter?.value;
+    if (value !== "copy") {
+      const link = places[value]?.[2];
+      if (link?.startsWith("https:")) window.open(link, "_blank", "noopener");
+      else if (link) location.href = link;
+      return;
+    }
+    ev.preventDefault();  // open until the link is copied
+    const field = dlg.querySelector(".share-link");
+    try {
+      // Works on the home server's plain http pages too, which have no clipboard API.
+      field.focus();  // Safari copies only from the focused field
+      field.select();
+      if (!document.execCommand("copy")) {
+        if (!navigator.clipboard) throw new Error("the browser refused");
+        await navigator.clipboard.writeText(url);
+      }
+      dlg.close();
+      toast("Link copied");
+    } catch (e) { field.select(); report(e, "Could not copy; the link is selected, copy it from there"); }
+  });
+  dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg);
   dlg.showModal();
 }
@@ -5856,6 +5932,12 @@ function backgroundPanel(song, button, panel, changed, player) {
 // Material-style icons (24px grid).
 const ICON = {
   more: "M5 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4m7 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
+  share: "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z",
+  link: "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z",
+  chat: "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z",
+  send: "M2.01 21 23 12 2.01 3 2 10l15 2-15 2z",
+  sms: "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM9 11H7V9h2v2zm4 0h-2V9h2v2zm4 0h-2V9h2v2z",
+  mail: "M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z",
   shuffle: "M3 5h3.5l4 4-1.4 1.4L5.7 7H3zm13-2h5v5l-1.8-1.8L6.5 19H3v-2h2.7L17.8 4.8zm-2.5 10.6 1.4-1.4 4.3 4.3L21 15v5h-5l1.8-2z",
   sliders: "M3 6h4V4h2v6H7V8H3zm8 0h10v2H11zM3 16h10v2H3zm12-2h2v2h4v2h-4v2h-2z",
   sort: "M3 5h18v2H3zm0 6h13v2H3zm0 6h7v2H3z",
@@ -6959,6 +7041,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
         </div>
         <div class="player-tools">
           <button id="queue" title="Queue" aria-label="Queue" aria-haspopup="dialog">${icon("queue")}<span>Queue</span></button>
+          <button id="share" title="Share" aria-label="Share">${icon("share")}<span>Share</span></button>
           ${WEB ? "" : `<button id="playTV" title="Play on TV" aria-label="Play on TV">${icon("cast")}<span>Play on TV</span></button>`}
           <button id="hp" title="Singer's headphones" aria-label="Singer's headphones" ${PHONE_APP || PHONE_BROWSER ? "hidden" : ""}>${icon("headphones")}<span>Headphones</span></button>
           <button id="bg" title="Background" aria-label="Background">${icon("background")}<span>Background</span></button>
@@ -7188,6 +7271,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   else {
     $("pMin").onclick = () => { if (canLeave()) location.hash = lastBrowseHash || "#/"; };
     $("pSearch").onclick = () => { if (canLeave()) location.hash = "#/search"; };
+    $("share").onclick = () => shareSong(song);  // works while the song still loads
     const minimize = () => {
       if (!alive || minimized) return;
       minimized = true;

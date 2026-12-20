@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Karaoke</string>
     <string name="share_label">Make karaoke</string>
+    <string name="share_failed">No app on this phone can share the song.</string>
     <string name="car_songs">Songs for the car</string>
     <string name="playing_channel">Song playing</string>
     <string name="media_play">Play</string>

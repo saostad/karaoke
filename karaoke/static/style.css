@@ -1314,6 +1314,7 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
 .song-menu h3 { overflow-wrap: anywhere; text-align: left; }
 .song-menu .pl-song { text-align: left; }
 .song-menu .pl-remove strong { min-width: 0; }
+.share-link { width: 100%; font-size: 13px; text-overflow: ellipsis; }
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .pl-card { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: var(--radius); color: inherit;
   background: rgb(255 255 255 / .035); border: 1px solid rgb(255 255 255 / .06); }

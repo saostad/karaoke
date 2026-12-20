@@ -467,8 +467,10 @@ or delete it from the library. A song deleted from the library, wherever it is d
 Library, a playlist, the hold menu, the TV), leaves every playlist on every device.
 
 **Touch and hold a song** (on the phone; right-click with a mouse) for its menu: sing it, play it
-on the TV (while the TV app is open), add it to a playlist, or delete it from the library (asked
-once more first). On the TV, **hold OK** on a song (or press the remote's Menu button) for the
+on the TV (while the TV app is open), add it to a playlist, share it, or delete it from the library
+(asked once more first). **Share**, also in the player, sends the song's link on the
+[web player](#web-player), so it opens for anyone. It needs the web player's address in
+Settings. On the TV, **hold OK** on a song (or press the remote's Menu button) for the
 same menu: play, tick the playlists it is in or start a new one, or delete it.
 
 When nothing is sung for 5 seconds or more, the line that was just sung fades from the screen
