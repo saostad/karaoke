@@ -55,7 +55,60 @@ input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
 .top-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .top-actions:empty { display: none; }
 body.stage-mode .topbar, body.stage-mode .bottom-nav,
+body.stage-mode .mini-player, body.tv .mini-player, body.guest .mini-player,
 body.tv .bottom-nav, body.guest .bottom-nav { display: none; }
+body.stage-mode:not(.tv) main { display: none; }
+
+/* Persistent player host & Spotify/YouTube-style bottom mini-player */
+.player-host { position: relative; }
+.player-host[hidden] { display: none; }
+.mini-player { position: fixed; left: 0; right: 0; bottom: 0; z-index: 35;
+  background: color-mix(in srgb, var(--panel-2) 94%, #000);
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  border-top: 1px solid rgb(255 255 255 / .12);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / .45);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center; gap: 12px; padding: 10px 18px;
+  animation: mini-in .2s ease-out; }
+.mini-player[hidden] { display: none; }
+@keyframes mini-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+.mini-progress { position: absolute; left: 0; right: 0; top: -4px; height: 10px;
+  display: flex; align-items: center; cursor: pointer; }
+.mini-progress::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 3px;
+  background: rgb(255 255 255 / .14); transition: height .15s; }
+.mini-progress i { position: relative; display: block; height: 3px; width: 100%;
+  transform-origin: left center; transform: scaleX(0); pointer-events: none;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2, #ff70c8)); transition: height .15s; }
+.mini-progress:hover::before, .mini-progress:hover i { height: 5px; }
+.mini-open { min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0;
+  padding: 2px 0; color: inherit; text-align: left; cursor: pointer; min-height: 44px; justify-self: start; max-width: 100%; }
+.mini-open:hover { background: none; }
+.mini-art { position: relative; width: 46px; height: 46px; border-radius: 8px; overflow: hidden; flex: none;
+  background: linear-gradient(135deg, hsl(var(--h1, 260) 62% 36%), hsl(var(--h2, 310) 64% 18%));
+  display: grid; place-items: center; color: rgb(255 255 255 / .75); }
+.mini-art .ic { width: 20px; height: 20px; }
+.mini-art .art-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mini-info { flex: 1; min-width: 0; line-height: 1.25; }
+.mini-title { font-size: 14px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-artist { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.mini-center { display: flex; align-items: center; gap: 8px; justify-self: center; }
+.mini-time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; margin-inline-start: 6px; white-space: nowrap; }
+.mini-right { display: flex; align-items: center; gap: 4px; justify-self: end; }
+.mini-btn { width: 38px; height: 38px; padding: 0; border-radius: 50%; border: 0;
+  background: transparent; color: var(--text); display: grid; place-items: center; cursor: pointer; flex: none; }
+.mini-btn:hover { background: rgb(255 255 255 / .12); }
+.mini-btn.play { width: 42px; height: 42px; background: var(--text); color: #0c0916; }
+.mini-btn.play:hover { background: #fff; transform: scale(1.04); }
+.mini-btn.close, .mini-btn.expand { color: var(--muted); }
+.mini-btn.close:hover, .mini-btn.expand:hover { color: var(--text); }
+.mini-btn.expand .ic { transform: rotate(180deg); }
+.mini-btn .ic { width: 20px; height: 20px; }
+.mini-btn.close .ic { width: 18px; height: 18px; }
+body.has-mini main { padding-bottom: 96px; }
+body.has-mini #toasts { bottom: 84px; }
+@media (prefers-reduced-motion: reduce) {
+  .mini-player { animation: none; }
+}
 
 /* Spotify-style mobile bottom navigation */
 .bottom-nav { display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
@@ -77,6 +130,22 @@ main { max-width: 1120px; margin: 0 auto; padding: 14px 16px 32px; }
   .bottom-nav { display: flex; }
   main { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
   #toasts { bottom: calc(74px + env(safe-area-inset-bottom)); }
+  .mini-player { left: 8px; right: 8px; bottom: calc(64px + env(safe-area-inset-bottom));
+    border: 1px solid rgb(255 255 255 / .14); border-radius: 14px; overflow: hidden;
+    display: flex; align-items: center; gap: 6px; padding: 7px 8px 7px 10px;
+    box-shadow: 0 10px 28px rgb(0 0 0 / .48); }
+  .mini-progress { top: 0; height: 2.5px; pointer-events: none; }
+  .mini-progress::before { top: 0; height: 2.5px; }
+  .mini-progress i { height: 2.5px; }
+  .mini-open { flex: 1; gap: 10px; min-height: 40px; }
+  .mini-art { width: 40px; height: 40px; }
+  .mini-center { gap: 2px; }
+  .mini-center .mini-prev, .mini-time, .mini-right .mini-btn.expand { display: none; }
+  .mini-btn { width: 36px; height: 36px; }
+  .mini-btn.play { width: 38px; height: 38px; }
+  .mini-btn.close { width: 30px; height: 30px; }
+  body.has-mini main { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+  body.has-mini #toasts { bottom: calc(138px + env(safe-area-inset-bottom)); }
 }
 
 h1 { font-size: 22px; margin: 2px 0 12px; letter-spacing: -.02em; }

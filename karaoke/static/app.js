@@ -4,8 +4,23 @@ import { categories, categoryName, fromVideo, homeRows, localDay, matchesType } 
 import { webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
+const $playerHost = document.getElementById("playerHost");
+const $miniPlayer = document.getElementById("miniPlayer");
 let cleanup = null; // teardown for the current view
+let activePlayer = null; // persistent non-TV player that survives navigation as a mini-player
+let lastBrowseHash = "#/"; // return here when minimizing the player
 let settingsCache = null;
+
+function closeActivePlayer(opts = {}) {
+  const cur = activePlayer;
+  activePlayer = null;
+  if (cur) {
+    try { cur.close(opts); } catch (e) { report(e, "Could not stop the song"); }
+  }
+  if ($playerHost) { $playerHost.hidden = true; $playerHost.innerHTML = ""; }
+  if ($miniPlayer) { $miniPlayer.hidden = true; $miniPlayer.innerHTML = ""; }
+  document.body.classList.remove("has-mini");
+}
 
 // TV mode: the Android TV app opens /?tv=1. Big focusable UI driven by the remote's D-pad.
 const TV = new URLSearchParams(location.search).has("tv");
@@ -185,7 +200,8 @@ function notePages(version) {
 function busyHere() {
   const hash = (location.hash || "#/").split("?")[0];
   const typing = [...document.querySelectorAll("input, textarea")].some((el) => el === document.activeElement || (el.type === "search" && el.value));
-  return !["#/", "#", "#/search", "#/library", "#/remote", "#/guest"].includes(hash) || typing || !!document.querySelector("#finder:not([hidden])");
+  const playing = !!activePlayer && (activePlayer.isPlaying() || activePlayer.isRecording());
+  return !["#/", "#", "#/search", "#/library", "#/remote", "#/guest"].includes(hash) || typing || playing || !!document.querySelector("#finder:not([hidden])");
 }
 function newPages() {
   console.warn("[karaoke] the server has new pages; loading them");
@@ -319,10 +335,19 @@ let routeSeq = 0;  // which route() call is the latest: a retry of an older one 
 async function route() {
   const seq = ++routeSeq;
   if (pagesChanged && !busyHere()) { newPages(); return; }  // not on the way to a song
-  if (cleanup) { try { cleanup(); } catch (e) { report(e, "Could not close the last page"); } cleanup = null; }
-  document.body.classList.remove("stage-mode", "guest");
   const hash = location.hash || "#/";
   const navBase = hash.split("?")[0] === "#" ? "#/" : hash.split("?")[0];
+  const playMatch = hash.match(/^#\/play\/(\w+)$/);
+  if (!playMatch && !navBase.startsWith("#/edit")) lastBrowseHash = hash;
+  // Keep the non-TV player alive as a bottom mini-player when browsing or searching.
+  if (!TV && activePlayer) {
+    if (!playMatch) {
+      if (!activePlayer.minimized) activePlayer.minimize();
+      if (navBase.startsWith("#/edit")) activePlayer.pause();
+    }
+  }
+  if (cleanup) { try { cleanup(); } catch (e) { report(e, "Could not close the last page"); } cleanup = null; }
+  document.body.classList.remove("stage-mode", "guest");
   document.querySelectorAll(".top-nav a, .bottom-nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === navBase));
   const topActions = document.getElementById("topActions");
@@ -350,8 +375,7 @@ async function route() {
         if (seq !== routeSeq) return;
         if (PHONE_LIBRARY && view === viewPlayer) {
           console.warn("[karaoke] Phone playback unavailable", e);
-          cleanup?.();
-          cleanup = null;
+          if (TV) { cleanup?.(); cleanup = null; } else closeActivePlayer();
           document.body.classList.remove("stage-mode");
           $app.innerHTML = `<div class="notice">This song couldn't be loaded. Check your connection or download it in Car for offline playback. <a href="#/">Back to songs</a></div>`;
           return;
@@ -496,6 +520,7 @@ async function playOnScreen(id, { tvOnly = false, shelf } = {}) {
     }
     const r = await api("/api/remote", { json: command });
     if (!r.delivered) { noTV(); return false; }
+    if (!TV && activePlayer) closeActivePlayer();
     const where = r.tv ? "the TV" : "the computer";
     toast(`Playing on ${where}. Use Remote to control playback.`, "ok");
     return true;
@@ -1217,6 +1242,7 @@ async function deleteFromLibrary(song) {
     if (res.warning) toast(res.warning, "err");
     else toast(`“${song.title}” was deleted from the library.`);
     forgetInPlaylists(song.id);
+    if (activePlayer?.id === song.id) closeActivePlayer();
     return true;
   } catch (e) { report(e, "Could not delete the song"); return false; }
 }
@@ -1226,7 +1252,7 @@ function watchSongHolds() {
   const HOLD_MS = 500;
   const idOf = (target) => {
     const el = target?.closest?.("[data-song-id], .song[data-id], [data-hero-id], a[href^='#/play/']");
-    if (!el || el.closest("dialog, .stage, .player")) return null;
+    if (!el || el.closest("dialog, .stage, .player, .mini-player")) return null;
     return el.dataset.songId || el.dataset.id || el.dataset.heroId || el.getAttribute("href")?.slice("#/play/".length) || null;
   };
   let timer = 0, from = null, held = false;
@@ -5836,6 +5862,7 @@ const ICON = {
   next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z",
   add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z",
   chevron: "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z",
+  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
   playlist: "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z",
   pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
   restart: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
@@ -6569,7 +6596,7 @@ async function viewTvLibrary() {
     if (song.status !== "ready") { toast(`Still being prepared: ${preparing(song).text}`); return; }
     location.hash = `#/play/${song.id}`;
   }
-  const onKey = (e) => {
+  onKey = (e) => {
     if (adding()) {  // Done is the only button
       if (DPAD[e.key]) { e.preventDefault(); refocus(); } else if (e.key === "Escape") closeAdder();
       return;
@@ -6794,10 +6821,22 @@ function glideLines(box, ms, draw) {
 
 const DOUBLE_CLICK_MS = 250;  // how long a second click can take (browsers don't tell)
 
-async function viewPlayer(id) {
-  document.body.classList.add("stage-mode");
+async function viewPlayer(id, { minimized: startMin = false } = {}) {
+  // Re-expanding the song already playing in the mini-player: instant, zero audio hiccup.
+  if (!TV && !startMin && activePlayer && activePlayer.id === id) {
+    if (playNow === id) {
+      playNow = null;
+      if (!activePlayer.isPlaying()) activePlayer.toggle();
+    }
+    activePlayer.expand();
+    return;
+  }
+  const openSeq = routeSeq;
+  if (TV || !startMin) document.body.classList.add("stage-mode");
   const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}?play=1`), getSettings()]);
+  if (!startMin && openSeq !== routeSeq) return;
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
+  if (!TV && activePlayer) closeActivePlayer({ handoff: true });
   const lines = song.lyrics.data.lines;
   sessionSet("lastSung", id);
   recordRecent(id);
@@ -6805,7 +6844,9 @@ async function viewPlayer(id) {
   const savedVocals = Number(localStorageGet("vocals", "0.15"));
   const syncText = (ms) => `${ms > 0 ? "+" : ""}${(ms / 1000).toFixed(1)} s`;
 
-  $app.innerHTML = TV ? `<div class="stage tvp" id="stage">
+  const host = TV ? $app : $playerHost;
+  if (!TV) $playerHost.hidden = startMin;
+  host.innerHTML = TV ? `<div class="stage tvp" id="stage">
     <div class="back" id="back"></div>
     <div class="tvp-scrim"></div>
     <div class="tvp-info">
@@ -6846,11 +6887,12 @@ async function viewPlayer(id) {
   </div>` : `<div class="stage" id="stage">
     <div class="back" id="back"></div>
     <div class="stage-top">
-      <a class="btn" href="#/" aria-label="Back to songs">${icon("back")}</a>
+      <button class="btn" id="pMin" title="Minimize player" aria-label="Minimize player">${icon("chevron")}</button>
       <div class="t" title="${esc(provenance(song.lyrics))}">
         <strong dir="auto">${esc(song.title)}</strong>
         <div class="muted small" dir="auto">${esc(song.artist || "")}</div>
       </div>
+      <button class="btn" id="pSearch" title="Search songs" aria-label="Search songs">${icon("search")}</button>
       <button class="btn" id="plAdd" title="Add to a playlist" aria-label="Add to a playlist">${icon("add")}</button>
       ${WEB ? "" : `<a class="btn edit-lyrics" href="#/edit/${id}" aria-label="Edit lyrics">${icon("edit")} Lyrics</a>`}
       ${WEB ? "" : `<button class="btn danger" id="deleteSong" title="Delete from library" aria-label="Delete from library">${icon("trash")}</button>`}
@@ -6919,12 +6961,13 @@ async function viewPlayer(id) {
     </div>
   </div>`;
 
-  const $ = (sel) => document.getElementById(sel);
+  const $ = (sel) => host.querySelector(`#${sel}`);
   const bridge = !TV && !PHONE_APP ? getWebAudioBridge() : null;
   const player = TV ? new TvStemPlayer() : new StemPlayer(bridge ? { bridge } : undefined);
   const backdrop = new Backdrop($("back"), song, player, cfg), lyricsEl = $("lyrics"), playBtn = $("play"), clock = $("clock");
   const seekEl = $("seek"), progFill = $("progFill"), stage = $("stage");
-  let raf = 0, shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null, playCounter = 0;
+  let raf = 0, miniTimer = 0, minimized = !TV && startMin, loaded = false;
+  let shownKey = "", shownGone = false, shownTime = "", shownAt = "", shownReady = "", wordEls = [], wordFill = [], es = null, stateTimer = null, saveOffTimer = null, playCounter = 0;
   const countFrom = cfg.countdown_enabled ? cfg.countdown_seconds : 0;
   const cues = countFrom ? breakCues(lines, cfg.countdown_min_gap) : new Set();
   const showAt = lineShowTimes(lines, cues, cfg.lead_in_seconds);
@@ -6938,11 +6981,11 @@ async function viewPlayer(id) {
   // turns the screen off and audio keeps playing through WebAudioBridge).
   async function syncWakeLock() {
     if (TV || PHONE_APP || !("wakeLock" in navigator)) return;
-    if (alive && player.playing && !document.hidden) {
+    if (alive && player.playing && !minimized && !document.hidden) {
       if (wakeLock) return;
       try {
         const lock = await navigator.wakeLock.request("screen");
-        if (!alive || !player.playing || document.hidden) { lock.release().catch(() => {}); return; }
+        if (!alive || !player.playing || minimized || document.hidden) { lock.release().catch(() => {}); return; }
         wakeLock = lock;
         lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
       } catch {}
@@ -6991,17 +7034,71 @@ async function viewPlayer(id) {
   // UI updates shared by the computer and TV layouts
   const vocalsNow = () => Math.round(player.gainV.gain.value * 100);
   const singer = TV ? null : singerControls($("vocals"), cfg.singer_steps, (v) => setVocals(v / 100));
+  function renderMini() {
+    if (TV || !$miniPlayer) return;
+    $miniPlayer.innerHTML = `<div class="mini-progress" id="miniProg" aria-hidden="true"><i id="miniFill"></i></div>
+      <button class="mini-open" id="miniOpen" aria-label="Open player for ${esc(song.title)}">
+        <span class="mini-art" style="${artStyle(song)}">${icon(song.has_video ? "video" : "note")}${artImg(song)}</span>
+        <span class="mini-info">
+          <span class="mini-title" dir="auto">${esc(song.title)}</span>
+          ${song.artist ? `<span class="mini-artist" dir="auto">${esc(song.artist)}</span>` : ""}
+        </span>
+      </button>
+      <div class="mini-center">
+        <button class="mini-btn mini-prev" id="miniPrev" title="Previous song" aria-label="Previous song">${icon("previous")}</button>
+        <button class="mini-btn play" id="miniPlay" title="${player.playing ? "Pause" : "Play"}" aria-label="${player.playing ? "Pause" : "Play"}" ${loaded ? "" : "disabled"}>${icon(player.playing ? "pause" : "play")}</button>
+        <button class="mini-btn" id="miniNext" title="Next song" aria-label="Next song">${icon("next")}</button>
+        <span class="mini-time" id="miniTime">${fmt(player.time)} / ${fmt(player.duration || song.duration)}</span>
+      </div>
+      <div class="mini-right">
+        <button class="mini-btn expand" id="miniExpand" title="Expand player" aria-label="Expand player">${icon("chevron")}</button>
+        <button class="mini-btn close" id="miniClose" title="Stop and close" aria-label="Stop and close">${icon("close")}</button>
+      </div>`;
+    const openFull = () => { location.hash = `#/play/${id}`; };
+    $miniPlayer.querySelector("#miniOpen").onclick = openFull;
+    $miniPlayer.querySelector("#miniExpand").onclick = openFull;
+    $miniPlayer.querySelector("#miniPlay").onclick = () => toggle();
+    $miniPlayer.querySelector("#miniPrev").onclick = () => { if (player.time > 3) startOver(); else skipTrack(-1); };
+    $miniPlayer.querySelector("#miniNext").onclick = () => skipTrack(1);
+    $miniPlayer.querySelector("#miniClose").onclick = () => { if (canLeave()) closeActivePlayer(); };
+    $miniPlayer.querySelector("#miniProg").onclick = (ev) => {
+      if (!loaded || !player.duration) return;
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+      seekTo(frac * player.duration);
+      syncMini();
+    };
+    syncMini();
+  }
+  function syncMini() {
+    if (TV || !minimized || !$miniPlayer || $miniPlayer.hidden) return;
+    const btn = $miniPlayer.querySelector("#miniPlay");
+    if (btn) {
+      btn.disabled = !loaded;
+      const lbl = player.playing ? "Pause" : "Play";
+      btn.innerHTML = icon(player.playing ? "pause" : "play");
+      btn.title = lbl;
+      btn.setAttribute("aria-label", lbl);
+    }
+    const dur = player.duration || song.duration || 0;
+    const fill = $miniPlayer.querySelector("#miniFill");
+    if (fill && dur > 0) fill.style.transform = `scaleX(${Math.max(0, Math.min(1, player.time / dur)).toFixed(4)})`;
+    const tm = $miniPlayer.querySelector("#miniTime");
+    if (tm) tm.textContent = `${fmt(player.time)} / ${fmt(dur)}`;
+  }
+
   function showPlaying() {
-    window.KaraokeTV?.keepAwake?.(player.playing);  // the app keeps the phone's screen on
+    window.KaraokeTV?.keepAwake?.(player.playing && !minimized);  // keep screen awake on full-screen stage
     syncWakeLock();
     syncMediaSession();
     const label = player.playing ? "Pause" : "Play";
     playBtn.innerHTML = icon(player.playing ? "pause" : "play");
     playBtn.setAttribute("aria-label", label);
+    syncMini();
     if (TV) {
       playBtn.dataset.label = label;
       stage.classList.toggle("paused", !player.playing);
-    } else wake();
+    } else if (!minimized) wake();
   }
   function showVocals() {
     backdrop.setSinger(player.gainV.gain.value);
@@ -7035,26 +7132,31 @@ async function viewPlayer(id) {
     if (!alive) return;
     syncWakeLock();
     if (!document.hidden && player.playing) {
-      backdrop.moveTo(player.time);
-      backdrop.play();
+      if (!minimized) {
+        backdrop.moveTo(player.time);
+        backdrop.play();
+      }
       syncMediaSession();
     }
   };
   if (!TV) document.addEventListener("visibilitychange", onWebVisibility);
 
-  cleanup = () => {
+  const destroyPlayer = (opts = {}) => {
+    if (!alive) return;
+    const keepBridge = handingOff || !!opts.handoff;
     alive = false; onAway = null; mediaActs = {};
-    if (BG_APP && !handingOff) { try { window.KaraokeTV.playing(false, "", "", 0, 0); } catch {} }
+    if (BG_APP && !keepBridge) { try { window.KaraokeTV.playing(false, "", "", 0, 0); } catch {} }
     if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
-    try { player.close({ keepBridge: handingOff }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
+    try { player.close({ keepBridge }); } catch (e) { report(e, "Could not stop the song"); }  // first: never left playing
     stopUpNext(); backdrop.close(); backgrounds?.close();
-    cancelAnimationFrame(raf); clearInterval(stateTimer); clearInterval(playCounter); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
+    cancelAnimationFrame(raf); clearInterval(miniTimer); clearInterval(stateTimer); clearInterval(playCounter); clearTimeout(barTimer); clearTimeout(clickTimer); es?.close(); headphones?.close(); saving?.close(); recorder?.close();
     window.KaraokeTV?.keepAwake?.(false);
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
     document.removeEventListener("visibilitychange", onWebVisibility);
     document.removeEventListener("fullscreenchange", showFullScreen);
     document.removeEventListener("webkitfullscreenchange", showFullScreen);
-    if (ms && !handingOff) {
+    document.removeEventListener("keydown", onKey);
+    if (ms && !keepBridge) {
       ms.playbackState = "none";
       for (const act of ["play", "pause", "stop", "seekbackward", "seekforward", "seekto", "nexttrack", "previoustrack"]) {
         try { ms.setActionHandler(act, null); } catch {}
@@ -7062,6 +7164,78 @@ async function viewPlayer(id) {
     }
     sendState(false, true);
   };
+  let keyAttached = false;
+  let onKey = () => {};
+  let queue = null;
+  let bindBack = () => {};
+  const canLeave = () => !recorder?.unsaved() || confirm("Leave this song? Your recording isn't downloaded, so it will be lost.");
+  const panels = () => [headphones, saving, backgrounds, recorder, fsHelp].filter((p) => p?.isOpen());
+  const setKeyActive = (on) => {
+    if (on === keyAttached) return;
+    keyAttached = on;
+    if (on) document.addEventListener("keydown", onKey);
+    else document.removeEventListener("keydown", onKey);
+  };
+  if (TV) cleanup = () => destroyPlayer();
+  else {
+    $("pMin").onclick = () => { if (canLeave()) location.hash = lastBrowseHash || "#/"; };
+    $("pSearch").onclick = () => { if (canLeave()) location.hash = "#/search"; };
+    const minimize = () => {
+      if (!alive || minimized) return;
+      minimized = true;
+      stopUpNext();
+      if (queue?.open) queue.close();
+      panels().forEach((p) => p.hide());
+      backdrop.pause();
+      cancelAnimationFrame(raf); raf = 0;
+      clearTimeout(barTimer);
+      setKeyActive(false);
+      $playerHost.hidden = true;
+      document.body.classList.remove("stage-mode");
+      document.body.classList.add("has-mini");
+      $miniPlayer.hidden = false;
+      renderMini();
+      clearInterval(miniTimer);
+      miniTimer = setInterval(syncMini, 250);
+      window.KaraokeTV?.keepAwake?.(false);
+      syncWakeLock();
+    };
+    const expand = () => {
+      if (!alive) return;
+      minimized = false;
+      clearInterval(miniTimer); miniTimer = 0;
+      $miniPlayer.hidden = true;
+      document.body.classList.remove("has-mini");
+      document.body.classList.add("stage-mode");
+      $playerHost.hidden = false;
+      setKeyActive(true);
+      bindBack();
+      if (loaded) {
+        backdrop.moveTo(player.time);
+        if (player.playing) backdrop.play();
+        if (!raf) raf = requestAnimationFrame(tick);
+      }
+      wake();
+      window.KaraokeTV?.keepAwake?.(player.playing);
+      syncWakeLock();
+    };
+    activePlayer = {
+      id, song,
+      get minimized() { return minimized; },
+      minimize, expand,
+      toggle: () => toggle(),
+      pause: () => { if (player.playing) toggle(); },
+      close: (opts) => destroyPlayer(opts),
+      isPlaying: () => player.playing,
+      isRecording: () => !!recorder?.recording(),
+    };
+    if (startMin) {
+      document.body.classList.add("has-mini");
+      $miniPlayer.hidden = false;
+      renderMini();
+      miniTimer = setInterval(syncMini, 250);
+    }
+  }
 
   try {
     const tell = tally(["instrumental", "vocals", ...(backdrop.usesVideo(song.background_now) ? ["video"] : [])], (p) => {
@@ -7083,9 +7257,11 @@ async function viewPlayer(id) {
     throw e;
   }
   if (!alive) return;  // left the page while loading
+  loaded = true;
   if (TV) $("loading").classList.add("done");
   playBtn.disabled = false;
   lyricsEl.innerHTML = "";
+  syncMini();
 
   const lineHtml = (i, cls) => (i < 0 || i >= lines.length ? `<div class="lyric-line" data-key="${i}">&nbsp;</div>`
     : `<div class="lyric-line ${cls}" data-key="${i}" dir="${lineDir(lines[i])}">${lines[i].words.map((w) => `<span class="w">${esc(w.text)}</span>`).join(" ")}</div>`);
@@ -7164,9 +7340,10 @@ async function viewPlayer(id) {
       else seekEl.style.setProperty("--ready", `${ready * 100}%`);
     }
     backdrop.tick(t, performance.now());
-    raf = requestAnimationFrame(tick);
+    if (!minimized) raf = requestAnimationFrame(tick);
+    else raf = 0;
   }
-  raf = requestAnimationFrame(tick);
+  if (!minimized) raf = requestAnimationFrame(tick);
   // One more play of this song once it has played for PLAY_COUNTS_AFTER seconds (or to its end):
   // a song opened and left at once doesn't count. Time playing, not where in the song: seeking
   // doesn't count, and it goes on while the phone app plays in the background.
@@ -7190,7 +7367,7 @@ async function viewPlayer(id) {
     }, 700);
     try {
       if (player.playing) { player.pause(); backdrop.pause(); }
-      else { recorder?.pausePreview(); await player.play(); if (player.playing) backdrop.play(); }
+      else { recorder?.pausePreview(); await player.play(); if (player.playing && !minimized) backdrop.play(); }
       showPlaying();
       sendState(true);
     } catch (e) { if (alive) report(e, "Playback failed"); } finally { clearTimeout(blocked); }
@@ -7212,7 +7389,7 @@ async function viewPlayer(id) {
   }
   showAuto();
   // Reading the queue doesn't pause the song or prevent autoplay at the end.
-  const queue = document.createElement("dialog");
+  queue = document.createElement("dialog");
   queue.className = "play-queue";
   queue.setAttribute("aria-labelledby", "queueTitle");
   stage.append(queue);
@@ -7272,7 +7449,6 @@ async function viewPlayer(id) {
         : sessionGet("playPlaylist") ? "No other playable songs in this playlist." : "No other songs in this queue.";
     } catch (e) { list.textContent = `Could not load the queue. ${e.message}`; }
   }
-  const canLeave = () => !recorder?.unsaved() || confirm("Leave this song? Your recording isn't downloaded, so it will be lost.");
   let leaving = false;
   async function leavePlayer(action) {
     if (WEB || leaving || !canLeave()) return;
@@ -7285,9 +7461,11 @@ async function viewPlayer(id) {
     if (!done) { leaving = false; return; }
     if (deleting) {
       sessionSet("lastSung", null);
+      if (!TV) closeActivePlayer();
       location.replace("#/");
     } else {
       // Closing this player stops local audio and its remote listener once the TV accepts the song.
+      if (!TV) closeActivePlayer();
       location.hash = "#/remote";
     }
   }
@@ -7300,6 +7478,11 @@ async function viewPlayer(id) {
     stopUpNext();
     if (!alive || handingOff || (appAway() && !bgPlay)) return;
     handingOff = true;
+    if (!TV && minimized) {
+      playNow = trackId;
+      viewPlayer(trackId, { minimized: true }).catch((e) => report(e, "Could not load the next song"));
+      return;
+    }
     playSong(trackId);
   }
   async function skipTrack(step) {
@@ -7369,6 +7552,16 @@ async function viewPlayer(id) {
     if (tvPlOpen()) closeTvPlaylists();
     showPlaying(); backdrop.pause();
     if (recorder?.ended()) { sendState(true); return; }  // a recording to hear or download first
+    if (!TV && minimized) {
+      if (!leaving && autoNext) {
+        try {
+          const next = await songAfter(id);
+          if (next && alive && !leaving && !handingOff && !player.playing) { goToTrack(next.id); return; }
+        } catch (e) { report(e, "Autoplay: could not find the next song"); }
+      }
+      sendState(true);
+      return;
+    }
     if (!leaving && autoNext && !panels().length && (TV || document.activeElement !== seekEl) && await playNext()) return;
     if (alive && !leaving && !handingOff && !player.playing) afterEnd();
   };
@@ -7411,7 +7604,7 @@ async function viewPlayer(id) {
     previoustrack: () => {
       if (!alive) return;
       if (TV) return skipTrack(-1);
-      if (player.time > 3) startOver(); else history.back();
+      if (player.time > 3) startOver(); else skipTrack(-1);
     },
   };
   if (!TV) mediaActs = acts;
@@ -7467,7 +7660,6 @@ async function viewPlayer(id) {
   // Computer and phone: like a video player. While a song plays, the bars and the pointer
   // hide until the mouse moves, a key is pressed or the screen is tapped.
   const onBars = (el) => !!el.closest(".stage-top, .controls, .up-next, .mic-meter, .play-queue");
-  const panels = () => [headphones, saving, backgrounds, recorder, fsHelp].filter((p) => p?.isOpen());
   const barsInUse = () => panels().length > 0 || !!stage.querySelector(".stage-top :focus-visible, .controls :focus-visible")
     || (matchMedia("(hover: hover)").matches && !!stage.querySelector(".stage-top:hover, .controls:hover"));
   function wake() {
@@ -7622,14 +7814,17 @@ async function viewPlayer(id) {
       $("playTV").onclick = () => leavePlayer("tv");
       $("deleteSong").onclick = () => leavePlayer("delete");
     }
-    window.karaokeBack = () => {
-      if (!queue.open) return false;
-      queue.close(); return true;
+    bindBack = () => {
+      window.karaokeBack = () => {
+        if (queue?.open) { queue.close(); return true; }
+        if (panels().length) { panels().forEach((p) => p.hide()); return true; }
+        if (!canLeave()) return true;
+        location.hash = lastBrowseHash || "#/";
+        return true;
+      };
     };
+    if (!minimized) bindBack();
     $("plAdd").onclick = () => addToPlaylist(song);
-    stage.querySelector(".stage-top a[href='#/']").onclick = (e) => {
-      if (!canLeave()) e.preventDefault();
-    };
     showFullScreen();
     document.addEventListener("fullscreenchange", showFullScreen);
     document.addEventListener("webkitfullscreenchange", showFullScreen);
@@ -7656,7 +7851,7 @@ async function viewPlayer(id) {
     };
     stage.ondblclick = (e) => { if (!touch && !onBars(e.target)) toggleFullScreen(); };
   }
-  const onKey = (e) => {
+  onKey = (e) => {
     if (TV && (e.key === "MediaTrackNext" || e.key === "MediaTrackPrevious")) {
       e.preventDefault();
       if (!e.repeat) skipTrack(e.key === "MediaTrackNext" ? 1 : -1);
@@ -7709,9 +7904,13 @@ async function viewPlayer(id) {
     if (e.code === "ArrowRight") seekTo(player.time + 5);
     if (e.code === "ArrowLeft") seekTo(player.time - 5);
   };
-  document.addEventListener("keydown", onKey);
-  const prevCleanup = cleanup;
-  cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
+  if (TV) {
+    document.addEventListener("keydown", onKey);
+    const prevCleanup = cleanup;
+    cleanup = () => { document.removeEventListener("keydown", onKey); prevCleanup(); };
+  } else if (!minimized) {
+    setKeyActive(true);
+  }
   const skipped = singStart();
   player.fadeIn = cfg.fade_in_seconds;  // for the first ▶, whenever that is
   if (skipped) seekTo(skipped);  // quietly: Settings → Display → Skip the music before the singing
@@ -7747,7 +7946,7 @@ async function viewPlayer(id) {
       });
     };
   }
-  if (!TV && playNow === id) toggle();
+  if (!TV && (playNow === id || startMin)) toggle();
   playNow = null;
 }
 
