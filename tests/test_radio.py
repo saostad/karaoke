@@ -308,6 +308,8 @@ def test_all_players_use_the_same_music_and_welcome_for_each_hour(service):
     moods = {str(i): {"e": i, "t": 70 + i, "r": i} for i in range(12)}
     assert radio.schedule(service.settings, moods) == fixture["schedule"]
     p = radio.plan(service)
+    evening = p.clips[p.langs["fa"]["hello"]["evening"]]
+    assert evening.text.endswith("بهتون خوش بگذره.")
     for lang in ("fa", "en"):
         for part in radio.PARTS:
             speech = p.clips[p.langs[lang]["openings"][part]]
