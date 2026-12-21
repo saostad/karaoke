@@ -482,15 +482,15 @@ return radio.breakClips({ n: data.n, song: data.song, next: data.next, radio: da
 
 
 def test_what_is_said_between_two_songs():
-    assert said(0) == ["a-out", "chime", "fa-hello", "b-next"]
+    assert said(0) == ["a-out", "fa-hello", "b-next", "chime"]
     assert said(1) == ["a-out", "b-next"]
-    assert said(2) == ["a-out", "chime", "fa-id", "fa-9", "m1", "b-next"]
+    assert said(2) == ["a-out", "fa-id", "fa-9", "m1", "b-next", "chime"]
     assert said(5) == ["a-out", "fa-9", "fa-rain", "fa-cold", "m2", "b-next"]
     assert said(0, radio_chime=False) == ["a-out", "fa-hello", "b-next"]
 
 
 def test_songs_without_names_still_hear_the_station():
-    assert said(1, song="c", next="c") == ["chime", "fa-id", "fa-next"]
+    assert said(1, song="c", next="c") == ["fa-id", "fa-next", "chime"]
 
 
 def test_nothing_is_said_when_the_presenter_is_off_or_never_spoke():
@@ -747,6 +747,11 @@ def test_station_intro_is_stereo_and_contains_the_selected_voice(quick):
     presenter.tick()
     m = radio.manifest(quick)
     assert m["beds"] == list(radio.station_music())
+    assert set(m["endings"]) == set(m["beds"])
+    assert set(m["endings"].values()) == set(radio.station_endings())
+    for bed, ending in m["endings"].items():
+        assert sf.info(quick.radio_dir / bed).duration > 120
+        assert 1 < sf.info(quick.radio_dir / ending).duration < 3
     assert all((quick.radio_dir / n).read_bytes() == radio.station_music()[n].read_bytes()
                for n in m["beds"])
     music, rate = sf.read(quick.radio_dir / m["langs"]["fa"]["opening"][0])
@@ -1053,3 +1058,21 @@ def test_story_carries_time_announcement_over_the_hour():
       const times = {"2:59":"before", "3:00":"three"};
       return [when - start, radio.timeClip(new Date(when), times)];
     """) == [9000, "3:00"]
+
+
+def test_news_and_listener_closing_play_once_after_the_last_voice():
+    results = js("""
+    data.beds=["bed"];
+    data.endings={bed:"final"};
+    const cfg={...radio.DEFAULTS,radio_duck_seconds:1,radio_music_gap:1,radio_fade_seconds:2};
+    const clips=radio.breakClips({n:1,song:"a",next:"b",radio:data,cfg});
+    return ["news","listener"].map(what => {
+      const selected=radio.insertSegment(clips,{what,clip:"bulletin"});
+      const sounds=selected.map(({what})=>({what,buffer:{duration:
+        what==="news"?90:what==="listener"?45:what==="next"?4:2}}));
+      const timing=radio.talkPlan(sounds,cfg);
+      return [selected.map(x=>x.clip),timing.starts,timing.duration,timing.gains.at(-1)];
+    });
+    """, **RADIO)
+    assert results == [[["bulletin", "b-next", "final"], [1, 92, 96], 98, [98, 0]],
+                       [["bulletin", "b-next", "final"], [1, 47, 51], 53, [53, 0]]]

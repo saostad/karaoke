@@ -18,6 +18,17 @@ class RadioPlanTest {
                      rules: RadioRules = RadioRules()) =
         RadioPlan.clips(n, song, next, from, rules, 9, 1, RadioWeather("rain", -3)).map { it.clip }
 
+    @Test fun stationClosingIsSeparateFromMusicAndFollowsTheFinalVoice() {
+        val station = radio.copy(beds = listOf("bed"), endings = mapOf("bed" to "end"))
+        assertEquals(listOf("a-out", "b-next", "end"), said(1, from = station))
+        assertEquals(listOf("a-out", "b-next"), said(1, from = station, rules = RadioRules(chime = false)))
+        val rules = RadioRules(duckMs = 1000L, gapMs = 1000L, fadeMs = 2000L)
+        val mix = RadioMix(rules, listOf("news" to 90000L, "next" to 4000L, "closing" to 2000L))
+        assertEquals(96000L, mix.startMs(2))
+        assertEquals(98000L, mix.duration)
+        assertEquals(0f, mix.gain(mix.parts.lastIndex, 2000L), 0f)
+    }
+
     @Test fun newsTakesPriorityAndListenerNotesWaitForTheirBreak() {
         val m = RadioManifest.from(JSONObject("""{"on":true,"contact":{"every":3},"segments":[
           {"id":8,"what":"listener","start":20,"end":800,"clip":"1111111111111111.mp3"},
@@ -47,9 +58,9 @@ class RadioPlanTest {
     }
 
     @Test fun whatIsSaidBetweenTwoSongs() {
-        assertEquals(listOf("a-out", "chime", "fa-hello", "b-next"), said(0))
+        assertEquals(listOf("a-out", "fa-hello", "b-next", "chime"), said(0))
         assertEquals(listOf("a-out", "b-next"), said(1))
-        assertEquals(listOf("a-out", "chime", "fa-id", "fa-9", "m1", "b-next"), said(2))
+        assertEquals(listOf("a-out", "fa-id", "fa-9", "m1", "b-next", "chime"), said(2))
         assertEquals(listOf("a-out", "fa-9", "fa-rain", "fa-cold", "m2", "b-next"), said(5))
         assertEquals(listOf("a-out", "fa-hello", "b-next"), said(0, rules = RadioRules(chime = false)))
     }
@@ -69,7 +80,7 @@ class RadioPlanTest {
     }
 
     @Test fun songsWithoutNamesStillHearTheStation() {
-        assertEquals(listOf("chime", "fa-id", "fa-next"), said(1, song = "c", next = "c"))
+        assertEquals(listOf("fa-id", "fa-next", "chime"), said(1, song = "c", next = "c"))
     }
 
     @Test fun nothingIsSaidWhenThePresenterIsOffOrNeverSpoke() {

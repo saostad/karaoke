@@ -388,9 +388,17 @@ def music_id(track: str) -> str:
     return hashlib.sha256((MUSIC / f"{track}.mp3").read_bytes()).hexdigest()[:16] + ".mp3"
 
 
+THEMES = ("neon", "silk", "sunrise")
+
+
+@cache
+def station_endings() -> dict[str, Path]:
+    return {music_id(t + "-end"): MUSIC / f"{t}-end.mp3" for t in THEMES}
+
+
 @cache
 def station_music() -> dict[str, Path]:
-    return {music_id(track): MUSIC / f"{track}.mp3" for track in ("neon", "silk", "sunrise")}
+    return {music_id(track): MUSIC / f"{track}.mp3" for track in THEMES}
 
 
 @dataclass
@@ -491,6 +499,7 @@ def plan(svc: Service, revision: str | None = None, *,
                 for part, text in lines.get("hello", {}).items()}
     if s["radio_station_music"]:
         out.clips.update(dict.fromkeys(station_music()))
+        out.clips.update(dict.fromkeys(station_endings()))
     out.messages = [add(m) for m in messages(s)]
     names = persian_names(s)
     for song in svc.db.songs():
@@ -645,6 +654,9 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         "segments": segments(svc),
         "contact": listeners.contact(svc),
         "beds": there(station_music().keys()) if svc.settings["radio_station_music"] else [],
+        "endings": {music_id(t): music_id(t + "-end") for t in THEMES
+                    if music_id(t) in have and music_id(t + "-end") in have}
+        if svc.settings["radio_station_music"] else {},
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
         "songs": songs,
@@ -724,7 +736,7 @@ def speak(line: Line, settings: Any) -> bytes:
 
 
 def chime(rate: int = 44100) -> np.ndarray:
-    """Three soft bells going up, before the presenter speaks."""
+    """Three soft bells after speech when the song itself supplies the music."""
     out = np.zeros(int(rate * 2.0), dtype=np.float32)
     for k, hz in enumerate((784.0, 1046.5, 1318.5)):
         t = np.arange(len(out) - (at := int(rate * 0.17 * k))) / rate
@@ -914,7 +926,7 @@ class Presenter:
         s, out = self.svc.settings, self.svc.radio_dir / name
         if line is None and name != CHIME:
             tmp = out.with_suffix(".part")
-            shutil.copyfile(station_music()[name], tmp)
+            shutil.copyfile((station_music() | station_endings())[name], tmp)
             tmp.replace(out)
             return
         if line is None:

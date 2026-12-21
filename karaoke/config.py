@@ -598,7 +598,7 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_music_threshold", "Minimum instrumental level (%)", 70, "int",
           "Minimum share of the usual music level for song fades and presenter backing.",
           min=0, max=100, group="Radio"),
-    Field("radio_chime", "Chime before the station's name", True, "bool", group="Radio"),
+    Field("radio_chime", "Chime after the presenter", True, "bool", group="Radio"),
     Field("radio_names", "Singers' names in Persian", "", "text",
           "For singers the presenter leaves out. One a line: Ebi = ابی", group="Radio"),
     Field("radio_title_letters", "Longest song title to say (letters)", 45, "int", min=0, max=200,

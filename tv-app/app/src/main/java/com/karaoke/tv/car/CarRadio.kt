@@ -346,7 +346,7 @@ class CarRadio(
     private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
         val special = p.special?.takeIf { it.first.eligible(System.currentTimeMillis() / 1000, segmentHistory()) }
-        var sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" }
+        var sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" || it.what == "closing" }
         else if (p.forecast.isNotEmpty()) {
             val index = p.sounds.indexOfFirst { it.what == "message" || it.what == "next" }
             p.sounds.toMutableList().apply { addAll(if (index < 0) size else index, p.forecast) }

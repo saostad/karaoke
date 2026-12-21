@@ -136,12 +136,14 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   else if (next) add("next", one(radio.langs[to.lang]?.next || says.next));
   const all = [...before, ...after];
   const ident = all.findIndex((x) => x.what === "ident");
-  if (ident >= 0 && cfg.radio_chime && radio.chime && !stationBed(radio, n)) all.splice(ident, 0, { what: "chime", clip: radio.chime });
+  const bed = stationBed(radio, n);
+  const closing = bed ? radio.endings?.[bed] : ident >= 0 && radio.chime;
+  if (all.length && cfg.radio_chime && closing) all.push({ what: "closing", clip: closing });
   return all;
 }
 export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
 
-// Bring up the background music between sentences. Chime and station ID form a single unit.
+// Bring up the background music between sentences. The ending plays only on the speech timeline.
 // Times are relative to the start of the break. The last rise trails into the next song.
 export function talkPlan(sounds, cfg) {
   if (sounds[0]?.what === "opening") {
@@ -161,7 +163,12 @@ export function talkPlan(sounds, cfg) {
     const start = t;
     t += buffer.duration;
     const last = i === sounds.length - 1;
-    const pause = last ? fade : what === "chime" ? 0 : gap;
+    if (what === "closing") {
+      gains.push([start, level], [t, 0]);
+      return start;
+    }
+    const closing = sounds[i + 1]?.what === "closing" && sounds[i + 1].buffer.duration;
+    const pause = last ? fade : closing ? Math.max(0, fade - closing) : what === "chime" ? 0 : gap;
     if (pause) {
       gains.push([t, level], [t + pause / 2, peak], [t + pause, last ? 0 : level]);
       t += pause;
@@ -223,7 +230,7 @@ export function dueSegment(radio, n, heard, now = Date.now() / 1000, ahead = 0) 
     ((n + 1) % radio.contact?.every === 0 ? eligible.find(x => x.what === "listener") : null);
 }
 export function insertSegment(sounds, segment) {
-  return segment ? [segment, ...sounds.filter(x => x.what === "next")] : sounds;
+  return segment ? [segment, ...sounds.filter(x => x.what === "next" || x.what === "closing")] : sounds;
 }
 
 // One upcoming song. Hand over the streams themselves, including an unfinished download.
