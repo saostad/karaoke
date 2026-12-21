@@ -1005,9 +1005,15 @@ class Presenter:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(mix), encoding="utf-8")
                 tmp.replace(path)
-            for old in have - clips.keys() - {item["clip"] for item in segments(self.svc)}:
-                (self.svc.radio_dir / old).unlink(missing_ok=True)
-                self.svc.db.drop_radio_clip(old)
+            # A slow publish must neither lose the files in its catalog nor
+            # delay the presenter. The next tick reclaims retired recordings.
+            if self.svc.radio_publication.acquire(blocking=False):
+                try:
+                    for old in have - clips.keys() - {item["clip"] for item in segments(self.svc)}:
+                        (self.svc.radio_dir / old).unlink(missing_ok=True)
+                        self.svc.db.drop_radio_clip(old)
+                finally:
+                    self.svc.radio_publication.release()
             keep = set(batch.takes.values())
             for master in (self.svc.radio_dir / "takes").glob("*.flac"):
                 if master.with_suffix(".mp3").name not in keep:

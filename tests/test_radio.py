@@ -173,6 +173,33 @@ def test_the_website_gets_every_clip_it_names_and_is_published_again_for_a_new_o
     assert web.library_mark(quick) != was
 
 
+def test_a_mix_switch_during_upload_keeps_the_selected_files_until_the_next_tick(quick):
+    presenter = radio.Presenter(quick, Voice())
+    presenter.tick()
+    previous = set(radio.named(radio.manifest(quick)))
+    sent = {}
+
+    class Publishing:
+        host = "test"
+
+        def files(self):
+            # After the catalog was built, before the publisher reads its MP3s.
+            quick.settings.update({"radio_presence_db": 0})
+            presenter.tick()
+            return {}
+
+        def put(self, f):
+            sent[f.key] = f.read()
+
+    web.publish(quick, Publishing())
+    assert set(radio.named(json.loads(sent["catalog.json"])["radio"])) == previous
+    assert all(sent["radio/" + name] for name in previous)
+    current = set(radio.named(radio.manifest(quick)))
+    assert previous - current
+    presenter.tick()
+    assert radio.made(quick) == current
+
+
 # ---------- static/radio.js --------------------------------------------------------------
 def js(code, **data):
     node = shutil.which("node")

@@ -57,6 +57,7 @@ class Service:
         self.backgrounds_dir = self.root / "backgrounds"
         self.singers_dir = self.root / "singers"
         self.radio_dir = self.root / "radio"
+        self.radio_publication = threading.Lock()
         self.radio_mark: str | None = None  # radio.mark, once the presenter looked
         self._measuring = threading.Lock()
         self._drawing = threading.Lock()  # one song picture at a time

@@ -393,6 +393,14 @@ def publish(svc: Service, site: Website,
             ) -> dict[str, Any]:
     """Make the bucket hold the songs that are ready: send what changed, then the song list,
     then remove what is no longer there. Returns what was done."""
+    # The catalog names files that are read later for hashing or upload.
+    # Keep that generation alive even if the presenter finishes a new one.
+    with svc.radio_publication:
+        return _publish(svc, site, progress)
+
+
+def _publish(svc: Service, site: Website,
+             progress: Callable[[int, int, str], None]) -> dict[str, Any]:
     files, catalog, notices = songs_files(svc, progress)
     progress(0, 0, "Looking at what is on the website…")
     there = site.files()
