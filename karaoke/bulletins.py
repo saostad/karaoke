@@ -66,6 +66,14 @@ def status(svc: Service) -> dict[str, Any] | None:
     return {"start": start, "state": "scheduled"}
 
 
+def introduction(at: datetime, station: str) -> str:
+    """Announce the Atlanta edition, even when recorded ahead of the slot."""
+    clock = radio.fa_time(at.hour % 12 or 12, at.minute)
+    if at.minute == 30:
+        clock = clock.removesuffix(" است.") + "ه و"
+    return f"سلام. {clock} از {station}، خبرهای جورجیا رو می‌شنوید."
+
+
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
     raw = p.voice(radio.Line("fa", text), p.svc.settings)
     sound, rate = sf.read(io.BytesIO(raw), dtype="float32")
@@ -153,8 +161,8 @@ def produce(
             )
             update("empty")
             return
-        hello = f"اینجا {radio.station('fa', s)} است. خبرهای کوتاه جورجیا رو با هم بشنویم."
-        bye = "تا خبرهای بعدی، همراه ما بمونید. برگردیم به موسیقی."
+        hello = introduction(at, radio.station("fa", s))
+        bye = "این بود خبرهای این ساعتِ جورجیا. برمی‌گردیم به موسیقی."
         details.update(opening=hello, closing=bye)
         update("speaking")
         lead, rate = speak(p, hello)

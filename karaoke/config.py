@@ -510,7 +510,7 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_lead", "Prepare news ahead (min)", 25, "int", min=5, max=90, group="Radio"),
     Field("radio_news_early", "Prepare midday and culture ahead (min)", 60, "int",
           min=5, max=120, group="Radio"),
-    Field("radio_news_pause", "Pause between headlines (s)", 0.55, "float", min=0, max=3,
+    Field("radio_news_pause", "Pause between headlines (s)", 0.12, "float", min=0, max=3,
           group="Radio"),
     Field("radio_news_window", "News available for (min)", 30, "int", min=1, max=60, group="Radio"),
     Field("radio_news_minimum", "Shortest bulletin (s)", 30, "int", min=10, max=60, group="Radio"),

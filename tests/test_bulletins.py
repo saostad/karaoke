@@ -192,11 +192,33 @@ def test_news_is_prepared_once_persisted_and_expires(service, monkeypatch):
     row = service.db.conn().execute("SELECT * FROM bulletins").fetchone()
     data = json.loads(row["detail"])
     assert data["skipped"] == ["PCC"] and 30 <= data["seconds"] <= 60
+    assert data["opening"] == "سلام. ساعت دوازده و نیمه و از رادیو دورنا، خبرهای جورجیا رو می‌شنوید."
+    assert data["closing"] == "این بود خبرهای این ساعتِ جورجیا. برمی‌گردیم به موسیقی."
+    segments = len(data["items"]) + 2
+    assert data["seconds"] == round(8 * segments + 0.12 * (segments - 1), 1)
     (segment,) = b.available(service, at)
     assert segment["start"] == at and segment["clip"] == row["clip"]
     assert not b.available(service, at + 1800)
     service.settings.update({"radio_news": False})
     assert not b.available(service, at)
+
+
+def test_bulletin_clock_uses_slot_and_custom_station():
+    assert b.introduction(datetime(2026, 12, 21, 17, 30, tzinfo=g.ATL), "رادیو من") == (
+        "سلام. ساعت پنج و نیمه و از رادیو من، خبرهای جورجیا رو می‌شنوید."
+    )
+    assert b.introduction(datetime(2026, 12, 21, 0, 15, tzinfo=g.ATL), "رادیو من") == (
+        "سلام. ساعت دوازده و ربع است. از رادیو من، خبرهای جورجیا رو می‌شنوید."
+    )
+
+
+def test_peach_story_has_context_without_fixed_chill_counts():
+    at = datetime(2026, 12, 21, 12, tzinfo=g.ATL)
+    raw = '<a href="/news/2026/12/20/peach-trees-are-running-behind-on-chill-hours">story</a>'
+    story, = g.features("GPB", raw, at, 3)
+    assert "درخت هلو" in story.text and "شکوفه" in story.text
+    assert "به گزارش رادیوی عمومی جورجیا" in story.text and "درخت‌های هلو" in story.text
+    assert "نود" not in story.text
 
 
 def test_empty_news_does_not_play_an_old_bulletin_and_retries(service, monkeypatch):
