@@ -165,7 +165,8 @@ def recording(seconds=1, fmt="WAV"):
 
 
 def presenter(service, monkeypatch):
-    monkeypatch.setattr(radio, "save", lambda sound, rate, out, peak: out.write_bytes(b"complete"))
+    monkeypatch.setattr(radio, "save",
+                        lambda sound, rate, out, peak, kbps, trim_db: out.write_bytes(b"complete"))
     service.radio_dir.mkdir(exist_ok=True)
     voice = recording(8)
     return radio.Presenter(service, lambda line, settings: voice)

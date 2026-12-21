@@ -378,6 +378,12 @@ the time, the weather where you are and your own messages: Persian after a Persi
 after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
 name, the messages (one a line) and how often each thing is said are in Settings → Radio.
 
+The presenter uses the original voice takes for each mix. **Settings → Radio** controls
+noise reduction, consonant clarity, peak correction and MP3 quality. Set noise reduction
+and clarity to zero for the untreated voice. The same processing runs on the spoken parts
+of station intros, news and listener introductions before adding music or listener audio.
+The player keeps the previous set of announcements until the new set is ready.
+
 The same schedule runs on the web, phone, TV and Android Auto. Each uses the listener's local
 time. The day starts with lively music at 05:00, eases off at 11:00, picks up at 14:00, then
 slows down at 18:00 and again at 21:00. The station greets you when you tune in and when the

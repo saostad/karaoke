@@ -805,6 +805,58 @@ def test_presenter_gain_keeps_quiet_syllables_linear_and_limits_only_peaks():
     assert .7 < raised[-1] <= .78 and raised[-1] == -raised[0]
 
 
+def test_studio_mix_preserves_time_and_level_while_cleaning_quiet_frames(service):
+    mix = radio.presenter_mix(service.settings)
+    rate = 24000
+    t = np.arange(rate + 17) / rate
+    sound = np.random.default_rng(20).normal(scale=.003, size=len(t))
+    speech = (t > .1) & (t < .5)
+    for hz, level in [(260, .28), (3100, .03)]:
+        sound[speech] += level * np.sin(t[speech] * 2 * np.pi * hz)
+    soft = (t > .61) & (t < .72)
+    sound[soft] += .04 * np.sin(t[soft] * 2 * np.pi * 6500)
+    original = sound.copy()
+    result = radio.polish(sound, rate, mix)
+    assert np.array_equal(sound, original)
+    assert result.shape == sound.shape
+    assert np.mean(result ** 2) == pytest.approx(np.mean(sound ** 2))
+    assert np.std(result[t < .07]) < .8 * np.std(sound[t < .07])
+    assert np.std(result[soft]) > .95 * np.std(sound[soft])
+    assert np.std(result[soft]) < 1.25 * np.std(sound[soft])
+    band = np.sin(2 * np.pi * t[speech] * 3100)
+    assert result[speech] @ band > 1.25 * (sound[speech] @ band)
+    assert np.array_equal(radio.polish(sound, rate, mix._replace(noise=0, presence=0)), sound)
+    for short in (np.zeros(31), np.array([.5]), np.zeros(0)):
+        assert np.allclose(radio.polish(short, rate, mix), short)
+
+
+def test_studio_switch_upgrades_an_existing_library_once_from_the_dry_source(quick):
+    quick.settings.update({"radio_opening": True, "radio_noise_db": 0,
+                           "radio_presence_db": 0, "radio_voice_kbps": "64"})
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.tick()
+    (quick.radio_dir / "presenter.json").write_text("[2.5, 78]")
+    old = radio.manifest(quick)
+    masters = {f: f.read_bytes() for f in (quick.radio_dir / "takes").glob("*.flac")}
+    voice.said.clear()
+    quick.settings.update({"radio_presence_db": 2.5, "radio_noise_db": 8,
+                           "radio_voice_kbps": "128", "radio_music_level": 16})
+    assert radio.manifest(quick) == old
+    assert presenter.tick() > 0 and presenter.tick() == 0
+    new = radio.manifest(quick)
+    for lang, old_clips in old["langs"].items():
+        clips = new["langs"][lang]
+        assert clips["opening"] != old_clips["opening"]
+        name, before = clips["ident"][0], old_clips["ident"][0]
+        assert name != before
+        info = sf.info(quick.radio_dir / name)
+        assert (quick.radio_dir / name).stat().st_size * 8 / info.duration >= 128000
+    assert voice.said == [] and all(f.read_bytes() == data for f, data in masters.items())
+    quick.settings.update({"radio_voice_kbps": "160"})
+    assert radio.plan(quick).langs["fa"]["ident"] != new["langs"]["fa"]["ident"]
+
+
 def test_encoded_voice_peaks_are_checked_before_publication(tmp_path, monkeypatch):
     from karaoke import media
 
@@ -816,7 +868,7 @@ def test_encoded_voice_peaks_are_checked_before_publication(tmp_path, monkeypatc
         rates.append(bitrate)
         samples, rate = sf.read(wav)
         # Simulate a transient that still overshoots at the higher bitrate.
-        samples[1] *= 1.5 if bitrate == radio.KBPS else 1.4
+        samples[1] *= 1.5 if bitrate == radio.LEGACY_KBPS else 1.4
         sf.write(encoded, samples, rate, format="WAV")
 
     monkeypatch.setattr(media, "transcode", overshoot)
@@ -829,7 +881,8 @@ def test_encoded_voice_peaks_are_checked_before_publication(tmp_path, monkeypatc
 
 
 def test_existing_recordings_upgrade_together_without_a_new_performance(quick):
-    quick.settings.update({"radio_presenter_db": 0})
+    quick.settings.update({"radio_presenter_db": 0, "radio_noise_db": 0,
+                           "radio_presence_db": 0, "radio_voice_kbps": "64"})
     presenter = radio.Presenter(quick, Voice())
     presenter.tick()
     old = radio.manifest(quick)
@@ -848,7 +901,8 @@ def test_existing_recordings_upgrade_together_without_a_new_performance(quick):
     damaged.write_bytes(original)
     presenter.tick()
     assert presenter.status["state"] == "ready"
-    assert radio.active_mix(quick) == (2.5, 78)
+    assert radio.active_mix(quick) == radio.presenter_mix(quick.settings)
+    assert radio.active_mix(quick)[:2] == (2.5, 78)
     assert not damaged.exists() and voice.said == []
     assert radio.manifest(quick)["langs"]["en"] != old["langs"]["en"]
 

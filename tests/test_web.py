@@ -187,6 +187,32 @@ def test_publishing_sends_what_changed_the_list_last_and_removes_what_is_gone(li
                                       "media/exile/vocals.mp3", "songs/exile.json"])]
 
 
+def test_a_failed_radio_upload_keeps_the_previous_catalog_and_clips(library, monkeypatch):
+    previous = {"catalog.json": "old", "radio/old.mp3": "old"}
+    site = FakeWebsite(previous.copy())
+    uploads = [web.File(f"radio/{name}.mp3", "audio/mpeg", data=b"clip")
+               for name in ("first", "second")]
+    catalog = web.File("catalog.json", "application/json", data=b'{"songs":[]}')
+    monkeypatch.setattr(web, "songs_files", lambda *_: (uploads, catalog, []))
+    put = site.put
+
+    def fail_second(f):
+        if f is uploads[1]:
+            raise web.WebError("upload interrupted")
+        put(f)
+
+    monkeypatch.setattr(site, "put", fail_second)
+    with pytest.raises(web.WebError, match="interrupted"):
+        web.publish(library, site)
+    assert previous.items() <= site.there.items()
+    monkeypatch.setattr(site, "put", put)
+    progress = []
+    web.publish(library, site, lambda *step: progress.append(step))
+    assert site.calls[-2:] == [("put", "catalog.json"), ("delete", ["radio/old.mp3"])]
+    assert site.there == {f.key: f.md5 for f in [*uploads, catalog]}
+    assert progress[-1][0] == progress[-1][1] > 0
+
+
 @pytest.mark.parametrize("error, says", [
     (urllib.error.HTTPError("u", 401, "Unauthorized", {}, None), "refused this computer's"),
     (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "is not the web player"),

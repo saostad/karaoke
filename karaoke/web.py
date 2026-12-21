@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -400,7 +400,22 @@ def publish(svc: Service, site: Website,
     if there.get(catalog.key) != catalog.md5:
         send.append(catalog)
     total, done = sum(f.size for f in send), 0
+    # A presenter adjustment replaces thousands of small clips at once. Upload
+    # these in bounded batches, keeping the catalog last even on a failed PUT.
+    radio = [f for f in send if f.key.startswith("radio/")]
+    if radio:
+        workers = svc.settings["web_radio_uploads"]
+        progress(done, total, radio[0].key)
+        with ThreadPoolExecutor(workers) as pool:
+            for i in range(0, len(radio), workers):
+                pending = {pool.submit(site.put, f): f for f in radio[i:i+workers]}
+                for task in as_completed(pending):
+                    task.result()
+                    done += pending[task].size
+                    progress(done, total, pending[task].key)
     for f in send:
+        if f.key.startswith("radio/"):
+            continue
         progress(done, total, f.key)
         site.put(f)
         done += f.size

@@ -69,7 +69,8 @@ def status(svc: Service) -> dict[str, Any] | None:
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
     raw = p.voice(radio.Line("fa", text), p.svc.settings)
     sound, rate = sf.read(io.BytesIO(raw), dtype="float32")
-    return radio.levelled(sound, rate), rate
+    mix = radio.presenter_mix(p.svc.settings)
+    return radio.polish(radio.levelled(sound, rate), rate, mix), rate
 
 
 def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> str:
@@ -77,13 +78,16 @@ def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> 
     s = svc.settings
     pause = np.zeros(round(rate * s["radio_news_pause"]), dtype="float32")
     sound = np.concatenate([a for c in chunks for a in (c, pause)][:-1])
-    name = hashlib.sha256(sound.tobytes()).hexdigest()[:16] + ".mp3"
     mix = radio.presenter_mix(s)
+    key = f"{rate} {mix.gain} {mix.peak} {mix.kbps}".encode()
+    name = hashlib.sha256(key + sound.tobytes()).hexdigest()[:16] + ".mp3"
     radio.save(
-        radio.presenter_gain(sound, *mix),
+        radio.presenter_gain(sound, mix.gain, mix.peak),
         rate,
         svc.radio_dir / name,
-        peak=mix[1] if mix[0] > 0 else None,
+        peak=mix.peak if mix.gain > 0 else None,
+        kbps=mix.kbps,
+        trim_db=s["radio_peak_trim_db"],
     )
     svc.db.add_radio_clip(name, "fa", text, s["radio_voice_fa"], p.model or s["radio_voice_fa"])
     return name

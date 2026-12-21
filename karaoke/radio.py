@@ -27,10 +27,10 @@ import urllib.error
 import urllib.request
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -44,7 +44,7 @@ log = logging.getLogger(__name__)
 NAMES_FILE = Path(__file__).with_name("radio_names.json")
 CLIP = re.compile(r"[0-9a-f]{16}\.mp3")
 MADE = 1  # changes how the clips sound: one more, and all are made again
-KBPS = 64
+LEGACY_KBPS = 64
 LEVEL = 10 ** (-17 / 20)  # each clip's loudness (RMS): the presenter doesn't jump up and down
 FOLLOW, PERSIAN, ENGLISH = "follow the song", "Persian", "English"
 LANGUAGES = (FOLLOW, PERSIAN, ENGLISH)
@@ -333,13 +333,13 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
     return {"model": settings["radio_model_en"], "voice": settings["radio_voice_en"]}
 
 
-def clip_name(line: Line, settings: Any, revision: str = "") -> str:
+def clip_name(line: Line, settings: Any, revision: str = "", *, bed: int | None = None) -> str:
     what = [MADE, line.lang, line.text, voice_of(line.lang, settings),
             line.speed or settings["radio_speed"]]
     if revision and line.lang == "fa":
         what.extend([revision, line.artist])
     if line.opening:
-        what.extend([music_id("opening"), settings["radio_music_level"]])
+        what.extend([music_id("opening"), settings["radio_music_level"] if bed is None else bed])
     return hashlib.md5(json.dumps(what, sort_keys=True).encode()).hexdigest()[:16] + ".mp3"
 
 
@@ -369,17 +369,44 @@ class Plan:
     takes: dict[str, str] = field(default_factory=dict)  # broadcast file → original speech
 
 
-def presenter_mix(settings: Any) -> tuple[float, int]:
-    return float(settings["radio_presenter_db"]), settings["radio_presenter_peak"]
+class Mix(NamedTuple):
+    gain: float
+    peak: int
+    bed: int
+    noise: float = 0
+    floor: int = 0
+    presence: float = 0
+    kbps: int = LEGACY_KBPS
 
 
-def active_mix(svc: Service) -> tuple[float, int]:
-    """Existing libraries predate the gain control and contain the unboosted takes."""
+def presenter_mix(s: Any) -> Mix:
+    return Mix(float(s["radio_presenter_db"]), s["radio_presenter_peak"], s["radio_music_level"],
+               float(s["radio_noise_db"]), s["radio_noise_floor"] if s["radio_noise_db"] else 0,
+               float(s["radio_presence_db"]), int(s["radio_voice_kbps"]))
+
+
+def active_mix(svc: Service) -> Mix:
+    """Keep pre-gain and gain-only libraries playable until their new mix is complete."""
     path = svc.radio_dir / "presenter.json"
     if not path.exists():
-        return 0.0, svc.settings["radio_presenter_peak"]
-    gain, peak = json.loads(path.read_text("utf-8"))
-    return gain, peak
+        return Mix(0.0, svc.settings["radio_presenter_peak"], svc.settings["radio_music_level"])
+    values = json.loads(path.read_text("utf-8"))
+    if len(values) == 2:
+        # The old mix saved no bed level. Its original opening is the only
+        # record of that value if the owner also changed it during the upgrade.
+        bed = svc.settings["radio_music_level"]
+        if svc.settings["radio_opening"]:
+            lang = "en" if svc.settings["radio_language"] == ENGLISH else "fa"
+            line = opening(lang, svc.settings)
+            revision = active_revision(svc)
+            field = FIELDS_BY_KEY["radio_music_level"]
+            for level in (bed, *range(int(field.min), int(field.max) + 1)):
+                name = clip_name(line, svc.settings, revision, bed=level)
+                if (svc.radio_dir / name).is_file():
+                    bed = level
+                    break
+        return Mix(*values, bed)
+    return Mix(*values)
 
 
 def active_revision(svc: Service) -> str:
@@ -388,24 +415,29 @@ def active_revision(svc: Service) -> str:
 
 
 def plan(svc: Service, revision: str | None = None, *,
-         mix: tuple[float, int] | None = None) -> Plan:
+         mix: Mix | None = None) -> Plan:
     if revision is None:
         revision = active_revision(svc)
     s = svc.settings
-    gain, peak = mix or presenter_mix(s)
+    mix = mix or presenter_mix(s)
     out = Plan({CHIME: None}, {}, [], {})
 
     def add(line: Line, source: str | None = None) -> str:
-        name = clip_name(line, s, revision)
+        name = clip_name(line, s, revision, bed=mix.bed)
+        take = source or name
         if source:
             name = hashlib.sha256(f"{name} {source}".encode()).hexdigest()[:16] + ".mp3"
-            out.takes[name] = source
-        elif not line.opening:
-            take = name
-            if gain:
-                key = f"{take} {gain} {peak}"
-                name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
-            out.takes[name] = take
+        elif line.opening:
+            take = clip_name(replace(line, opening=False), s, revision)
+        elif mix.gain:
+            key = f"{take} {mix.gain} {mix.peak}"
+            name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
+        # Never change the dry take's identity when adjusting the output.
+        bitrate = LEGACY_KBPS if line.opening else mix.kbps
+        if mix.noise or mix.presence or bitrate != LEGACY_KBPS:
+            key = f"{name} studio1 {mix.noise} {mix.floor} {mix.presence} {bitrate}"
+            name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
+        out.takes[name] = take
         out.clips.setdefault(name, line)
         return name
 
@@ -694,12 +726,59 @@ def presenter_gain(sound: np.ndarray, db: float, peak: int) -> np.ndarray:
     return result
 
 
-def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray, int]:
+def polish(sound: np.ndarray, rate: int, mix: Mix) -> np.ndarray:
+    """Process a levelled mono take before adding music. Keep the sample clock and RMS."""
+    if not (mix.noise or mix.presence) or not np.any(sound):
+        return sound
+    # 32 ms speech frames. Square-root Hann analysis and synthesis with half
+    # overlap sum to unity, including at the padded first and last samples.
+    hop = max(1, round(rate * .016))
+    window = np.sqrt(np.hanning(2 * hop + 1)[:-1])
+    padded = np.pad(sound, (hop, hop + -len(sound) % hop))
+    frames = np.lib.stride_tricks.sliding_window_view(padded, len(window))[::hop]
+    spectrum = np.fft.rfft(frames * window)
+    if mix.noise:
+        # Estimate the steady background separately in each band. Weight quiet
+        # frames most, excluding digital silences. Cap the total estimated
+        # noise power even for a short take with no pauses.
+        power = np.abs(spectrum) ** 2
+        energy = np.mean((frames * window) ** 2, axis=1) * 2
+        ceiling = 10 ** (mix.floor / 10)
+        weights = (energy > 0) / (1 + energy / ceiling) ** 2
+        weights /= weights.sum()
+        background = np.sum(power * weights[:, None], axis=0)
+        background *= min(1, ceiling / np.dot(energy, weights))
+        # Smooth over adjacent frames and bins to avoid isolated tonal holes.
+        # A strong consonant stays above its local floor even in a quiet word.
+        mask = background / (background + power + np.finfo(float).eps)
+        # Gently lower the whole noise bed between words. Protect quiet
+        # fricatives by excluding their share of upper-band energy.
+        speech = np.fft.rfftfreq(len(window), 1 / rate) < 2200
+        low = power[:, speech].sum(axis=1) / (power.sum(axis=1) + np.finfo(float).eps)
+        mask += (1 - mask) * (low * ceiling / (ceiling + energy))[:, None]
+        for axis in (0, 1):
+            sides = np.pad(mask, ((1-axis, 1-axis), (axis, axis)), mode="edge")
+            mask += np.diff(sides, n=2, axis=axis) / 4
+        spectrum *= 10 ** (-mix.noise * mask / 20)
+    if mix.presence:
+        # Broad speech bands in octaves. No treble shelf on sibilants.
+        hz = np.fft.rfftfreq(len(window), 1 / rate)
+        octave = np.log2(np.maximum(hz, 1))
+        clarity = np.exp(-((octave - np.log2(3200)) / .8) ** 2)
+        warmth = np.exp(-((octave - np.log2(300)) / 1.1) ** 2)
+        spectrum *= 10 ** (mix.presence * (clarity - .6 * warmth) / 20)
+    blocks = np.fft.irfft(spectrum) * window
+    result = (blocks[:-1, hop:] + blocks[1:, :hop]).reshape(-1)[:len(sound)]
+    result *= np.sqrt(np.mean(sound ** 2) / np.mean(result ** 2))
+    return result.astype(sound.dtype)
+
+
+def opening_mix(voice: np.ndarray, rate: int, bed: int) -> tuple[np.ndarray, int]:
     """Mix the spoken station name into the original stereo theme once, for all players."""
     import soundfile as sf
 
     music, hz = sf.read(MUSIC / "opening.mp3", dtype="float32")
-    line = levelled(voice, rate)
+    line = voice
     line = np.interp(np.arange(0, len(line), rate / hz), np.arange(len(line)), line)
     # The score is five bars at 120 bpm. Repeat the two middle bars for longer
     # station names or slower speech, preserving both the hook and its resolution.
@@ -708,7 +787,7 @@ def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray
         music = np.concatenate((music[:3 * bar], music[bar:]))
     at = (len(music) - len(line)) // 2
     end = at + len(line)
-    under = settings["radio_music_level"] / 100
+    under = bed / 100
     gain = np.interp(np.arange(len(music)), [at - bar // 4, at, end, end + bar // 4],
                      [1, under, under, 1])
     mix = music * gain[:, None]
@@ -716,7 +795,9 @@ def opening_mix(voice: np.ndarray, rate: int, settings: Any) -> tuple[np.ndarray
     return np.tanh(mix), hz
 
 
-def save(sound: np.ndarray, rate: int, out: Path, *, peak: int | None = None) -> None:
+def save(sound: np.ndarray, rate: int, out: Path, *, peak: int | None = None,
+         kbps: int = LEGACY_KBPS,
+         trim_db: float = FIELDS_BY_KEY["radio_peak_trim_db"].default) -> None:
     import soundfile as sf
 
     from . import media
@@ -729,7 +810,8 @@ def save(sound: np.ndarray, rate: int, out: Path, *, peak: int | None = None) ->
         channels = 1 if sound.ndim == 1 else sound.shape[1]
         # Maximum MPEG-2 Layer III bitrate for the 24 kHz voice.
         full_rate = 160
-        media.transcode(wav, encoded, KBPS if channels == 1 else full_rate, channels)
+        bitrate = kbps if channels == 1 else full_rate
+        media.transcode(wav, encoded, bitrate, channels)
 
         def decoded_peak() -> float:
             return float(np.max(np.abs(sf.read(encoded, dtype="float32")[0])))
@@ -737,13 +819,17 @@ def save(sound: np.ndarray, rate: int, out: Path, *, peak: int | None = None) ->
         if peak is not None and decoded_peak() > peak / 100:
             # MP3 can recreate peaks above the input ceiling. Spend more bits on
             # those clips first, then trim the whole take only if still necessary.
-            media.transcode(wav, encoded, full_rate, channels)
-            previous = float("inf")
+            if bitrate != full_rate:
+                media.transcode(wav, encoded, full_rate, channels)
+            remaining = trim_db
             while (level := decoded_peak()) > peak / 100:
-                if level >= previous:
+                # Leave half a step of the integer percent control for rounding
+                # and MP3 reconstruction, which can overshoot again on re-encode.
+                scale = (peak - .5) / 100 / level
+                remaining += 20 * np.log10(scale)
+                if remaining < 0:
                     raise VoiceError("Can't limit the radio voice. Check the peak setting.")
-                previous = level
-                sound = sound * (peak / 100 / level)
+                sound = sound * scale
                 sf.write(wav, sound, rate, subtype="PCM_16")
                 media.transcode(wav, encoded, full_rate, channels)
         encoded.replace(out)
@@ -786,7 +872,7 @@ class Presenter:
         return sound, rate
 
     def make(self, name: str, line: Line | None, take: str | None,
-             mix: tuple[float, int]) -> None:
+             mix: Mix) -> None:
         import soundfile as sf
 
         s, out = self.svc.settings, self.svc.radio_dir / name
@@ -799,17 +885,15 @@ class Presenter:
             save(levelled(chime(), 44100) * 0.5, 44100, out)
             return
         try:
+            assert take is not None
+            sound, rate = self._take(line, take)
+            sound = polish(sound, rate, mix)
             if line.opening:
-                if take:
-                    sound, rate = self._take(line, take)
-                else:
-                    sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
-                sound, rate = opening_mix(sound, rate, s)
+                sound, rate = opening_mix(sound, rate, mix.bed)
             else:
-                assert take is not None
-                sound, rate = self._take(line, take)
-                sound = presenter_gain(sound, *mix)
-            save(sound, rate, out, peak=mix[1] if not line.opening and mix[0] > 0 else None)
+                sound = presenter_gain(sound, mix.gain, mix.peak)
+            save(sound, rate, out, peak=mix.peak if not line.opening and mix.gain > 0 else None,
+                 kbps=mix.kbps, trim_db=s["radio_peak_trim_db"])
         except sf.LibsndfileError as exc:
             log.error("Could not process radio audio", extra={"clip": name}, exc_info=True)
             raise VoiceError("Check the saved radio recordings and Smart Voices.") from exc
@@ -878,10 +962,17 @@ class Presenter:
                 break
         else:
             if mix != presenter_mix(s):
-                log.warning("Radio gain changed while processing. Retaining previous mix.",
+                log.warning("Radio mix changed while processing. Retaining previous mix.",
                             extra={"fallback": True})
                 self.status = self.status | {"state": "error", "adjusting": True,
-                                             "error": "Gain changed. Preparing the new mix."}
+                                             "error": "Settings changed. Preparing the new mix."}
+                return spoken
+            if adjusting and have and self._refused.intersection(clips):
+                log.warning("Incomplete radio mix. Retaining previous recordings.",
+                            extra={"fallback": True})
+                self.status = self.status | {"state": "error", "adjusting": True,
+                                             "error": "Incomplete mix. Check Smart Voices."}
+                self._refused.clear()
                 return spoken
             if revision != active:
                 # Only switch manifests once a complete new set exists. Changing the
