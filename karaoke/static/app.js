@@ -9162,7 +9162,7 @@ async function viewSettings(query = "") {
       const speaking = p.state === "speaking";
       radioBox.innerHTML = p.state === "error" ? `<div class="notice err ai-card">The presenter can't speak: ${esc(p.error)} ${p.done} of ${p.total} sentences are ready.</div>`
         : speaking ? `<div class="card ai-card"><strong>${p.updating ? "Updating Persian pronunciations…" : "Speaking the presenter's sentences…"}</strong><div class="ai-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="muted small">${p.done} of ${p.total}</div></div>`
-        : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences${p.model ? " · " + esc(p.model) : ""}</span>${p.skipped ? `<div class="notice err">${p.skipped} sentences skipped. Check Smart Voices.</div>` : ""}</div>` : "";
+        : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences${p.model ? " · " + esc(p.model) : ""}</span>${p.echo_warning ? `<div class="notice err">Dorna echo unavailable for an unmatched voice. Using the original recording. Check the Persian voice and match setting.</div>` : ""}${p.skipped ? `<div class="notice err">${p.skipped} sentences skipped. Check Smart Voices.</div>` : ""}</div>` : "";
       if (p.news) {
         const a = p.news;
         const description = { scheduled: "Scheduled", checking: "Checking sources…", speaking: "Recording…",

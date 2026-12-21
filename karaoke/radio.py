@@ -143,6 +143,12 @@ class Line:
     opening: bool = False
 
 
+# Give the narrator explicit clause boundaries here. A single long synthesis can
+# merge the two commas even when they are present in the text.
+YALDA = ("شب یلدا مبارک. امشب، بلندترین شب سال است،",
+         "اما پایِ قصه‌هایِ مادربزرگ،", "همین شب هم زود می‌گذرد.")
+
+
 def station(lang: str, settings: Any) -> str:
     return (settings["radio_name_fa"] if lang == "fa" else settings["radio_name"]).strip()
 
@@ -177,8 +183,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
             "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
                      "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
             "occasions": {
-                "yalda": "شب یلدا مبارک. امشب بلندترین شب سال است، "
-                         "اما پای قصه‌های مادربزرگ، همین شب هم زود می‌گذرد.",
+                "yalda": " ".join(YALDA),
                 "nowruz": "نوروزتان پیروز. از عطر سنبل تا صدای زنگ خانه، "
                           "هر کدام نشانی از بهار است. امیدوارم امسال بیشتر به دیدن هم برویم.",
                 "sizdah": "سیزده به در مبارک. امروز که سفره را روی سبزه‌ها پهن می‌کنیم، "
@@ -372,6 +377,8 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
 def clip_name(line: Line, settings: Any, revision: str = "", *, bed: int | None = None) -> str:
     what = [MADE, line.lang, line.text, voice_of(line.lang, settings),
             line.speed or settings["radio_speed"]]
+    if line.lang == "fa" and line.text == " ".join(YALDA):
+        what.append(settings["radio_yalda_pause"])
     if revision and line.lang == "fa":
         what.extend([revision, line.artist])
     if line.opening:
@@ -421,12 +428,15 @@ class Mix(NamedTuple):
     floor: int = 0
     presence: float = 0
     kbps: int = LEGACY_KBPS
+    echo: int = 0
+    match: int = 0
 
 
 def presenter_mix(s: Any) -> Mix:
     return Mix(float(s["radio_presenter_db"]), s["radio_presenter_peak"], s["radio_music_level"],
                float(s["radio_noise_db"]), s["radio_noise_floor"] if s["radio_noise_db"] else 0,
-               float(s["radio_presence_db"]), int(s["radio_voice_kbps"]))
+               float(s["radio_presence_db"]), int(s["radio_voice_kbps"]),
+               s["radio_dorna_echo"], s["radio_dorna_match"] if s["radio_dorna_echo"] else 0)
 
 
 def active_mix(svc: Service) -> Mix:
@@ -480,6 +490,9 @@ def plan(svc: Service, revision: str | None = None, *,
         bitrate = LEGACY_KBPS if line.opening else mix.kbps
         if mix.noise or mix.presence or bitrate != LEGACY_KBPS:
             key = f"{name} studio1 {mix.noise} {mix.floor} {mix.presence} {bitrate}"
+            name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
+        if mix.echo and dorna_name(line):
+            key = f"{name} {echo_id()} {mix.echo} {mix.match}"
             name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
         out.takes[name] = take
         out.clips.setdefault(name, line)
@@ -821,13 +834,83 @@ def polish(sound: np.ndarray, rate: int, mix: Mix) -> np.ndarray:
     return result.astype(sound.dtype)
 
 
+ECHO = MUSIC / "dorna-echo.flac"
+
+
+@cache
+def echo_id() -> str:
+    return hashlib.sha256(ECHO.read_bytes()).hexdigest()
+
+
+def dorna_name(line: Line) -> str:
+    """Position of the last spoken station name, ignoring written vowels and punctuation."""
+    if line.lang != "fa":
+        return ""
+    words = re.findall(r"\w+", re.sub(r"[\u064b-\u0652]", "", line.text))
+    for index, word in enumerate(reversed(words)):
+        if word in {"دورنا", "درنا"}:
+            return "middle" if index else "end"
+    return ""
+
+
+@cache
+def echo_tracks() -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Preset 06 at the Pocket sample rate. Channel one is the alignment reference,
+    followed by stereo effect returns for continuous speech and for a final word.
+    The returns contain no dry lead, music, station chime or neighbouring words.
+    """
+    import soundfile as sf
+
+    tracks, rate = sf.read(ECHO, dtype="float32")
+    return np.trim_zeros(tracks[:, 0], "b"), tracks[:, 1:3], tracks[:, 3:5], rate
+
+
+def ping_pong(sound: np.ndarray, rate: int, mix: Mix, *, final: bool) -> np.ndarray | None:
+    """Locate the approved recording by normalized waveform correlation.
+
+    An estimated time from the number of characters would put the echo on other words.
+    Leave the dry track and its timing intact, including the pause before the name.
+    """
+    ref, middle, end, hz = echo_tracks()
+    n = len(ref)
+    if rate != hz or len(sound) < n:
+        return None
+    size = 1 << (len(sound) + n - 2).bit_length()
+    dot = np.fft.irfft(np.fft.rfft(sound, size) * np.fft.rfft(ref, size).conj(),
+                       size)[:len(sound) - n + 1]
+    energy = np.cumsum(np.r_[0, sound ** 2], dtype=np.float64)
+    norm = np.dot(ref, ref)
+    scale = np.sqrt((energy[n:] - energy[:-n]) * norm)
+    similarity = np.divide(dot, scale, out=np.zeros_like(dot), where=scale > 0)
+    positions = []
+    while True:
+        i = int(np.argmax(similarity))
+        if similarity[i] <= 0 or similarity[i] < mix.match / 100:
+            break
+        positions.append(i)
+        similarity[max(0, i - n + 1):i + n] = 0
+    if not positions:
+        return None
+    result = np.repeat(sound[:, None], 2, axis=1)
+    last = max(positions)
+    for at in positions:
+        extend = final and at == last
+        fx = end if extend else middle
+        if extend and at + len(fx) > len(result):
+            result = np.pad(result, ((0, at + len(fx) - len(result)), (0, 0)))
+        target = result[at:at + len(fx)]
+        target += fx[:len(target)] * (dot[at] / norm * mix.echo / 100)
+    return result
+
+
 def opening_mix(voice: np.ndarray, rate: int, bed: int) -> tuple[np.ndarray, int]:
     """Mix the spoken station name into the original stereo theme once, for all players."""
     import soundfile as sf
 
     music, hz = sf.read(MUSIC / "opening.mp3", dtype="float32")
-    line = voice
-    line = np.interp(np.arange(0, len(line), rate / hz), np.arange(len(line)), line)
+    times = np.arange(0, len(voice), rate / hz)
+    line = np.column_stack([np.interp(times, np.arange(len(voice)), channel)
+                            for channel in voice.reshape(len(voice), -1).T])
     # The score is five bars at 120 bpm. Repeat the two middle bars for longer
     # station names or slower speech, preserving both the hook and its resolution.
     bar = 2 * hz
@@ -839,7 +922,7 @@ def opening_mix(voice: np.ndarray, rate: int, bed: int) -> tuple[np.ndarray, int
     gain = np.interp(np.arange(len(music)), [at - bar // 4, at, end, end + bar // 4],
                      [1, under, under, 1])
     mix = music * gain[:, None]
-    mix[at:end] += line[:, None]
+    mix[at:end] += line
     return np.tanh(mix), hz
 
 
@@ -896,6 +979,7 @@ class Presenter:
         self.model = ""
         self.status: dict[str, Any] = {"state": "idle", "done": 0, "total": 0, "error": None}
         self._refused: set[str] = set()
+        self.echo_warning = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -911,13 +995,37 @@ class Presenter:
             # Upgrade an existing recording without asking the model to perform it again.
             sound, rate = sf.read(folder / take, dtype="float32")
         else:
-            raw, rate = sf.read(io.BytesIO(self.voice(line, self.svc.settings)), dtype="float32")
-            sound = levelled(raw, rate)
+            greeting = line.lang == "fa" and line.text == " ".join(YALDA)
+            phrases = YALDA if greeting else (line.text,)
+            parts = []
+            rate = None
+            for text in phrases:
+                audio = self.voice(replace(line, text=text), self.svc.settings)
+                raw, hz = sf.read(io.BytesIO(audio), dtype="float32")
+                if rate is not None and hz != rate:
+                    raise VoiceError("Voice changed during the greeting. Check Smart Voices.")
+                rate = hz
+                if parts:
+                    gap = round(rate * self.svc.settings["radio_yalda_pause"])
+                    parts.append(np.zeros(gap, dtype="float32"))
+                parts.append(levelled(raw, rate))
+            sound = np.concatenate(parts) if len(parts) > 1 else parts[0]
         master.parent.mkdir(parents=True, exist_ok=True)
         tmp = master.with_suffix(".tmp")
         sf.write(tmp, sound, rate, format="FLAC", subtype="PCM_24")
         tmp.replace(master)
         return sound, rate
+
+    def finish(self, line: Line, sound: np.ndarray, rate: int, mix: Mix) -> np.ndarray:
+        sound = polish(sound, rate, mix)
+        if mix.echo and (position := dorna_name(line)):
+            stereo = ping_pong(sound, rate, mix, final=position == "end")
+            if stereo is not None:
+                return stereo
+            self.echo_warning = True
+            log.warning("Dorna recording unmatched. Keeping dry presenter.",
+                        extra={"fallback": True, "rate": rate})
+        return sound
 
     def make(self, name: str, line: Line | None, take: str | None,
              mix: Mix) -> None:
@@ -935,7 +1043,7 @@ class Presenter:
         try:
             assert take is not None
             sound, rate = self._take(line, take)
-            sound = polish(sound, rate, mix)
+            sound = self.finish(line, sound, rate, mix)
             if line.opening:
                 sound, rate = opening_mix(sound, rate, mix.bed)
             else:
@@ -973,6 +1081,8 @@ class Presenter:
                             extra={"fallback": True})
                 self.status = self.status | {"state": "error", "error": str(exc)}
                 return 0
+        if revision != active or presenter_mix(s) != active_mix(self.svc):
+            self.echo_warning = False
         bulletins.tick(self)
         note_error = None
         try:
@@ -1070,6 +1180,7 @@ class Presenter:
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
                        "error": error, "last": error, "model": self.model,
+                       "echo_warning": self.echo_warning and bool(mix.echo),
                        "skipped": len(self._refused.intersection(clips))}
         self.svc.radio_mark = mark(self.svc)
         if spoken:

@@ -864,7 +864,8 @@ def test_studio_mix_preserves_time_and_level_while_cleaning_quiet_frames(service
 
 def test_studio_switch_upgrades_an_existing_library_once_from_the_dry_source(quick):
     quick.settings.update({"radio_opening": True, "radio_noise_db": 0,
-                           "radio_presence_db": 0, "radio_voice_kbps": "64"})
+                           "radio_presence_db": 0, "radio_voice_kbps": "64",
+                           "radio_dorna_echo": 0})
     voice = Voice()
     presenter = radio.Presenter(quick, voice)
     presenter.tick()
@@ -914,7 +915,8 @@ def test_encoded_voice_peaks_are_checked_before_publication(tmp_path, monkeypatc
 
 def test_existing_recordings_upgrade_together_without_a_new_performance(quick):
     quick.settings.update({"radio_presenter_db": 0, "radio_noise_db": 0,
-                           "radio_presence_db": 0, "radio_voice_kbps": "64"})
+                           "radio_presence_db": 0, "radio_voice_kbps": "64",
+                           "radio_dorna_echo": 0})
     presenter = radio.Presenter(quick, Voice())
     presenter.tick()
     old = radio.manifest(quick)
@@ -1076,3 +1078,61 @@ def test_news_and_listener_closing_play_once_after_the_last_voice():
     """, **RADIO)
     assert results == [[["bulletin", "b-next", "final"], [1, 92, 96], 98, [98, 0]],
                        [["bulletin", "b-next", "final"], [1, 47, 51], 53, [53, 0]]]
+
+
+def test_yalda_keeps_a_comma_pause_on_both_sides_of_grandmas_stories(service):
+    voice = Voice()
+    p = radio.Presenter(service, voice)
+    text = radio.general("fa", service.settings)["occasions"]["yalda"]
+    greeting = radio.Line("fa", text)
+    name = radio.clip_name(greeting, service.settings)
+    result, rate = p._take(greeting, name)
+    assert " ".join(voice.said) == text
+    assert len(voice.said) == 3 and text.count("قصه") == 1
+    assert voice.said[1].endswith("مادربزرگ،")
+    pause = round(rate * service.settings["radio_yalda_pause"])
+    for start in (rate // 2, rate + pause):
+        assert pause and not np.any(result[start:start + pause])
+        assert np.any(result[start + pause:start + pause + rate // 2])
+    service.settings.update({"radio_yalda_pause": .2})
+    assert radio.clip_name(greeting, service.settings) != name
+
+
+def test_dorna_repeats_only_the_recorded_word_and_ducks_for_following_speech(service):
+    ref, middle, end, hz = radio.echo_tracks()
+    p = radio.Presenter(service, Voice())
+    mix = radio.presenter_mix(service.settings)._replace(presence=0, noise=0)
+    at = hz // 3
+    dry = np.zeros(at + len(middle) + hz // 2, dtype="float32")
+    dry[at:at + len(ref)] = ref
+    dry[-hz // 2:] = .1
+    line = radio.Line("fa", "شما به رادیو دُرنا گوش می‌دهید.")
+    wet = p.finish(line, dry, hz, mix)
+    assert wet.shape == (len(dry), 2)
+    np.testing.assert_array_equal(wet[:at], np.repeat(dry[:at, None], 2, axis=1))
+    np.testing.assert_allclose(wet[at:at + len(middle)] - dry[at:at + len(middle), None],
+                               middle, atol=1e-5)
+    assert not np.array_equal(wet[:, 0], wet[:, 1])
+    np.testing.assert_array_equal(wet[-hz // 2:, 0], dry[-hz // 2:])
+    assert np.array_equal(p.finish(line, dry, hz, mix._replace(echo=0)), dry)
+    assert np.array_equal(p.finish(radio.Line("fa", "سلام."), dry, hz, mix), dry)
+    final = p.finish(radio.Line("fa", "با رادیو دورنا!"), dry[:at + len(ref)], hz, mix)
+    assert len(final) == at + len(end)
+    np.testing.assert_allclose(final[at + len(ref):], end[len(ref):], atol=1e-5)
+    assert np.max(abs(final[at + hz:])) > np.max(abs(wet[at + hz:at + len(middle)]))
+    other = np.zeros_like(dry)
+    assert np.array_equal(p.finish(line, other, hz, mix), other)
+    assert p.echo_warning
+
+
+def test_dorna_echo_remixes_only_station_announcements_from_original_takes(service):
+    settings = service.settings
+    settings.update({"radio_dorna_echo": 0})
+    before = radio.plan(service)
+    settings.update({"radio_dorna_echo": 100})
+    after = radio.plan(service)
+    for key in ("ident", "opening"):
+        old, new = before.langs["fa"][key][0], after.langs["fa"][key][0]
+        assert old != new and before.takes[old] == after.takes[new]
+    assert before.langs["fa"]["time"] == after.langs["fa"]["time"]
+    assert before.langs["en"] == after.langs["en"]

@@ -88,16 +88,20 @@ def introduction(at: datetime, station: str) -> str:
 
 
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
-    raw = p.voice(radio.Line("fa", text), p.svc.settings)
+    line = radio.Line("fa", text)
+    raw = p.voice(line, p.svc.settings)
     sound, rate = sf.read(io.BytesIO(raw), dtype="float32")
     mix = radio.presenter_mix(p.svc.settings)
-    return radio.polish(radio.levelled(sound, rate), rate, mix), rate
+    return p.finish(line, radio.levelled(sound, rate), rate, mix), rate
 
 
 def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> str:
     svc = p.svc
     s = svc.settings
     pause = np.zeros(round(rate * s["radio_news_pause"]), dtype="float32")
+    if any(chunk.ndim == 2 for chunk in chunks):
+        pause = np.repeat(pause[:, None], 2, axis=1)
+        chunks = [np.repeat(c[:, None], 2, axis=1) if c.ndim == 1 else c for c in chunks]
     sound = np.concatenate([a for c in chunks for a in (c, pause)][:-1])
     mix = radio.presenter_mix(s)
     key = f"{rate} {mix.gain} {mix.peak} {mix.kbps}".encode()
