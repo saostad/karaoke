@@ -88,7 +88,7 @@ data class RadioRules(
     val timeEvery: Int = 3,
     val weatherEvery: Int = 6,
     val singerVolume: Int = 100, // percent of the original
-    val talkAfter: Double = 1.5, // seconds after the last word sung
+    val preloadMs: Long = 30000, // prepare the break silently before the end
     val musicLevel: Int = 22, // percent, under the presenter
     val chime: Boolean = true,
     val storyChance: Int = 50,
@@ -111,7 +111,7 @@ data class RadioRules(
                 settings.optInt("radio_time_every", d.timeEvery),
                 settings.optInt("radio_weather_every", d.weatherEvery),
                 settings.optInt("radio_singer_volume", d.singerVolume).coerceIn(0, 100),
-                settings.optDouble("radio_talk_after", d.talkAfter),
+                ms("radio_preload_seconds", d.preloadMs),
                 settings.optInt("radio_music_level", d.musicLevel).coerceIn(0, 100),
                 settings.optBoolean("radio_chime", d.chime),
                 settings.optInt("radio_story_chance", d.storyChance).coerceIn(0, 100),
@@ -206,21 +206,20 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
     // Align the musical ending with the end of the presenter’s fade, even across loops.
     fun stationOffset(length: Long): Long = (length - duration % length) % length
 
-    fun bedStart(length: Long, remaining: Long, spans: List<LongRange>? = null): Long? {
+    fun bedStart(length: Long, spans: List<LongRange>? = null): Long {
         fun covers(at: Long) = spans == null || spans.any { at >= it.first && at + duration <= it.last }
-        if (remaining >= duration && covers(length - remaining)) return null
         val middle = ((length - duration) / 2).coerceAtLeast(0)
         if (spans.isNullOrEmpty() || covers(middle)) return middle
         val best = spans.maxBy { it.last - it.first }
         return ((best.first + best.last - duration) / 2).coerceIn(0, (length - duration).coerceAtLeast(0))
     }
 
-    fun gain(index: Int, position: Long, usingBed: Boolean): Float {
+    fun gain(index: Int, position: Long): Float {
         val part = parts.getOrNull(index) ?: return 0f
         val low = rules.musicLevel / 100f
         if (part.sound != null) return low
         val p = (position.toFloat() / part.ms).coerceIn(0f, 1f)
-        if (index == 0) return low * p + if (usingBed) 0f else 1f - p
+        if (index == 0) return low * p
         val high = rules.peak / 100f
         val end = if (index == parts.lastIndex) 0f else low
         return if (p < 0.5f) low + (high - low) * (p * 2) else high + (end - high) * (p * 2 - 1)

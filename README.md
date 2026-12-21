@@ -371,9 +371,9 @@ starts with a song you haven't sung lately, **Shuffle all** mixes everything, an
 **Pick a singer** lists every singer. The first three follow the chip you chose and turn
 Autoplay on. Settings → Display sets how freely DJ Mix picks and how far apart it keeps a singer.
 
-**Dorna Radio** plays the same kind of mix as a radio station, with no end. When the last line
-of a song is sung, the music goes down, a presenter speaks and the next song starts. The
-presenter names the station, the song that was on and the one that comes, and now and then says
+**Dorna Radio** plays a continuous mix. Each song plays to the end, including the instrumental
+outro. The next announcement loads in advance and starts only after the song finishes. The
+presenter names the station, introduces the next song and occasionally shares a story,
 the time, the weather where you are and your own messages: Persian after a Persian song, English
 after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
 name, the messages (one a line) and how often each thing is said are in Settings → Radio.

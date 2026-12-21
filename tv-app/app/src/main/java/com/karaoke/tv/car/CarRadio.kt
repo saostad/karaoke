@@ -28,9 +28,8 @@ import org.json.JSONObject
 
 /**
  * Dorna Radio in the car, as on the other screens (static/app.js, static/radio.js): songs one
- * after another, and when a song's last line is sung, the music goes down, the presenter speaks
- * (the sentences karaoke/radio.py made, from the website) and the next song starts. The rules of
- * what is said are [RadioPlan]'s; this plays them over the car's player.
+ * after another. Load announcements ahead, but wait for Media3 to finish the song before
+ * playing the station music and speech. [RadioPlan] chooses what is said.
  */
 @OptIn(UnstableApi::class)
 class CarRadio(
@@ -48,16 +47,14 @@ class CarRadio(
         var music: List<LongRange>? = null
         var theme: Sound? = null
         var ready = false
-        var quiet = false // nothing is said: the next song comes as without the radio
         var sounds: List<Sound> = emptyList()
     }
 
-    private class Talk(val plan: Plan, var over: Boolean, val from: Long, val mix: RadioMix)
+    private class Talk(val plan: Plan, val mix: RadioMix)
 
     private val res = context.resources
     private val checkMs = res.getInteger(R.integer.car_radio_check_ms).toLong()
     private val rampMs = res.getInteger(R.integer.car_radio_ramp_ms).toLong()
-    private val planAheadMs = res.getInteger(R.integer.car_radio_plan_ahead_seconds) * 1000L
     private val noticeMs = res.getInteger(R.integer.car_radio_notice_ms).toLong()
     private val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
@@ -92,7 +89,6 @@ class CarRadio(
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (talking != null) stopTalk()
-                exo.volume = 1f
                 plan = null; resume = null; endedWaiting = false
                 if (on) {
                     val intro = mediaItem?.mediaId == OPENING_ID
@@ -141,7 +137,7 @@ class CarRadio(
         told = false
         heard.clear()
         breaks = 0
-        exo.pauseAtEndOfMediaItems = true // the presenter may go on after a song: it waits for her
+        exo.pauseAtEndOfMediaItems = true // wait between songs for the presenter
         main.removeCallbacks(tick)
         main.post(tick)
         changed()
@@ -153,7 +149,6 @@ class CarRadio(
         main.removeCallbacks(tick)
         main.removeCallbacks(clearNotice)
         if (talking != null) stopTalk()
-        exo.volume = 1f
         plan = null; resume = null; endedWaiting = false
         exo.pauseAtEndOfMediaItems = false
         screen.showOnAir(null)
@@ -173,16 +168,16 @@ class CarRadio(
         set(value) { prefs.edit().putInt(PREF_BREAKS, value).apply() }
 
     // ---------- LyricsPlayer.Radio: Play and Pause while only the presenter speaks ----------
-    override fun sounding() = talking?.over == true
+    override fun sounding() = talking != null
 
     override fun setPlay(play: Boolean): Boolean {
         if (!on) return false
         val t = talking
-        if (!play && t?.over == true) { stopTalk(); resume = t.plan; return true }
+        if (!play && t != null) { stopTalk(); resume = t.plan; return true }
         val r = resume
         if (play && r != null) {
             resume = null
-            if (!startTalk(r, over = true)) go(r)
+            if (!startTalk(r)) go(r)
             return true
         }
         return false
@@ -191,37 +186,31 @@ class CarRadio(
     // ---------- when the presenter speaks ----------
     private fun check() {
         val t = talking
-        if (t != null && !t.over && (!exo.isPlaying || exo.currentPosition < t.from - 1000)) {  // paused, or moved back
-            stopTalk()
-            exo.volume = 1f
+        if (t != null) {
+            val v = voice ?: return
+            bed?.volume = t.mix.gain(v.currentMediaItemIndex, v.currentPosition)
             return
         }
-        if (t != null) { duck(t); return }
-        if (!exo.isPlaying || exo.currentMediaItem == null || exo.currentMediaItem?.mediaId == OPENING_ID) return
+        if (plan != null || !exo.isPlaying || exo.currentMediaItem == null ||
+            exo.currentMediaItem?.mediaId == OPENING_ID) return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
-        val at = screen.lyricsNow()?.talkAt(rules.talkAfter, duration / 1000.0)?.let { (it * 1000).toLong() }
-        val position = exo.currentPosition
-        if (plan == null && position >= (at ?: duration) - planAheadMs) plan = planBreak()
-        val p = plan ?: return
-        if (at != null && position >= at && p.ready && !p.quiet) startTalk(p, over = false)
+        if (exo.currentPosition >= duration - rules.preloadMs) plan = planBreak()
     }
 
-    /** The song ended (the player waits at its end): the presenter goes on, or starts, then the next. */
+    /** Only Media3's end-of-item event allows a prepared break to play. */
     private fun ended() {
-        val t = talking
-        if (t != null) { t.over = true; screen.changed(); return }
+        if (talking != null) return
         val p = plan ?: planBreak().also { plan = it }
-        if (p.ready) { if (!startTalk(p, over = true)) go(p) } else endedWaiting = true
+        if (p.ready) { if (!startTalk(p)) go(p) } else endedWaiting = true
     }
 
-    /** Keep a natural outro when it lasts. Otherwise use only the current instrumental,
-     * from the same downloaded file or Media3 cache that played the song. */
+    /** After the song, play the station theme or a separate instrumental excerpt. */
     private fun startBed(t: Talk) {
         val theme = t.plan.theme
         val item = theme?.let { MediaItem.fromUri(Uri.fromFile(it.file)) } ?: exo.currentMediaItem ?: return
         val length = exo.duration.takeIf { it > 0 } ?: 0
         val offset = theme?.let { t.mix.stationOffset(it.ms) }
-            ?: t.mix.bedStart(length, if (t.over) 0 else length - t.from, t.plan.music) ?: return
+            ?: t.mix.bedStart(length, t.plan.music)
         val files = DefaultDataSource.Factory(context, CarCache.streaming(context))
         val source = ProgressiveMediaSource.Factory(files).createMediaSource(item)
         bed = ExoPlayer.Builder(context)
@@ -233,9 +222,9 @@ class CarRadio(
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         if (talking !== t) return
-                        Log.e(LOG, "Radio instrumental unavailable, using original ending (fallback=true, song=${t.plan.song})", error)
+                        Log.e(LOG, "Radio instrumental unavailable, playing speech alone (fallback=true, song=${t.plan.song})", error)
                         stopBed()
-                        screen.showOnAir(Shown(rules.name, "Instrumental unavailable. Using the original ending."))
+                        screen.showOnAir(Shown(rules.name, "Instrumental unavailable. Voice only."))
                         screen.changed()
                     }
                 })
@@ -250,23 +239,9 @@ class CarRadio(
         bed = null
     }
 
-    private fun duck(t: Talk) {
-        val v = voice ?: return
-        val index = v.currentMediaItemIndex
-        val pos = v.currentPosition
-        val layer = bed
-        val level = t.mix.gain(index, pos, layer != null)
-        if (layer != null) layer.volume = level
-        if (!t.over) exo.volume = when {
-            layer == null -> level
-            index == 0 -> (1f - pos.toFloat() / t.mix.parts.first().ms).coerceIn(0f, 1f)
-            else -> 0f
-        }
-    }
-
-    private fun startTalk(p: Plan, over: Boolean): Boolean {
+    private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
-        if (p.sounds.isEmpty() || next == null) { if (!over) p.quiet = true; return false }
+        if (p.sounds.isEmpty() || next == null) return false
         val v = voice ?: ExoPlayer.Builder(context)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false) // the song's player has the focus
@@ -292,7 +267,7 @@ class CarRadio(
             if (part.sound == null) silence(part.ms)
             else files.createMediaSource(MediaItem.fromUri(Uri.fromFile(p.sounds[part.sound].file)))
         }
-        val t = Talk(p, over, exo.currentPosition, mix)
+        val t = Talk(p, mix)
         talking = t
         p.sounds.firstOrNull { it.what == "story" }?.let { heard.add(it.file.name) }
         main.removeCallbacks(clearNotice)
@@ -325,7 +300,6 @@ class CarRadio(
             exo.seekToNextMediaItem()
             exo.play()
         }
-        exo.volume = 1f
     }
 
     /** Says on the car's screen what the radio can't do, once a radio session. */
@@ -347,7 +321,7 @@ class CarRadio(
         val playedOpening = opened
         val rules = rules
         val site = store.site
-        if (next == null || io.isShutdown) { p.ready = true; p.quiet = true; return p }
+        if (next == null || io.isShutdown) { p.ready = true; return p }
         io.execute {
             var weatherLeftOut = false
             val sounds = try {
@@ -387,12 +361,11 @@ class CarRadio(
             }
             main.post {
                 p.sounds = sounds
-                p.quiet = sounds.isEmpty()
                 p.ready = true
                 if (weatherLeftOut) tell("The radio couldn't get the weather, so it leaves it out.")
                 if (plan === p && endedWaiting) {
                     endedWaiting = false
-                    if (!startTalk(p, over = true)) go(p)
+                    if (!startTalk(p)) go(p)
                 }
             }
         }

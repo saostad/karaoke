@@ -132,9 +132,6 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         renderer.shutdown()
     }
 
-    /** The song now playing's lyrics, once read (null while they come, or without them). */
-    fun lyricsNow(): Lyrics? = lyrics?.takeIf { lyricsFor == exo.currentMediaItem?.mediaId }
-
     /** Shows [shown] instead of the lyrics (the radio's presenter speaks), or the lyrics again. */
     fun showOnAir(shown: Shown?) {
         if (shown == onAir) return

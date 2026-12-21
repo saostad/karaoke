@@ -126,8 +126,7 @@ class CarServiceTest {
         assertEquals("bb22", on { browser.currentMediaItem?.mediaId })
     }
 
-    /** Dorna Radio: over a song's end the presenter speaks (on the car's screen too), goes on
-     *  after it has ended, and then the next song starts. */
+    /** Even with an early last lyric and a legacy delay, wait for all six seconds. */
     @Test fun theRadioSpeaksBetweenTheSongs() {
         val store = Store(root)
         val site = "https://karaoke.example.com"
@@ -152,20 +151,18 @@ class CarServiceTest {
         assertEquals("the singer as recorded on the radio", 100, (on { browser.mediaButtonPreferences }
             .first { it.displayName.toString().startsWith("Singer louder") }.displayName.toString().filter(Char::isDigit)).toInt())
         var onAir = false
-        var afterTheSong = false
         val until = System.currentTimeMillis() + 20000
         while (System.currentTimeMillis() < until && on { browser.currentMediaItem?.mediaId } == first) {
             on {
                 if (browser.mediaMetadata.title.toString() == "● Dorna Radio") {
                     onAir = true
-                    // The song is over, the presenter isn't: the car shows it playing.
-                    if (browser.currentPosition >= 5900 && browser.playWhenReady) afterTheSong = true
+                    assertTrue("presenter cut off the song", browser.currentPosition >= 5900)
+                    assertTrue("the presenter is shown playing", browser.playWhenReady)
                 }
             }
             Thread.sleep(100)
         }
         assertTrue("the presenter was on the car's screen", onAir)
-        assertTrue("she went on after the song, shown playing", afterTheSong)
         assertTrue("then the next song", on { browser.currentMediaItem?.mediaId } != first)
         Thread.sleep(500)
         assertTrue(on { browser.isPlaying })

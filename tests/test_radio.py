@@ -179,7 +179,7 @@ def js(code, **data):
         pytest.skip("node is not installed: cannot run the page's JavaScript")
     run = f"""import * as radio from {json.dumps((STATIC / "radio.js").as_uri())};
 const data = JSON.parse(process.argv[1]);
-console.log(JSON.stringify((() => {{ {code} }})()));"""
+console.log(JSON.stringify(await (async () => {{ {code} }})()));"""
     out = subprocess.run([node, "--input-type=module", "-e", run, json.dumps(data)],
                          capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
@@ -192,12 +192,54 @@ def test_the_pages_defaults_are_the_settings():
     assert set(page) == {k for k in web.PLAYER_SETTINGS if k.startswith("radio_")}
 
 
-def test_the_presenter_starts_after_the_last_word():
-    lines = [{"words": [{"end": 10}, {"end": 150}]}, {"words": []}]
-    at = "return radio.talkTime(data.lines, data.offset, 1.5, data.duration);"
-    assert js(at, lines=lines, offset=500, duration=200) == 152
-    assert js(at, lines=lines, offset=0, duration=152) is None  # the song is over by then
-    assert js(at, lines=[], offset=0, duration=200) is None
+def test_radio_preloads_but_never_interrupts_a_song_even_with_early_or_missing_lyrics():
+    app = (STATIC / "app.js").read_text("utf-8")
+    start = app.index("  radioTimer = setInterval")
+    handlers = app[start:app.index("  player.onerror =", start)]
+    result = js("""
+    const run = async lines => {
+      const player = {duration:200, time:152, playing:true};
+      const cfg = {...radio.DEFAULTS, radio_talk_after:1.5}, offsetMs = 500;
+      const autoNext = true, radioOn = () => true, panels = () => [], recorder = null;
+      const leaving = false;
+      const events = [];
+      let radioTimer, radioBreak, talking, tick;
+      const setInterval = fn => { tick = fn; };
+      const planBreak = () => { events.push("load"); return {next:"next"}; };
+      const startTalk = async plan => { events.push("speak"); return true; };
+      """ + handlers + """
+      tick();
+      const early = [...events];
+      for (player.time of [170, 195, 199.99, 200]) tick();
+      const beforeEnd = [...events];
+      player.playing = false;
+      await player.onended();
+      return [early, beforeEnd, events];
+    };
+    return [await run([{words:[{end:150}]}]), await run([])];
+    """)
+    assert result == [[[], ["load"], ["load", "speak"]]] * 2
+
+
+def test_player_waits_for_the_last_vocal_sample_even_when_the_music_ends_first():
+    app = (STATIC / "app.js").read_text("utf-8")
+    start = app.index("  tracksAt(")
+    method = app[start:app.index("\n  }", start) + 4]
+    assert js("""
+    const events = [];
+    const p = {playing:true, time:9.9, duration:10,
+      buffers:{instrumental:{duration:9.9}, vocals:{duration:10}},
+      ctx:{createBufferSource:()=>({start(){},connect(){}}),createGain:()=>({connect(){}})},
+      stopSources(){ events.push("stop"); }, onended(){ events.push("end"); },
+      """ + method + """
+    };
+    const [music,voice] = p.tracksAt(0,0);
+    music.onended?.();
+    const before = [...events];
+    p.time = 10;
+    voice.onended?.();
+    return [before,events];
+    """) == [[], ["stop", "end"]]
 
 
 def test_the_time_to_five_minutes():
@@ -342,16 +384,15 @@ def test_music_pauses_swell_between_sentences_and_fade_after_the_last():
     const opts = {...radio.DEFAULTS, radio_duck_seconds:1, radio_music_gap:2,
                   radio_music_peak:70, radio_fade_seconds:2, radio_music_level:20};
     const p = radio.talkPlan(sounds,opts);
-    return [p,radio.bedStart(100,15,p.duration),radio.bedStart(100,14,p.duration),
-      radio.bedStart(100,35,p.duration,[[0,28],[62,68]]),radio.bedStart(5,0,p.duration),
-      radio.bedStart(100,20,p.duration,[[0,100]])];
+    return [p,radio.bedStart(100,p.duration),radio.bedStart(100,p.duration,[[0,28],[62,68]]),
+      radio.bedStart(5,p.duration),radio.bedStart(100,p.duration,[[0,100]])];
     """)
     plan, *positions = result
     assert plan["starts"] == [1, 5, 7, 11]
     assert plan["duration"] == 15
     assert plan["gains"] == [[1, .2], [3, .2], [4, .7], [5, .2], [9, .2], [10, .7],
                              [11, .2], [13, .2], [14, .7], [15, 0]]
-    assert positions == [None, 42.5, 6.5, 0, None]
+    assert positions == [42.5, 6.5, 0, 42.5]
 
 
 def test_a_quiet_tail_and_gaps_in_the_instrumental_do_not_count_as_music(quick):
@@ -394,7 +435,7 @@ def test_audio_graph_uses_only_the_instrumental_and_can_cancel_before_advancing(
     stop();
     return [starts,end,ramps,mix.at(-1),calls.every(c=>c.stopped===true),calls.at(-1).onended];
     """) == [[["instrumental", 10, 24, True], ["out", 11, 0, False],
-              ["next", 14, 0, False], ["end", 18, 0, False]], 18, [[11, 0]], [18, 0], True, None]
+              ["next", 14, 0, False], ["end", 18, 0, False]], 18, [], [18, 0], True, None]
 
 
 def test_farsi_introductions_finish_the_sentence_and_keep_safe_titles(service):
@@ -479,8 +520,8 @@ def test_joining_mid_song_waits_until_the_break_and_does_not_layer_two_themes():
     """, **RADIO)
     assert clips == ["welcome", "b-next"]
     assert plan["starts"] == [0, 11] and plan["duration"] == 16
-    assert plan["bedAt"] == 10 and plan["fadeOut"] == 1
-    assert plan["gains"][:2] == [[1, 0], [10, 0]]
+    assert plan["bedAt"] == 10
+    assert plan["gains"][0] == [11, .22]
 
 
 def test_presenter_gain_changes_only_speech_and_uses_the_original_take(quick):

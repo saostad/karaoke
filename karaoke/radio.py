@@ -1,8 +1,8 @@
 """The radio's presenter: what is said between two songs, spoken beforehand.
 
-Radio (static/radio.js) plays songs one after another like DJ Mix. When a song's last line is
-sung, a presenter talks over its end: what it was, the station's name, the time, the weather, the
-owner's own messages, what comes next. Every sentence is a short sound file, made once here by a
+Radio (static/radio.js) plays each song to the end. Between songs the presenter
+introduces the next track and shares stories, the time, weather and messages.
+Every sentence is a short sound file, made once here by a
 text-to-speech service on this computer (Smart Voices, https://github.com/saostad/smart-voices)
 and named by what is said and by which voice (clip_name), so a changed station name, song title
 or voice makes only what it changes. web.py publishes them with the songs, so the radio also

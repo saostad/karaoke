@@ -476,8 +476,7 @@ FIELDS: tuple[Field, ...] = (
           max=60, group="Display"),
     # radio (radio.py, static/radio.js)
     Field("radio_on", "Presenter between the songs", True, "bool",
-          "Radio plays songs one after another and speaks over the end of each, when its last "
-          "line is sung. Off: the songs only.", group="Radio"),
+          "The presenter waits for each song to finish.", group="Radio"),
     Field("radio_name", "Station name", "Dorna Radio", "str", group="Radio"),
     Field("radio_name_fa", "Station name in Persian", "رادیو دورنا", "str", group="Radio"),
     Field("radio_opening", "Play the station intro", True, "bool", group="Radio"),
@@ -502,7 +501,8 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_singer_volume", "Original singer on the radio (%)", 100, "int",
           "The Singer slider of the player changes it on that device.", min=0, max=100,
           group="Radio"),
-    Field("radio_talk_after", "Speak this long after the last line (s)", 1.5, "float", min=0,
+    Field("radio_preload_seconds", "Prepare announcements ahead (s)", 30, "int",
+          "Loads audio in advance without changing when the presenter starts.", min=0,
           max=60, group="Radio"),
     Field("radio_presenter_db", "Presenter gain (dB)", 2.5, "float",
           "Between songs only. Set to 0 for the original level.", min=-6, max=6, group="Radio"),

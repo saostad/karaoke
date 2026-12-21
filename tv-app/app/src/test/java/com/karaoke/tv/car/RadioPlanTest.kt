@@ -49,14 +49,10 @@ class RadioPlanTest {
         assertEquals(false, r.chime)
     }
 
-    @Test fun thePresenterStartsAfterTheLastWord() {
-        fun song(offsetMs: Int) = JSONObject("""{"offset_ms": $offsetMs, "lyrics": {"data": {"lines": [
-            {"start": 5.0, "end": 151.0, "words": [{"text": "a", "start": 5.0, "end": 10.0}, {"text": "b", "start": 149.0, "end": 150.0}]},
-            {"start": 160.0, "end": 160.0, "words": []}]}}}""")
-        assertEquals(152.0, Lyrics.of(song(500), LyricRules()).talkAt(1.5, 200.0)!!, 1e-9) // the last word, not the line's end
-        assertEquals(151.5, Lyrics.of(song(0), LyricRules()).talkAt(1.5, 153.0)!!, 1e-9)
-        assertNull(Lyrics.of(song(0), LyricRules()).talkAt(1.5, 152.0)) // the song is over by then
-        assertNull(Lyrics(emptyList(), 0, LyricRules()).talkAt(1.5, 200.0))
+    @Test fun onlyPreloadingIsTimedAndOldLyricDelaysAreIgnored() {
+        assertEquals(RadioRules(), RadioRules.from(JSONObject("""{"radio_talk_after":0.2}""")))
+        assertEquals(30000L, RadioRules().preloadMs)
+        assertEquals(5000L, RadioRules.from(JSONObject("""{"radio_preload_seconds":5}""")).preloadMs)
     }
 
     @Test fun aStoryIsHeardOnceInsteadOfAnExtraAnnouncement() {
@@ -78,16 +74,14 @@ class RadioPlanTest {
         val mix = RadioMix(rules, listOf("out", "chime", "ident", "next").map { it to 2000L })
         assertEquals(15000L, mix.duration)
         assertEquals(listOf(null, 0, null, 1, 2, null, 3, null), mix.parts.map { it.sound })
-        assertEquals(1f, mix.gain(0, 0, false), 0.001f)
-        assertEquals(0f, mix.gain(0, 0, true), 0.001f)
-        assertEquals(0.2f, mix.gain(1, 1000, true), 0.001f)
-        assertEquals(0.7f, mix.gain(2, 1000, true), 0.001f)
-        assertEquals(0f, mix.gain(7, 2000, true), 0.001f)
-        assertNull(mix.bedStart(100000, 15000))
-        assertEquals(42500L, mix.bedStart(100000, 14000))
-        assertEquals(6500L, mix.bedStart(100000, 35000, listOf(0L..28000L, 62000L..68000L)))
-        assertEquals(0L, mix.bedStart(5000, 0))
-        assertNull(mix.bedStart(100000, 20000, listOf(0L..100000L)))
+        assertEquals(0f, mix.gain(0, 0), 0.001f)
+        assertEquals(0.2f, mix.gain(1, 1000), 0.001f)
+        assertEquals(0.7f, mix.gain(2, 1000), 0.001f)
+        assertEquals(0f, mix.gain(7, 2000), 0.001f)
+        assertEquals(42500L, mix.bedStart(100000))
+        assertEquals(6500L, mix.bedStart(100000, listOf(0L..28000L, 62000L..68000L)))
+        assertEquals(0L, mix.bedStart(5000))
+        assertEquals(42500L, mix.bedStart(100000, listOf(0L..100000L)))
     }
 
     @Test fun openingAndMusicEndOnTheSameCueAsTheWebPlayer() {

@@ -59,7 +59,7 @@ PLAYER_SETTINGS = (
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
     "dj_variety", "dj_artist_gap",
     "radio_on", "radio_name", "radio_message_every", "radio_ident_every",
-    "radio_time_every", "radio_weather_every", "radio_singer_volume", "radio_talk_after",
+    "radio_time_every", "radio_weather_every", "radio_singer_volume", "radio_preload_seconds",
     "radio_music_level", "radio_chime", "radio_story_chance", "radio_music_gap",
     "radio_music_peak", "radio_duck_seconds", "radio_fade_seconds", "radio_skip_intro",
     "record_effect", "record_effect_amount", "record_voice_volume", "record_echo_cancellation",

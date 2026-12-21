@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, openingClip, stationBed, stationOffset, talk, talkPlan, talkTime, weatherDue } from "./radio.js";
+import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, openingClip, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -2895,8 +2895,11 @@ class StemPlayer {
       if (fadeIn) { fade.gain.setValueAtTime(0, at); fade.gain.linearRampToValueAtTime(1, at + fadeIn); }
       s.start(at, Math.max(0, Math.min(offset - (part ? part.from : 0), s.buffer.duration))); return s;
     });
-    tracks[0].onended = () => {
-      if (this.playing && this.buffers.instrumental && this.time >= this.duration - 0.2) { this.stopSources(); this.playing = false; this.offset = 0; this.onended?.(); }
+    // Stems can differ in length. A short instrumental must never stop the singer.
+    let remaining = tracks.length;
+    for (const track of tracks) track.onended = () => {
+      if (--remaining || !this.playing || !this.buffers.instrumental) return;
+      this.stopSources(); this.playing = false; this.offset = 0; this.onended?.();
     };
     return tracks;
   }
@@ -7407,7 +7410,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   }
 
   // The song, or the radio's presenter after its song has ended.
-  const sounding = () => player.playing || !!talking?.over;
+  const sounding = () => player.playing || !!talking;
   function showPlaying() {
     window.KaraokeTV?.keepAwake?.(player.playing && !minimized);  // keep screen awake on full-screen stage
     syncWakeLock();
@@ -7691,7 +7694,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (alive && player.ctx.state === "suspended") toast("Click this page once so the browser lets it play sound.", "err");
     }, 700);
     try {
-      if (talking?.over) { resumeTalk = talking.plan; stopTalk(); }  // only the presenter is on: a pause
+      if (talking) { resumeTalk = talking.plan; stopTalk(); }  // only the presenter is on: a pause
       else if (resumeTalk && radioOn()) { const plan = resumeTalk; resumeTalk = null; await startTalk(plan); }
       else if (player.playing) { player.pause(); backdrop.pause(); }
       else if (radioOn() && sessionGet("radioOpening") === "pending") {
@@ -7882,14 +7885,14 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     sendState(true);
     if (TV) showBar("[data-tv=restart]");
   }
-  // ---------- radio: the presenter over the song's end ----------
+  // ---------- radio: the presenter between complete songs ----------
   function showRadio() {
     const chip = $("radioChip");
     if (!chip) return;
     chip.hidden = !radioOn();
     if (!radioOn()) {
       const opening = talking?.plan.opening;
-      if (talking) { stopTalk(); player.gainAll.gain.value = 1; }
+      if (talking) stopTalk();
       if (opening) toggle();
       radioBreak = null;
     }
@@ -7956,9 +7959,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (!talking) return;
     talking.stop?.(); talking.el.remove(); talking = null;
   }
-  // Over the music, or after it (the song ended first); then the next song. False: not on now.
+  // The presenter plays before the first song or after the current one has finished.
   async function startTalk(plan) {
-    const mine = talking = { plan, el: document.createElement("div"), over: !player.playing, from: player.time };
+    const mine = talking = { plan, el: document.createElement("div") };
     if (plan.opening) {
       if (bridge) await bridge.ensurePlaying();
       else if (player.ctx.state === "suspended") await player.ctx.resume();
@@ -7976,20 +7979,20 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       sessionSet("radio", String(plan.n + 1));
       goToTrack(plan.next.id);
     };
-    if (!plan.next || !alive || leaving || handingOff) { plan.quiet = true; stopTalk(); return false; }
-    if (!plan.sounds.length) { if (mine.over) go(); else { plan.quiet = true; stopTalk(); } return true; }
+    if (!plan.next || !alive || leaving || handingOff) { stopTalk(); return false; }
+    if (!plan.sounds.length) { go(); return true; }
     const timing = talkPlan(plan.sounds, cfg);
     let bed;
     const length = timing.duration - (timing.bedAt || 0);
     const from = plan.opening || plan.theme ? null
-      : bedStart(player.duration, mine.over || timing.bedAt ? 0 : player.duration - player.time, length, plan.music);
+      : bedStart(player.duration, length, plan.music);
     if (plan.theme) {
       bed = { buffer: plan.theme, offset: stationOffset(plan.theme.duration, length) };
     } else if (from !== null) {
       try { bed = await player.radioBed(from, length); }
       catch (e) {
-        console.error("[karaoke] instrumental unavailable, using the original outro", { fallback: true, song: id }, e);
-        if (alive) toast("The instrumental couldn't load. Only the original ending will play under the presenter.", "err");
+        console.error("[karaoke] instrumental unavailable, playing speech alone", { fallback: true, song: id }, e);
+        if (alive) toast("The instrumental couldn't load. The presenter will speak without music.", "err");
       }
       if (talking !== mine) return true;
     }
@@ -8005,27 +8008,19 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     skip.onclick = (ev) => { ev.stopPropagation(); go(); };
     stage.append(mine.el);
     if (TV) { hideBar(); skip.focus(); }  // the remote's OK skips to the next song
-    mine.stop = talk(player.ctx, plan.sounds, { music: player.gainAll, to: player.lagNode, plan: timing, bed, done: go });
+    mine.stop = talk(player.ctx, plan.sounds, { to: player.lagNode, plan: timing, bed, done: go });
     if (plan.story) sessionSet("radioStories", plan.heard);
     if (plan.opening) showPlaying();
     return true;
   }
-  const PLAN_AHEAD = 30;
+  // Preloading can finish early. Only the audio end event starts the break, even
+  // if the lyrics or the estimated duration end before the final note.
   radioTimer = setInterval(() => {
-    if (talking && !talking.over && (!player.playing || player.time < talking.from - 1)) {  // paused, or moved back
-      stopTalk();
-      radioBreak = null;
-      player.gainAll.gain.cancelScheduledValues(0); player.gainAll.gain.value = 1;
-    }
-    if (!radioOn() || talking || !player.playing || !autoNext || recorder?.recording()) return;
-    const at = talkTime(lines, offsetMs, cfg.radio_talk_after, player.duration);
-    if (!radioBreak && player.time >= (at ?? player.duration) - PLAN_AHEAD) radioBreak = planBreak();
-    if (at !== null && player.time >= at && !radioBreak.quiet && !panels().length && document.activeElement !== seekEl) {
-      startTalk(radioBreak).catch((e) => { stopTalk(); report(e, "The radio presenter stopped"); });
-    }
+    if (radioBreak || !radioOn() || talking || !player.playing || !autoNext || recorder?.recording()) return;
+    if (player.time >= player.duration - cfg.radio_preload_seconds) radioBreak = planBreak();
   }, 250);
   player.onended = async () => {
-    if (talking) { talking.over = true; return; }  // the presenter goes on, then the next song
+    if (talking) return;
     if (radioOn() && autoNext && !recorder?.ended() && !leaving && !panels().length) {
       try { if (await startTalk(radioBreak ||= planBreak())) return; } catch (e) { stopTalk(); report(e, "The radio presenter stopped"); }
     }
@@ -8060,14 +8055,14 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stopUpNext();
     recorder?.pausePreview();
     recorder?.stopIfRecording();
-    if (talking?.over) { toggle(); return; }
+    if (talking) { toggle(); return; }
     if (!player.playing && !player.starting) return;
     player.pause(); backdrop.pause(); showPlaying(); sendState(true);
   };
   function seekTo(t) { resumeTalk = null; player.seek(t); backdrop.moveTo(player.time); syncMediaSession(); sendState(true); }
   if (bridge) {
     bridge.onExternalPause = () => {
-      if (alive && talking?.over) { toggle(); return; }
+      if (alive && talking) { toggle(); return; }
       if (!alive || !player.playing) return;
       player.pause({ keepBridge: true }); backdrop.pause(); showPlaying(); sendState(true);
     };
