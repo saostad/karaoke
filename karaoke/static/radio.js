@@ -11,6 +11,18 @@ export const DEFAULTS = {
 
 const due = (every, n) => every > 0 && n % every === 0;
 const partOfDay = (hour) => (hour < 5 ? "night" : hour < 11 ? "morning" : hour < 14 ? "noon" : hour < 18 ? "afternoon" : "evening");
+// A published schedule is shared by every player. Older stations only have greetings.
+export function radioSlot(radio, hour = new Date().getHours()) {
+  const slots = radio.schedule;
+  if (!slots?.length) return null;
+  return slots.reduce((current, slot) => hour >= slot.hour ? slot : current, slots[slots.length - 1]);
+}
+
+export function radioPool(slot, songs) {
+  if (!slot?.ids.length) return [];
+  const ids = new Set(slot.ids);
+  return songs.filter(s => ids.has(s.id));
+}
 
 // The clip for the time `at`, to the nearest five minutes.
 export function timeClip(at) {
@@ -18,9 +30,10 @@ export function timeClip(at) {
   return `${Math.floor(five / 60) % 12 || 12}:${String(five % 60).padStart(2, "0")}`;
 }
 
-export function openingClip(radio, song) {
+export function openingClip(radio, song, hour = new Date().getHours()) {
   const lang = radio.songs[song]?.lang || Object.keys(radio.langs)[0];
-  return radio.on && radio.langs[lang]?.opening?.[0];
+  const says = radio.langs[lang];
+  return radio.on && (says?.openings?.[radioSlot(radio, hour)?.part] || says?.opening?.[0]);
 }
 
 export const stationBed = (radio, n) => radio.beds?.length ? radio.beds[n % radio.beds.length] : null;
@@ -28,8 +41,28 @@ export const stationBed = (radio, n) => radio.beds?.length ? radio.beds[n % radi
 // Work backwards from the last beat so the music resolves after the final word.
 export const stationOffset = (length, duration) => (length - duration % length) % length;
 
+// Use the listener's local date, including leap years. The celebration is on
+// the Tuesday before the last Wednesday of Esfand, even if Nowruz is a Wednesday.
+export function iranianOccasion(now) {
+  const calendar = new Intl.DateTimeFormat("en-US-u-ca-persian", { month: "numeric", day: "numeric" });
+  if (calendar.resolvedOptions().calendar !== "persian") throw new Error("Persian calendar unavailable");
+  const date = new Date(now);
+  const part = (key) => Number(calendar.formatToParts(date).find(p => p.type === key).value);
+  const month = part("month"), day = part("day");
+  if (month === 9 && day === 30) return "yalda";
+  if (month === 1 && day === 1) return "nowruz";
+  if (month === 1 && day === 13) return "sizdah";
+  if (month === 12 && date.getDay() === 2) {
+    date.setDate(date.getDate() + 1);
+    if (part("month") !== 12) return null;
+    date.setDate(date.getDate() + 7);
+    if (part("month") === 1) return "suri";
+  }
+  return null;
+}
+
 // If Radio was selected halfway through a song, welcome the listener at its end.
-export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], opened = false, joining = false, random = Math.random }) {
+export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], opened = false, joining = false, occasion = null, newSlot = false, random = Math.random }) {
   const of = radio.songs[song] || {}, to = radio.songs[next] || {};
   const lang = radio.langs[of.lang] ? of.lang : Object.keys(radio.langs)[0];
   const says = radio.langs[lang];
@@ -37,14 +70,20 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const one = (list) => list?.length && list[Math.floor(random() * list.length)];
   const before = [], after = [];
   const stories = of.stories?.filter((s) => !heard.includes(s.clip));
-  const welcome = joining && !n && openingClip(radio, song);
+  const hour = now.getHours();
+  const part = radioSlot(radio, hour)?.part || partOfDay(hour);
+  const welcome = joining && !n && openingClip(radio, song, hour);
+  const greeting = says.occasions?.[occasion];
   if (welcome) before.push({ what: "opening", clip: welcome });
+  else if (greeting && !Object.values(radio.langs).some(s => heard.includes(s.occasions?.[occasion]))) {
+    before.push({ what: "occasion", clip: greeting });
+  }
   else if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
   else if (of.out) before.push({ what: "out", clip: of.out });
   const add = (what, clip) => { if (clip) after.push({ what, clip }); };
   // The station at the first break (with a greeting), and when there is nothing else to say.
-  if (n === 0) {
-    if (!opened && !welcome) add("ident", says.hello?.[partOfDay(now.getHours())] || one(says.ident));
+  if (n === 0 || newSlot) {
+    if ((!opened || newSlot) && !welcome) add("ident", says.hello?.[part] || one(says.ident));
   }
   else if (due(cfg.radio_ident_every, n)) add("ident", one(says.ident));
   if (due(cfg.radio_time_every, n + 1)) add("time", says.time?.[timeClip(now)]);

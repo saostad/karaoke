@@ -14,7 +14,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from karaoke import radio, server, web
-from karaoke.config import FIELDS
+from karaoke.config import FIELDS, SettingsValidationError
 
 STATIC = Path(__file__).resolve().parent.parent / "karaoke" / "static"
 
@@ -248,6 +248,115 @@ def test_the_time_to_five_minutes():
     node_data = [[0, 2], [0, 4], [11, 58], [13, 33], [23, 59]]
     run = code.replace("data.map", "data.times.map")
     assert js(run, times=node_data) == ["12:00", "12:05", "12:00", "1:35", "12:00"]
+
+
+def test_greetings_are_optional_bilingual_recordings(service):
+    plan = radio.plan(service)
+    for lang in ("fa", "en"):
+        greetings = plan.langs[lang]["occasions"]
+        assert set(greetings) == {"yalda", "nowruz", "suri", "sizdah"}
+        assert all(plan.clips[file].lang == lang for file in greetings.values())
+        assert ("یلدا" if lang == "fa" else "Yalda") in plan.clips[greetings["yalda"]].text
+    assert not any(x["occasions"] for x in radio.manifest(service)["langs"].values())
+    service.settings.update({"radio_occasions": False})
+    assert not any(x["occasions"] for x in radio.plan(service).langs.values())
+
+
+def test_station_opening_and_hourly_welcome_share_one_recording(quick, monkeypatch):
+    quick.settings.update({"radio_opening": True, "radio_language": "Persian"})
+    monkeypatch.setattr(radio, "general", lambda *_: {"hello": {"morning": "صبح بخیر."}})
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.tick()
+    assert voice.said.count("صبح بخیر.") == 1
+    clips = radio.manifest(quick)["langs"]["fa"]
+    assert sf.info(quick.radio_dir / clips["hello"]["morning"]).channels == 1
+    assert sf.info(quick.radio_dir / clips["openings"]["morning"]).channels == 2
+
+
+def test_all_players_use_the_same_music_and_welcome_for_each_hour(service):
+    fixture = json.loads(Path(__file__).with_name("radio_schedule.json").read_text("utf-8"))
+    moods = {str(i): {"e": i, "t": 70 + i, "r": i} for i in range(12)}
+    assert radio.schedule(service.settings, moods) == fixture["schedule"]
+    p = radio.plan(service)
+    for lang in ("fa", "en"):
+        for part in radio.PARTS:
+            speech = p.clips[p.langs[lang]["openings"][part]]
+            assert speech.opening and speech.text == p.clips[p.langs[lang]["hello"][part]].text
+            assert p.takes[p.langs[lang]["openings"][part]] == p.takes[p.langs[lang]["hello"][part]]
+    assert js("""
+      const songs = Array.from({length:12}, (_, i) => ({id:String(i)}));
+      const openings = Object.fromEntries(data.schedule.map(s => [s.part, s.part]));
+      const station = {...data, on:true, langs:{fa:{openings,hello:openings}},
+                       messages:[], songs:{a:{lang:"fa"}}};
+      return data.hours.map(hour => {
+        const slot = radio.radioSlot(station, hour);
+        const hello = radio.breakClips({n:1, song:"a", radio:station, cfg:radio.DEFAULTS,
+            opened:true, newSlot:true, now:new Date(2026, 0, 1, hour)});
+        return [radio.openingClip(station,"a",hour), radio.radioPool(slot,songs).map(s=>s.id),
+                hello.map(c=>c.clip)];
+      });
+    """, **fixture) == [[s["part"], s["ids"], [s["part"]]]
+                        for i in fixture["expected"] for s in [fixture["schedule"][i]]]
+    for invalid in ["1=20", "1=30, 2=20, 1=50, 18=60, 21=20", "2=101, 5=10, 7=10, 8=5, 24=10"]:
+        with pytest.raises(SettingsValidationError):
+            service.settings.update({"radio_schedule": invalid})
+    service.settings.update({"radio_schedule": "6=0,10=50,14=80,18=60,20=90",
+                             "radio_pool_percent": 50})
+    first = radio.schedule(service.settings, moods)[0]
+    assert first["hour"] == 6 and first["ids"] == list("012345")
+
+
+def test_radio_retunes_in_place_and_keeps_the_announced_order():
+    app = (STATIC / "app.js").read_text("utf-8")
+    mix = app[app.index("let mixing ="):app.index("function startMix(")]
+    result = js("""
+      const {radioPool, radioSlot} = radio;
+      const {djQueue} = await import(data.home);
+      const TV = true, PHONE_APP = false, activePlayer = null, recentIds = () => ["old"];
+      const values = {dj_variety: 2, dj_artist_gap: 1};
+      const getSettings = async () => ({values}), radioOn = () => true;
+      const session = {}, sessionSet = (key,value) => session[key] = value;
+      const sessionGet = key => session[key] ?? null;
+      let orderRevision = 0, order;
+      const saveOrder = ids => { order = ids; orderRevision++; };
+      const startMix = songs => saveOrder(songs.map(s => s.id));
+      const songs = ["old","a","b","c","d","excluded"].map(id=>({id,status:"ready"}));
+      const moods = Object.fromEntries(songs.map(({id}) =>
+        [id,{e:50,t:90,r:50,p:50,h:50,b:50,v:50}]));
+      const station = {schedule:[{hour:0,part:"morning",ids:["a","b"]}]};
+      const api = async path => path === "/api/radio" ? station : {moods,songs};
+      const report = e => {throw e;};
+      """ + mix + """
+      await playMix("radio", songs.slice(0,-1), songs);
+      const first = [...order].sort(), playing = order[0];
+      station.schedule = [{hour:0,part:"noon",ids:["c","d","excluded"]}];
+      await tuneRadio(playing,station,values);
+      await tuneRadio(playing,station,values);
+      return [first, order[0] === playing, order.slice(1).sort(), orderRevision, session.radioSlot];
+    """, home=(STATIC / "home.js").as_uri())
+    assert result == [["a", "b"], True, ["c", "d"], 2, "noon"]
+
+
+def test_local_iranian_calendar_and_one_greeting_even_when_the_language_changes():
+    result = js("""
+      const dates = ["2026-12-20", "2026-12-21", "2026-12-22", "2027-03-21", "2027-04-02",
+                     "2027-03-16", "2024-03-12", "2024-03-19", "2025-03-18"];
+      const station = data.station;
+      station.langs.fa.occasions = {yalda:"fa-yalda"};
+      station.langs.en.occasions = {yalda:"en-yalda"};
+      station.songs.a.stories = [{clip:"story"}];
+      const play = (song, heard, occasion = "yalda") => radio.breakClips({
+        n:0, opened:true, song, next:"b", radio:station, heard, occasion,
+        cfg:{...radio.DEFAULTS, radio_story_chance:100}
+      }).map(c => c.clip);
+      return [dates.map(d => radio.iranianOccasion(new Date(d + "T00:01:00"))),
+              play("a", []), play("b", ["fa-yalda"]), play("a", ["fa-yalda"]),
+              play("a", [], "nowruz")];
+    """, station=RADIO)
+    assert result == [[None, "yalda", None, "nowruz", "sizdah", "suri", "suri", None, "suri"],
+                      ["fa-yalda", "b-next"], ["b-out", "b-next"], ["story", "b-next"],
+                      ["story", "b-next"]]
 
 
 RADIO = {"on": True, "chime": "chime", "messages": ["m1", "m2"],

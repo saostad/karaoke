@@ -105,7 +105,8 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     init {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                skipIntro = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                skipIntro = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
+                    (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || exo.currentPosition == 0L)
                 update()
                 skipTheIntro()
             }
@@ -119,6 +120,9 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
             ) {
+                // Don't override a listener's seek while the lyrics are still downloading.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                    oldPosition.mediaItemIndex == newPosition.mediaItemIndex) skipIntro = false
                 update()
             }
         })
@@ -154,7 +158,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         if (!skipIntro) return
         skipIntro = false
         val start = l.startMs()
-        if (start > 0 && exo.currentPosition < 2000) exo.seekTo(start)
+        if (start > exo.currentPosition) exo.seekTo(start)
     }
 
     private fun load(id: String?) {
@@ -162,9 +166,10 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         lyrics = null
         loading = id != null
         if (id == null || io.isShutdown) { loading = false; return }
+        val currentRules = rules()
         io.execute {
             val got = try {
-                songOf(id)?.let { Lyrics.of(it, rules()) }
+                songOf(id)?.let { Lyrics.of(it, currentRules) }
             } catch (e: Exception) {
                 // Shown: the car shows the song's name and "♪" instead of the words.
                 Log.w(LOG, "fallback: the song plays without lyrics, they can't be read (song=$id, fallback=true)", e)

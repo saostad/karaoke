@@ -227,7 +227,7 @@ def songs_files(svc: Service, progress: Callable[[int, int, str], None] = lambda
     for pic in sorted({x["picture"] for x in choices["singers"] if x.get("picture")}):
         files.append(File(pic.lstrip("/"), "image/jpeg",
                           path=svc.singer_picture_file(pic.rsplit("/", 1)[-1])))
-    said = radio.manifest(svc, ids)
+    said = radio.manifest(svc, ids, moods={s["id"]: s["mood"] for s in listed if "mood" in s})
     files += [File(f"radio/{name}", "audio/mpeg", path=svc.radio_dir / name)
               for name in sorted(set(radio.named(said)))]
     # Not the pictures and videos added on this computer.
@@ -419,7 +419,8 @@ def publish(svc: Service, site: Website,
 
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
-SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "web_background", "web_requests",
+SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_occasions", "radio_schedule",
+                 "radio_pool_percent", "web_background", "web_requests",
                  "web_requests_max", "web_request_text_max", "web_request_check_seconds",
                  "web_all_singer_pictures", "web_music_kbps", "web_voice_kbps")
 

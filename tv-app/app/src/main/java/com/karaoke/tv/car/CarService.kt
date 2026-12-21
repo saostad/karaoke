@@ -57,8 +57,13 @@ class CarService : MediaLibraryService() {
     private val prefs by lazy { getSharedPreferences("car", MODE_PRIVATE) }
     private val step by lazy { resources.getInteger(R.integer.car_singer_step) / 100f }
     private val djQueueSize by lazy { resources.getInteger(R.integer.car_dj_queue_size) }
-    private val djTopK by lazy { resources.getInteger(R.integer.car_dj_top_k) }
-    private val djArtistGap by lazy { resources.getInteger(R.integer.car_dj_artist_gap) }
+    private val djTopK get() = radioSetting("dj_variety", R.integer.car_dj_top_k)
+    private val djArtistGap get() = radioSetting("dj_artist_gap", R.integer.car_dj_artist_gap)
+
+    private fun radioSetting(key: String, resource: Int): Int {
+        val default = resources.getInteger(resource)
+        return if (radio.on) store.playerSettings.optInt(key, default) else default
+    }
     private val main = Handler(Looper.getMainLooper())
     private val asking = Executors.newSingleThreadExecutor() // the website's song list
     private var askedAt = 0L
@@ -142,7 +147,9 @@ class CarService : MediaLibraryService() {
             LyricCard(resources.getInteger(R.integer.car_card_px)),
             resources.getInteger(R.integer.car_lyrics_check_ms).toLong())
         radio = CarRadio(this, stems.player, store, player, HttpWeb(resources.getInteger(R.integer.car_connect_timeout_ms),
-            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android")) { session?.setMediaButtonPreferences(buttons()) }
+            resources.getInteger(R.integer.car_read_timeout_ms), "Karaoke-Android"), ::requeueForDj) {
+            session?.setMediaButtonPreferences(buttons())
+        }
         player.radio = radio
         session = MediaLibrarySession.Builder(this, player, Library())
             .setMediaButtonPreferences(buttons())
@@ -349,7 +356,8 @@ class CarService : MediaLibraryService() {
         val curId = p.currentMediaItem?.mediaId ?: return
         val all = playableSongs()
         val seed = all.firstOrNull { it.id == curId } ?: return
-        val upcoming = CarDj.djQueue(seed, all, recentIds(), count = djQueueSize,
+        val pool = if (radio.on) radio.songs(all) else all
+        val upcoming = CarDj.djQueue(seed, pool, recentIds(), count = djQueueSize,
             topK = djTopK, artistGap = djArtistGap, includeSeed = false)
         if (curIdx + 1 < p.mediaItemCount) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
         if (upcoming.isNotEmpty()) p.addMediaItems(upcoming.map { item(it) })
@@ -361,7 +369,7 @@ class CarService : MediaLibraryService() {
         val remaining = p.mediaItemCount - 1 - p.currentMediaItemIndex
         if (remaining >= 5 || p.mediaItemCount == 0) return
         val lastId = p.getMediaItemAt(p.mediaItemCount - 1).mediaId
-        val all = playableSongs()
+        val all = playableSongs().let { if (radio.on) radio.songs(it) else it }
         val seed = all.firstOrNull { it.id == lastId } ?: return
         val already = (maxOf(0, p.currentMediaItemIndex - 10) until p.mediaItemCount)
             .map { p.getMediaItemAt(it).mediaId }.toSet()
@@ -707,10 +715,11 @@ class CarService : MediaLibraryService() {
             if (all.isEmpty()) return null
             val list: List<Kept> = when {
                 id == CarBrowse.ACTION_RADIO -> {
-                    val curId = stems.player.currentMediaItem?.mediaId ?: prefs.getString(PREF_LAST_SONG, null)
-                    val seed = all.firstOrNull { it.id == curId } ?: all.random()
                     radioOn()
-                    CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                    val pool = radio.songs(all)
+                    val recent = recentIds()
+                    val seed = pool.filter { it.id !in recent }.randomOrNull() ?: pool.random()
+                    CarDj.djQueue(seed, pool, recent, count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
                 }
                 id == CarBrowse.ACTION_DJ -> {
                     djMode = true

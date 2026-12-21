@@ -1,0 +1,11 @@
+{
+  "schedule": [
+    {"part":"morning",   "hour":5,  "energy":90, "ids":["9","10","11"]},
+    {"part":"noon",      "hour":11, "energy":55, "ids":["5","6","7"]},
+    {"part":"afternoon", "hour":14, "energy":75, "ids":["7","8","9"]},
+    {"part":"evening",   "hour":18, "energy":40, "ids":["3","4","5"]},
+    {"part":"night",     "hour":21, "energy":10, "ids":["0","1","2"]}
+  ],
+  "hours": [0, 4, 5, 8, 9, 11, 12, 14, 16, 17, 18, 19, 21, 22, 23],
+  "expected": [4, 4, 0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4]
+}

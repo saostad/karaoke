@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.random.Random
 
-/** One sound of a break: what it is ("out", "story", "ident", "time", "weather", "message", "next",
+/** One sound of a break: what it is ("out", "story", "occasion", "ident", "time", "weather", "message", "next",
  *  "chime") and its file on the website (radio/<clip>). */
 data class RadioClip(val what: String, val clip: String)
 
@@ -17,7 +17,25 @@ data class RadioSays(
     val temp: Map<String, String> = emptyMap(), // "-3", "21"
     val next: List<String> = emptyList(),
     val opening: String? = null,
+    val occasions: Map<String, String> = emptyMap(),
+    val openings: Map<String, String> = emptyMap(),
 )
+
+/** The same five local start hours and pools as the browser, computed by radio.schedule. */
+data class RadioSlot(val part: String, val hour: Int, val ids: Set<String>) {
+    fun pool(songs: List<Kept>) = songs.filter { it.id in ids }
+
+    companion object {
+        fun read(slots: JSONArray?): List<RadioSlot> = List(slots?.length() ?: 0) { i ->
+            val slot = slots!!.getJSONObject(i)
+            val ids = slot.getJSONArray("ids")
+            RadioSlot(slot.getString("part"), slot.getInt("hour"),
+                (0 until ids.length()).map { ids.getString(it) }.toSet())
+        }
+
+        fun at(slots: List<RadioSlot>, hour: Int) = slots.lastOrNull { it.hour <= hour } ?: slots.lastOrNull()
+    }
+}
 
 /** A song's own sentences: its language, the one after it ("that was …") and before it ("now, …"). */
 data class RadioSong(val lang: String = "", val out: String = "", val next: String = "",
@@ -33,8 +51,10 @@ data class RadioManifest(
     val songs: Map<String, RadioSong> = emptyMap(),
     val beds: List<String> = emptyList(),
 ) {
-    fun opening(song: String): String? =
-        (langs[songs[song]?.lang] ?: langs.values.firstOrNull())?.opening
+    fun opening(song: String, part: String? = null): String? {
+        val says = langs[songs[song]?.lang] ?: langs.values.firstOrNull() ?: return null
+        return says.openings[part] ?: says.opening
+    }
 
     fun bed(n: Int): String? = if (beds.isEmpty()) null else beds[n % beds.size]
 
@@ -56,7 +76,8 @@ data class RadioManifest(
                     RadioSays(list(s.optJSONArray("ident")), map(s.optJSONObject("hello")),
                         map(s.optJSONObject("time")), map(s.optJSONObject("sky")),
                         map(s.optJSONObject("temp")), list(s.optJSONArray("next")),
-                        list(s.optJSONArray("opening")).firstOrNull())
+                        list(s.optJSONArray("opening")).firstOrNull(), map(s.optJSONObject("occasions")),
+                        map(s.optJSONObject("openings")))
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
@@ -152,7 +173,8 @@ object RadioPlan {
     /** The clips between [song] and [next] (ids), one after another. n: the breaks so far, from 0. */
     fun clips(n: Int, song: String, next: String?, radio: RadioManifest, rules: RadioRules,
               hour: Int, minute: Int, weather: RadioWeather? = null, random: Random = Random.Default,
-              heard: Set<String> = emptySet(), opened: Boolean = false): List<RadioClip> {
+              heard: Set<String> = emptySet(), opened: Boolean = false, occasion: String? = null,
+              part: String? = null, newSlot: Boolean = false): List<RadioClip> {
         val of = radio.songs[song] ?: RadioSong()
         val to = next?.let { radio.songs[it] } ?: RadioSong()
         val says = radio.langs[of.lang] ?: radio.langs.values.firstOrNull()
@@ -161,13 +183,18 @@ object RadioPlan {
         val before = mutableListOf<RadioClip>()
         val after = mutableListOf<RadioClip>()
         val stories = of.stories.filterNot(heard::contains)
-        if (stories.isNotEmpty() && random.nextInt(100) < rules.storyChance) {
+        val greeting = occasion?.let { key ->
+            says.occasions[key]?.takeUnless { radio.langs.values.any { it.occasions[key] in heard } }
+        }
+        if (greeting != null) {
+            before += RadioClip("occasion", greeting)
+        } else if (stories.isNotEmpty() && random.nextInt(100) < rules.storyChance) {
             before += RadioClip("story", stories.random(random))
         } else if (of.out.isNotEmpty()) before += RadioClip("out", of.out)
         fun add(what: String, clip: String?) { if (!clip.isNullOrEmpty()) after += RadioClip(what, clip) }
         // The station at the first break (with a greeting), and when there is nothing else to say.
-        if (n == 0) {
-            if (!opened) add("ident", says.hello[partOfDay(hour)] ?: one(says.ident))
+        if (n == 0 || newSlot) {
+            if (!opened || newSlot) add("ident", says.hello[part ?: partOfDay(hour)] ?: one(says.ident))
         } else if (due(rules.identEvery, n)) add("ident", one(says.ident))
         if (due(rules.timeEvery, n + 1)) add("time", says.time[timeClip(hour, minute)])
         if (weather != null && due(rules.weatherEvery, n + 1)) {

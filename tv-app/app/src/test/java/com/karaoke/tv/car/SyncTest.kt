@@ -82,6 +82,47 @@ class SyncTest {
         assertEquals("https://new.example", store.site)
     }
 
+    @Test fun carUsesTheSameSlotsSongsAndGreetingsAsTheOtherPlayers() {
+        val fixture = org.json.JSONObject(File("../../tests/radio_schedule.json").readText())
+        val slots = fixture.getJSONArray("schedule")
+        val greetings = org.json.JSONObject()
+        for (i in 0 until slots.length()) {
+            val part = slots.getJSONObject(i).getString("part")
+            greetings.put(part, part)
+        }
+        val radio = org.json.JSONObject("""{"on":true,"langs":{"fa":{"openings":$greetings,"hello":$greetings}}}""")
+            .put("schedule", slots)
+        val listed = (0 until 12).map { org.json.JSONObject().put("id", it.toString()) }
+        site.files["/catalog.json"] = org.json.JSONObject().put("songs", org.json.JSONArray(listed))
+            .put("radio", radio).toString()
+        assertTrue(sync.refresh(SITE))
+        val saved = Store(root)
+        val schedule = saved.radioSchedule()
+        val station = RadioManifest.from(radio)
+        val hours = fixture.getJSONArray("hours")
+        for (i in 0 until hours.length()) {
+            val hour = hours.getInt(i)
+            val slot = RadioSlot.at(schedule, hour)!!
+            val expected = slots.getJSONObject(fixture.getJSONArray("expected").getInt(i))
+            val part = expected.getString("part")
+            assertEquals(part, station.opening("a", slot.part))
+            assertEquals(expected.getJSONArray("ids").toString(),
+                org.json.JSONArray(slot.pool(saved.library()).map { it.id }).toString())
+            assertEquals(listOf(part), RadioPlan.clips(1, "a", null, station, RadioRules(), hour, 0,
+                opened = true, part = slot.part, newSlot = true).map { it.clip })
+        }
+    }
+
+    @Test fun carRestoresMissingRadioCatalogEvenWhenTheSongListIsUnchanged() {
+        site.files["/catalog.json"] = """{"songs":[],"radio":{"on":true,"langs":{"fa":{"next":["intro"]}}}}"""
+        assertTrue(sync.refresh(SITE))
+        assertTrue(store.catalog()!!.delete())
+        assertTrue(sync.refresh(SITE))
+        assertEquals("/catalog.json -", site.asked.last())
+        assertEquals(site.files["/catalog.json"], store.catalog()!!.readText())
+        assertFalse(sync.refresh(SITE))
+    }
+
     @Test fun aMissingArtistDoesNotBecomeAnArtistNamedNullOnDownloadedSongs() {
         store.saved("ab12", "Song", "null", 60.0, emptyMap())
         site.files["/catalog.json"] = """{"songs":[{"id":"ab12","title":"Song","artist":null}]}"""

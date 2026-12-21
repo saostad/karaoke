@@ -2,11 +2,14 @@ package com.karaoke.tv.car
 
 import android.content.ComponentName
 import android.content.Context
+import android.icu.util.Calendar
+import android.icu.util.ULocale
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.session.MediaBrowser
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
@@ -14,7 +17,9 @@ import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
@@ -37,6 +42,7 @@ class CarServiceTest {
     private val thread = HandlerThread("browser").apply { start() }
     private val handler = Handler(thread.looper)
     private lateinit var browser: MediaBrowser
+    private val radioFile = File(context.cacheDir, "radio/${UUID.randomUUID().toString().replace("-", "").take(16)}.mp3")
 
     /** Runs on the browser's thread (Media3 controllers are used from their own looper). */
     private fun <T> on(block: () -> T): T = FutureTask(Callable(block)).also { handler.post(it) }.get(10, TimeUnit.SECONDS)
@@ -64,6 +70,7 @@ class CarServiceTest {
     @After fun tearDown() {
         on { browser.stop(); browser.clearMediaItems(); browser.release() }
         thread.quitSafely()
+        radioFile.delete()
         root.deleteRecursively()
         context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().clear().commit()
     }
@@ -126,25 +133,83 @@ class CarServiceTest {
         assertEquals("bb22", on { browser.currentMediaItem?.mediaId })
     }
 
-    /** Even with an early last lyric and a legacy delay, wait for all six seconds. */
-    @Test fun theRadioSpeaksBetweenTheSongs() {
+    private fun startRadio(shorten: Boolean = false, scheduled: Boolean = false) {
         val store = Store(root)
         val site = "https://karaoke.example.com"
-        store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio").put("radio_talk_after", 0.2))
+        store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio")
+            .put("radio_talk_after", 0.2).put("radio_skip_intro", shorten).put("skip_intro_seconds", 1.0))
+        if (shorten) for (song in store.songs()) {
+            File(song.dir, "song.json").writeText(lyrics(Triple(4.0, 5.0, "First word")).toString())
+        }
         // A sentence after each song, kept on the phone already (the website can't be reached here).
-        val clips = File(context.cacheDir, "radio").apply { mkdirs() }
-        for (name in listOf("0000000000000a11.mp3", "0000000000000b22.mp3")) assets.open("vocals.mp3").use { i -> File(clips, name).outputStream().use { i.copyTo(it) } }
+        radioFile.parentFile!!.mkdirs()
+        assets.open("vocals.mp3").use { i -> radioFile.outputStream().use { i.copyTo(it) } }
         val radio = JSONObject("""{"on": true, "chime": null, "messages": [], "langs": {"en": {"ident": [], "hello": {}, "time": {},
-            "sky": {}, "temp": {}, "next": []}}, "songs": {"aa11": {"lang": "en", "out": "0000000000000a11.mp3"},
-            "bb22": {"lang": "en", "out": "0000000000000b22.mp3"}}}""")
-        val listed = listOf(Listed("aa11", "La Prueba", "Prueba", 6.0), Listed("bb22", "Segunda", "Prueba", 6.0))
-        store.setListed(site, "\"1\"", listed, JSONObject().put("songs", org.json.JSONArray(listed.map { it.toJson() })).put("radio", radio).toString().toByteArray())
+            "sky": {}, "temp": {}, "next": []}}, "songs": {"aa11": {"lang": "en", "out": "${radioFile.name}"},
+            "bb22": {"lang": "en", "out": "${radioFile.name}"}}}""")
+        val listed = mutableListOf(Listed("aa11", "La Prueba", "Prueba", 6.0), Listed("bb22", "Segunda", "Prueba", 6.0))
+        if (scheduled) {
+            radio.put("schedule", org.json.JSONArray("""[{"hour":0,"part":"night","ids":["aa11","bb22"]}]"""))
+            radio.getJSONObject("langs").getJSONObject("en").put("openings", JSONObject().put("night", radioFile.name))
+            listed.add(Listed("cc33", "Outside this time slot", "Prueba", 6.0))
+        }
+        val raw = JSONObject().put("songs", org.json.JSONArray(listed.map { it.toJson() })).put("radio", radio)
+        store.setListed(site, "\"1\"", listed, raw.toString().toByteArray(), radio.optJSONArray("schedule"))
 
         val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
         val tile = home.single { it.mediaId == CarBrowse.ACTION_RADIO }
         assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
         on { browser.setMediaItem(MediaItem.Builder().setMediaId(CarBrowse.ACTION_RADIO).build()); browser.prepare(); browser.play() }
-        Thread.sleep(500)
+        if (scheduled) {
+            awaitPlayer("the time-specific opening was missing") { isPlaying && currentMediaItem?.mediaId == CarRadio.OPENING_ID }
+            on { browser.seekToNext() }
+        }
+        awaitPlayer("radio did not start") { isPlaying && currentMediaItem?.mediaId in listOf("aa11", "bb22") }
+    }
+
+    private fun awaitPlayer(message: String, ready: MediaBrowser.() -> Boolean) {
+        val reached = CountDownLatch(1)
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (browser.ready()) reached.countDown()
+            }
+        }
+        on { browser.addListener(listener); if (browser.ready()) reached.countDown() }
+        try {
+            assertTrue(message, reached.await(10, TimeUnit.SECONDS))
+        } finally { on { browser.removeListener(listener) } }
+    }
+
+    @Test fun nextKeepsRadioAndResumesAfterSkippingThePresenter() {
+        startRadio(shorten = true, scheduled = true)
+        fun awaitSong(index: Int) {
+            awaitPlayer("song $index did not play from its shortened intro") {
+                currentMediaItemIndex == index && isPlaying && currentPosition >= 3000 &&
+                    mediaMetadata.title.toString() != "● Dorna Radio"
+            }
+            assertTrue(on { browser.mediaButtonPreferences.any { it.displayName == "Dorna Radio: On" } })
+            assertTrue(on { (0 until browser.mediaItemCount).none { browser.getMediaItemAt(it).mediaId == "cc33" } })
+        }
+        fun awaitPresenter(index: Int) {
+            awaitPlayer("no presenter at the end of song $index") {
+                currentMediaItemIndex == index && mediaMetadata.title.toString() == "● Dorna Radio" && playWhenReady
+            }
+        }
+        awaitSong(1)
+        on { browser.seekToNext() }
+        awaitSong(2)
+        on { browser.seekToNextMediaItem() }
+        awaitSong(3)
+        assertEquals(0, context.getSharedPreferences("car", Context.MODE_PRIVATE).getInt("radio_breaks", -1))
+        awaitPresenter(3)
+        on { browser.seekToNext() }
+        awaitSong(4)
+        awaitPresenter(4)
+    }
+
+    /** Even with an early last lyric and a legacy delay, wait for all six seconds. */
+    @Test fun theRadioSpeaksBetweenTheSongs() {
+        startRadio()
         val first = on { browser.currentMediaItem?.mediaId }
         assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.contains("Dorna Radio: On"))
         val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
@@ -172,5 +237,25 @@ class CarServiceTest {
         on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare() }
         Thread.sleep(500)
         assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.none { it.endsWith(": On") && it.startsWith("Dorna") })
+    }
+}
+
+@RunWith(AndroidJUnit4::class)
+class RadioCalendarTest {
+    @Test fun usesLocalPersianDaysAndTheEveOfTheLastWednesday() {
+        val date = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
+        fun on(year: Int, month: Int, day: Int): String? {
+            date.time = java.util.GregorianCalendar(year, month - 1, day, 0, 1).time
+            return CarRadio.iranianOccasion(date)
+        }
+        assertEquals(null, on(2026, 12, 20))
+        assertEquals("yalda", on(2026, 12, 21))
+        assertEquals(null, on(2026, 12, 22))
+        assertEquals("nowruz", on(2027, 3, 21))
+        assertEquals("sizdah", on(2027, 4, 2))
+        assertEquals("suri", on(2027, 3, 16))
+        assertEquals("suri", on(2024, 3, 12))
+        assertEquals(null, on(2024, 3, 19)) // Nowruz itself is Wednesday
+        assertEquals("suri", on(2025, 3, 18))
     }
 }

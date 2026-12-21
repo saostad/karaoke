@@ -26,6 +26,20 @@ class RadioPlanTest {
         assertEquals(listOf("a-out", "fa-hello", "b-next"), said(0, rules = RadioRules(chime = false)))
     }
 
+    @Test fun aGreetingReplacesOneStoryAndDoesNotRepeatInAnotherLanguage() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,
+            "langs":{"fa":{"occasions":{"yalda":"fa-y"}},"en":{"occasions":{"yalda":"en-y"}}},
+            "songs":{"a":{"lang":"fa","stories":[{"clip":"story"}]},
+                     "b":{"lang":"en","out":"b-out","next":"b-next"}}}"""))
+        fun play(song: String, heard: Set<String>, occasion: String? = "yalda") =
+            RadioPlan.clips(0, song, "b", station, RadioRules(storyChance = 100), 9, 0,
+                heard = heard, opened = true, occasion = occasion).map { it.clip }
+        assertEquals(listOf("fa-y", "b-next"), play("a", emptySet()))
+        assertEquals(listOf("b-out", "b-next"), play("b", setOf("fa-y")))
+        assertEquals(listOf("story", "b-next"), play("a", setOf("fa-y")))
+        assertEquals(listOf("story", "b-next"), play("a", emptySet(), null))
+    }
+
     @Test fun songsWithoutNamesStillHearTheStation() {
         assertEquals(listOf("chime", "fa-id", "fa-next"), said(1, song = "c", next = "c"))
     }

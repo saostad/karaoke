@@ -480,6 +480,15 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_name", "Station name", "Dorna Radio", "str", group="Radio"),
     Field("radio_name_fa", "Station name in Persian", "رادیو دورنا", "str", group="Radio"),
     Field("radio_opening", "Play the station intro", True, "bool", group="Radio"),
+    Field("radio_occasions", "Iranian holiday greetings", True, "bool",
+          "Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri, once per radio session "
+          "on the listener’s local date.", group="Radio"),
+    Field("radio_schedule", "Local hour and music energy", "05=90, 11=55, 14=75, 18=40, 21=10",
+          "str", "Morning, noon, afternoon, evening and night in order. Each pair gives the "
+          "start hour (0–23) and energy (0 for calm to 100 for lively).", group="Radio"),
+    Field("radio_pool_percent", "Library per time of day (%)", 25, "int",
+          "Larger selections add variety. At 100% every song is eligible all day.",
+          min=1, max=100, group="Radio"),
     Field("radio_station_music", "Use station music between songs", True, "bool",
           "Turn off to use the previous song’s instrumental and optional chime.", group="Radio"),
     Field("radio_skip_intro", "Shorten long song intros on radio", False, "bool",
@@ -758,6 +767,16 @@ def data_dir() -> Path:
 
 def _coerce(field: Field, value: Any) -> Any:
     try:
+        if field.key == "radio_schedule":
+            pairs = [re.fullmatch(r"\s*(\d{1,2})\s*=\s*(\d{1,3})\s*", part)
+                     for part in str(value).split(",")]
+            slots = [(int(p[1]), int(p[2])) for p in pairs if p]
+            if (len(slots) != 5 or len(pairs) != len(slots)
+                    or [h for h, _ in slots] != sorted({h for h, _ in slots})
+                    or any(h > 23 or e > 100 for h, e in slots)):
+                raise SettingsError("Enter five increasing hours with energy from 0 to 100, "
+                                    f"for example {field.default}.")
+            return ", ".join(f"{h:02}={e}" for h, e in slots)
         if field.kind == "bool":
             if isinstance(value, str):
                 if value.lower() in ("true", "1", "yes", "on"):

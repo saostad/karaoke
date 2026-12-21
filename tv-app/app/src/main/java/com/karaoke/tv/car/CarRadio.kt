@@ -1,6 +1,8 @@
 package com.karaoke.tv.car
 
 import android.content.Context
+import android.icu.util.Calendar
+import android.icu.util.ULocale
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -21,7 +23,6 @@ import androidx.media3.exoplayer.source.SilenceMediaSource
 import com.karaoke.tv.R
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.Calendar
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -38,12 +39,13 @@ class CarRadio(
     private val store: Store,
     private val screen: LyricsPlayer,
     private val web: Web,
+    private val retune: () -> Unit,
     private val changed: () -> Unit, // on or off: the car's buttons show it
 ) : LyricsPlayer.Radio {
     private class Sound(val what: String, val file: File, val ms: Long)
 
     /** A break: what is said between this song and the next, loaded ahead. */
-    private class Plan(val n: Int, val song: String, val next: String?) {
+    private class Plan(val n: Int, val song: String, val next: String?, val part: String?) {
         var music: List<LongRange>? = null
         var theme: Sound? = null
         var ready = false
@@ -73,6 +75,9 @@ class CarRadio(
     private var voice: ExoPlayer? = null
     private var bed: ExoPlayer? = null
     private val heard = mutableSetOf<String>()
+    private var schedule = emptyList<RadioSlot>()
+    private var slot: RadioSlot? = null
+    private var greeted: String? = null
 
     val rules: RadioRules get() = RadioRules.from(store.playerSettings)
 
@@ -88,6 +93,9 @@ class CarRadio(
     init {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Next has already moved the queue. During a break only the song player
+                // was paused, so carry the listener's Play intent over to the new song.
+                val carryPlay = on && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && sounding()
                 if (talking != null) stopTalk()
                 plan = null; resume = null; endedWaiting = false
                 if (on) {
@@ -97,6 +105,7 @@ class CarRadio(
                         opened = true
                         screen.showOnAir(Shown(rules.name, "On air"))
                     } else if (opened && breaks == 0) screen.showOnAir(null)
+                    if (carryPlay) exo.play()
                 }
             }
 
@@ -111,9 +120,10 @@ class CarRadio(
     fun prepareOpening(song: String, ready: (MediaItem?) -> Unit) {
         val site = store.site
         val name = rules.name
+        val part = slot?.part
         io.execute {
             val item = try {
-                manifestNow().opening(song)?.let { key ->
+                manifestNow().opening(song, part)?.let { key ->
                     val file = clip(site, key)
                     require(length(file) > 0)
                     MediaItem.Builder().setMediaId(OPENING_ID).setUri(Uri.fromFile(file))
@@ -136,11 +146,25 @@ class CarRadio(
         opened = false
         told = false
         heard.clear()
+        schedule = store.radioSchedule()
+        slot = currentSlot()
+        greeted = slot?.part
         breaks = 0
         exo.pauseAtEndOfMediaItems = true // wait between songs for the presenter
         main.removeCallbacks(tick)
         main.post(tick)
         changed()
+    }
+
+    private fun currentSlot() = RadioSlot.at(schedule, Calendar.getInstance().get(Calendar.HOUR_OF_DAY))
+
+    fun songs(all: List<Kept>): List<Kept> {
+        val current = slot ?: return all
+        val pool = current.pool(all)
+        if (pool.size >= 2 || pool.size == all.size) return pool
+        Log.w(LOG, "Too few scheduled songs, using the library (fallback=true, part=${current.part})")
+        tell("Too few songs for this time of day. Mixing the full library.")
+        return all
     }
 
     fun stop() {
@@ -168,16 +192,22 @@ class CarRadio(
         set(value) { prefs.edit().putInt(PREF_BREAKS, value).apply() }
 
     // ---------- LyricsPlayer.Radio: Play and Pause while only the presenter speaks ----------
-    override fun sounding() = talking != null
+    override fun sounding() = talking != null || endedWaiting
 
     override fun setPlay(play: Boolean): Boolean {
         if (!on) return false
-        val t = talking
-        if (!play && t != null) { stopTalk(); resume = t.plan; return true }
+        if (sounding()) {
+            if (!play) {
+                resume = plan
+                endedWaiting = false
+                if (talking != null) stopTalk()
+            }
+            return true
+        }
         val r = resume
         if (play && r != null) {
             resume = null
-            if (!startTalk(r)) go(r)
+            present(r)
             return true
         }
         return false
@@ -191,17 +221,33 @@ class CarRadio(
             bed?.volume = t.mix.gain(v.currentMediaItemIndex, v.currentPosition)
             return
         }
-        if (plan != null || !exo.isPlaying || exo.currentMediaItem == null ||
+        if (!exo.isPlaying || exo.currentMediaItem == null ||
             exo.currentMediaItem?.mediaId == OPENING_ID) return
+        updateSlot()
+        if (plan != null) return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         if (exo.currentPosition >= duration - rules.preloadMs) plan = planBreak()
     }
 
     /** Only Media3's end-of-item event allows a prepared break to play. */
     private fun ended() {
-        if (talking != null) return
-        val p = plan ?: planBreak().also { plan = it }
-        if (p.ready) { if (!startTalk(p)) go(p) } else endedWaiting = true
+        if (sounding()) return
+        updateSlot()
+        present(plan ?: planBreak().also { plan = it })
+    }
+
+    private fun updateSlot() {
+        val current = currentSlot()
+        if (current == slot) return
+        slot = current
+        plan = null
+        retune()
+    }
+
+    private fun present(p: Plan) {
+        endedWaiting = !p.ready
+        if (endedWaiting) screen.changed()
+        else if (!startTalk(p)) go(p)
     }
 
     /** After the song, play the station theme or a separate instrumental excerpt. */
@@ -269,7 +315,8 @@ class CarRadio(
         }
         val t = Talk(p, mix)
         talking = t
-        p.sounds.firstOrNull { it.what == "story" }?.let { heard.add(it.file.name) }
+        greeted = p.part
+        p.sounds.firstOrNull { it.what == "story" || it.what == "occasion" }?.let { heard.add(it.file.name) }
         main.removeCallbacks(clearNotice)
         screen.showOnAir(Shown("● ${rules.name}", "Next: " + listOf(next.title, next.artist).filter { it.isNotBlank() }.joinToString(" · ")))
         screen.changed()
@@ -313,10 +360,10 @@ class CarRadio(
 
     // ---------- what is said: loaded ahead, off the car's thread ----------
     private fun planBreak(): Plan {
-        val index = exo.currentMediaItemIndex
         val song = exo.currentMediaItem?.mediaId.orEmpty()
-        val next = if (exo.hasNextMediaItem()) exo.getMediaItemAt(index + 1).mediaId else null
-        val p = Plan(breaks, song, next)
+        val next = if (exo.hasNextMediaItem()) exo.getMediaItemAt(exo.nextMediaItemIndex).mediaId else null
+        val p = Plan(breaks, song, next, slot?.part)
+        val newSlot = p.part != greeted
         val alreadyHeard = heard.toSet()
         val playedOpening = opened
         val rules = rules
@@ -337,9 +384,11 @@ class CarRadio(
                     weatherLeftOut = true
                     null
                 } else null
-                val now = Calendar.getInstance()
+                val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
-                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), weather, heard = alreadyHeard, opened = playedOpening)
+                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), weather,
+                    heard = alreadyHeard, opened = playedOpening, occasion = iranianOccasion(now),
+                    part = p.part, newSlot = newSlot)
                 if (said.isEmpty()) throw CarError("the presenter's voice isn't ready yet")
                 radio.bed(p.n)?.let { key ->
                     try {
@@ -356,17 +405,15 @@ class CarRadio(
                 }
             } catch (e: Exception) {
                 Log.w(LOG, "fallback: the radio goes on without its presenter (song=$song, fallback=true): ${e.message}")
-                main.post { tell("No presenter now: ${(e as? CarError)?.message ?: "the web player can't be reached"}.") }
+                main.post { if (plan === p) tell("No presenter now: ${(e as? CarError)?.message ?: "the web player can't be reached"}.") }
                 emptyList()
             }
             main.post {
+                if (plan !== p) return@post // a skipped song's download finished late
                 p.sounds = sounds
                 p.ready = true
                 if (weatherLeftOut) tell("The radio couldn't get the weather, so it leaves it out.")
-                if (plan === p && endedWaiting) {
-                    endedWaiting = false
-                    if (!startTalk(p)) go(p)
-                }
+                if (endedWaiting) present(p)
             }
         }
         return p
@@ -415,6 +462,21 @@ class CarRadio(
     }
 
     companion object {
+        /** Local Solar Hijri date, matching static/radio.js. Suri is the eve of
+         * the last Wednesday in Esfand, including years when Nowruz is a Wednesday. */
+        internal fun iranianOccasion(date: Calendar): String? {
+            val month = date.get(Calendar.MONTH) + 1
+            val day = date.get(Calendar.DAY_OF_MONTH)
+            return when {
+                month == 9 && day == 30 -> "yalda"
+                month == 1 && day == 1 -> "nowruz"
+                month == 1 && day == 13 -> "sizdah"
+                month == 12 && date.get(Calendar.DAY_OF_WEEK) == Calendar.TUESDAY &&
+                    date.getActualMaximum(Calendar.DAY_OF_MONTH) - day in 1..7 -> "suri"
+                else -> null
+            }
+        }
+
         const val OPENING_ID = "radio-opening"
         private const val LOG = "KaraokeCar"
         private const val PREF_BREAKS = "radio_breaks"

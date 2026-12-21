@@ -24,6 +24,7 @@ import shutil
 import threading
 import urllib.error
 import urllib.request
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cache
@@ -127,13 +128,28 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                       f"اینجا {st} است. موسیقی، در تمام ساعت‌های شب و روز.",
                       f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
                       f"همراه ما باشید، با موسیقی، در {st}."],
-            "hello": {"morning": f"صبح شما بخیر. اینجا {st} است.",
-                      "noon": f"ظهر شما بخیر. به {st} گوش می‌دهید.",
-                      "afternoon": f"عصر شما بخیر. به {st} گوش می‌دهید.",
-                      "evening": f"شب شما بخیر. اینجا {st} است.",
-                      "night": f"اگر هنوز بیدارید، {st} همراه شماست."},
+            "hello": {
+                "morning": f"صبح بخیر. اینجا {st} است. امیدوارم روزی خوب و پرانرژی داشته باشید.",
+                "noon": f"سلام، ظهرِ شما به خیر. اینجا {st} است. امیدوارم روز خوبی داشته باشید.",
+                "afternoon": f"سلام به شما، عصر شما بخیر. با {st} همراهید. خسته نباشید.",
+                "evening": f"سلام، عصر شما به خیر. اینجا {st} است. "
+                           "امیدوارم امشب کنار عزیزانتان خوش بگذرد.",
+                "night": f"سلام، شب شما به خیر. اینجا {st} است. "
+                         "امیدوارم فردا روز خوبی داشته باشید.",
+            },
             "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
                      "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
+            "occasions": {
+                "yalda": "شب یلدا مبارک. امشب بلندترین شب سال است، "
+                         "اما پای قصه‌های مادربزرگ، همین شب هم زود می‌گذرد.",
+                "nowruz": "نوروزتان پیروز. از عطر سنبل تا صدای زنگ خانه، "
+                          "هر کدام نشانی از بهار است. امیدوارم امسال بیشتر به دیدن هم برویم.",
+                "sizdah": "سیزده به در مبارک. امروز که سفره را روی سبزه‌ها پهن می‌کنیم، "
+                          "جای یک ترانه هم کنار چای و خوراکی‌ها خالی است. این ترانه برای شما.",
+                "suri": "چهارشنبه‌سوری مبارک. قاشق‌زنی را یادتان هست؟ "
+                        "صدای قاشق و کاسه که از پشت در می‌آمد، "
+                        "همسایه‌ها با شیرینی به استقبال می‌رفتند.",
+            } if settings["radio_occasions"] else {},
             "time": {f"{h}:{m:02}": fa_time(h, m) for h, m in times},
             "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
@@ -146,12 +162,24 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
         "ident": [f"You're listening to {st}.", f"This is {st}. Music, twenty-four hours a day.",
                   f"You're with {st}, all day and all night.", f"Stay with us, here on {st}.",
                   f"{st}. The songs you love, one after another."],
-        "hello": {"morning": f"Good morning! This is {st}.",
-                  "noon": f"Good day to you. You're listening to {st}.",
-                  "afternoon": f"Good afternoon! You're listening to {st}.",
-                  "evening": f"Good evening! This is {st}.",
-                  "night": f"Still awake? So are we. This is {st}."},
+        "hello": {
+            "morning": f"Good morning! This is {st}. Here's to a bright, energetic day.",
+            "noon": f"It's lunchtime on {st}. Hope the rest of your day goes well.",
+            "afternoon": f"Good afternoon! Here's a little lift from {st} to see you through.",
+            "evening": f"Good evening! This is {st}. Enjoy your time with the people you love.",
+            "night": f"You're up late with {st}. Have a peaceful night and a bright tomorrow.",
+        },
         "next": ["Let's go on with the next song.", "And now, another song."],
+        "occasions": {
+            "yalda": "Happy Yalda! It's the longest night of the year, "
+                     "but when Grandma starts telling stories, even tonight flies by.",
+            "nowruz": "Happy Nowruz! The scent of hyacinths and a familiar knock at the door "
+                      "mean spring is here. May we see more of each other this year.",
+            "sizdah": "Happy Sizdah Bedar! On the thirteenth day of the new year, "
+                      "families take their picnics outdoors. Here's a song for your picnic.",
+            "suri": "Happy Chaharshanbe Suri! Neighbors once tapped spoons on bowls "
+                    "to ask for sweets.",
+        } if settings["radio_occasions"] else {},
         "time": {f"{h}:{m:02}": en_time(h, m) for h, m in times},
         "sky": {"clear-day": "It's sunny outside.", "clear-night": "The sky is clear tonight.",
                 "partly": "It's partly cloudy outside.", "cloudy": "It's cloudy outside.",
@@ -366,9 +394,12 @@ def plan(svc: Service, revision: str | None = None, *,
     gain, peak = mix or presenter_mix(s)
     out = Plan({CHIME: None}, {}, [], {})
 
-    def add(line: Line) -> str:
+    def add(line: Line, source: str | None = None) -> str:
         name = clip_name(line, s, revision)
-        if not line.opening:
+        if source:
+            name = hashlib.sha256(f"{name} {source}".encode()).hexdigest()[:16] + ".mp3"
+            out.takes[name] = source
+        elif not line.opening:
             take = name
             if gain:
                 key = f"{take} {gain} {peak}"
@@ -378,12 +409,17 @@ def plan(svc: Service, revision: str | None = None, *,
         return name
 
     for lang in {FOLLOW: ("fa", "en"), PERSIAN: ("fa",), ENGLISH: ("en",)}[s["radio_language"]]:
+        lines = general(lang, s)
         out.langs[lang] = {
             k: [add(Line(lang, t)) for t in v] if isinstance(v, list)
             else {at: add(Line(lang, t)) for at, t in v.items()}
-            for k, v in general(lang, s).items()}
+            for k, v in lines.items()}
         if s["radio_opening"]:
             out.langs[lang]["opening"] = [add(opening(lang, s))]
+            # The station theme and the transition use the exact same reading.
+            out.langs[lang]["openings"] = {
+                part: add(Line(lang, text, opening=True), out.takes[out.langs[lang]["hello"][part]])
+                for part, text in lines.get("hello", {}).items()}
     if s["radio_station_music"]:
         out.clips.update(dict.fromkeys(station_music()))
     out.messages = [add(m) for m in messages(s)]
@@ -424,12 +460,37 @@ def _spans(path: Path, stamp: tuple[int, int, int], percent: int) -> list[list[i
     return music_spans(path.read_bytes(), percent)
 
 
-def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
+def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
+    """Rank energy, beat strength and tempo separately so BPM can't dominate.
+    Every player receives the same eligible songs. Its DJ still spaces out artists."""
+    features = {key: sorted(m[key] for m in moods.values()) for key in ("e", "r", "t")}
+
+    def rank(sid: str) -> int:
+        # Midranks keep songs with identical measurements together.
+        return sum(bisect_left(values, moods[sid][k]) + bisect_right(values, moods[sid][k])
+                   for k, values in features.items())
+
+    ranked = sorted(moods, key=lambda sid: (rank(sid), sid))
+    count = min(len(ranked), max(2, round(len(ranked) * settings["radio_pool_percent"] / 100)))
+    slots = []
+    for part, pair in zip(PARTS, settings["radio_schedule"].split(","), strict=True):
+        hour, energy = map(int, pair.split("="))
+        center = (len(ranked) - 1) * energy / 100
+        start = max(0, min(len(ranked) - count, round(center - (count - 1) / 2)))
+        slots.append({"part": part, "hour": hour, "energy": energy,
+                      "ids": ranked[start:start + count]})
+    return slots
+
+
+def manifest(svc: Service, ids: set[str] | None = None, *,
+             moods: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
     """What static/radio.js needs: the clips there are (a sentence not spoken yet is left out).
     ids: only these songs."""
     if not svc.settings["radio_on"]:
         return {"on": False, "langs": {}, "messages": [], "songs": {}}
     p, have = plan(svc, mix=active_mix(svc)), made(svc)
+    if moods is None:
+        moods = {k: v for k, v in svc.moods().items() if ids is None or k in ids}
 
     def there(v: Any) -> Any:
         if isinstance(v, dict):
@@ -454,6 +515,7 @@ def manifest(svc: Service, ids: set[str] | None = None) -> dict[str, Any]:
 
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
+        "schedule": schedule(svc.settings, moods),
         "beds": there(station_music().keys()) if svc.settings["radio_station_music"] else [],
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
@@ -670,13 +732,17 @@ class Presenter:
             save(levelled(chime(), 44100) * 0.5, 44100, out)
             return
         try:
-            if take:
+            if line.opening:
+                if take:
+                    sound, rate = self._take(line, take)
+                else:
+                    sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
+                sound, rate = opening_mix(sound, rate, s)
+            else:
+                assert take is not None
                 sound, rate = self._take(line, take)
                 sound = presenter_gain(sound, *mix)
-            else:
-                sound, rate = sf.read(io.BytesIO(self.voice(line, s)), dtype="float32")
-                sound, rate = opening_mix(sound, rate, s)
-            save(sound, rate, out, peak=mix[1] if take and mix[0] > 0 else None)
+            save(sound, rate, out, peak=mix[1] if not line.opening and mix[0] > 0 else None)
         except sf.LibsndfileError as exc:
             log.error("Could not process radio audio", extra={"clip": name}, exc_info=True)
             raise VoiceError("Check the saved radio recordings and Smart Voices.") from exc

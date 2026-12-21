@@ -32,7 +32,8 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
      */
     fun refresh(site: String, forPhone: Boolean = false): Boolean {
         val out = ByteArrayOutputStream()
-        val had = store.listedEtag(site)?.takeUnless { forPhone && store.catalog() == null }
+        // Android Auto also needs the original catalog for the presenter's recordings.
+        val had = store.listedEtag(site)?.takeUnless { store.catalog() == null }
         val got = try {
             web.get("$site/catalog.json", had) { it.copyTo(out) }
         } catch (e: IOException) {
@@ -45,7 +46,11 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
         if (got.status == 404) throw CarError("${host(site)} has no songs yet, or it is not a Karaoke web player.")
         if (got.status != 200) throw CarError("${host(site)} answered with error ${got.status}. Try again later.")
         val catalog = try {
-            JSONObject(out.toString("UTF-8")).also { it.getJSONArray("songs") }
+            JSONObject(out.toString("UTF-8")).also {
+                it.getJSONArray("songs")
+                // Validate the station before replacing the playable offline catalog.
+                RadioSlot.read(it.optJSONObject("radio")?.optJSONArray("schedule"))
+            }
         } catch (e: JSONException) {
             throw CarError("${host(site)} is not a Karaoke web player.", e)
         }
@@ -56,7 +61,8 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
             // A phone refresh may finish after a different site was selected for Android Auto.
             if (forPhone && store.site != site) return false
             store.setSite(site, catalog.optJSONObject("settings"), ordered)
-            store.setListed(site, got.etag, listed, out.toByteArray())
+            store.setListed(site, got.etag, listed, out.toByteArray(),
+                catalog.optJSONObject("radio")?.optJSONArray("schedule"))
             val there = ordered.toSet()
             store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
         }

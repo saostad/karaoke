@@ -378,6 +378,17 @@ the time, the weather where you are and your own messages: Persian after a Persi
 after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
 name, the messages (one a line) and how often each thing is said are in Settings → Radio.
 
+The same schedule runs on the web, phone, TV and Android Auto. Each uses the listener's local
+time. The day starts with lively music at 05:00, eases off at 11:00, picks up at 14:00, then
+slows down at 18:00 and again at 21:00. The station greets you when you tune in and when the
+time period changes. Under **Settings → Radio**, adjust the start hours, energy and share of the
+library in each period. The station ranks songs by energy, beat strength and tempo. It also
+offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per session.
+
+**Next** skips straight to the next song. The presenter returns when that song finishes.
+**Shorten long song intros on radio** uses the lead time set in Display and leaves the entire
+ending intact.
+
 The voice is made on the computer by [Smart Voices](https://github.com/saostad/smart-voices),
 which has to run there with its Persian (Pocket) and English voices installed; that Persian
 voice is for non-commercial use. Every sentence is spoken once and kept in `~/Karaoke/radio`, so

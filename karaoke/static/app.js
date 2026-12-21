@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, openingClip, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -1442,7 +1442,34 @@ const mixesHtml = () => `<div class="home-mixes" role="group" aria-label="Quick 
   ["dj", "DJ Mix", "Songs in the mood of the one playing"], ["surprise", "Surprise me", "Songs you haven't sung lately"],
   ["shuffle", "Shuffle all", "All the songs, shuffled"], ["singers", "Pick a singer", "All the singers"],
 ].map(([id, name, hint]) => `<button class="mix-tile ${id}" data-mix="${id}" title="${hint}"><i>${icon({ surprise: "sparkle", singers: "mic" }[id] || id)}</i><span>${name}</span></button>`).join("")}</div>`;
-let mixing = false;
+let mixing = false, radioSchedule = null;
+function scheduledSongs(slot, songs) {
+  if (!slot) return songs;
+  const pool = radioPool(slot, songs);
+  if (pool.length >= 2 || pool.length === songs.length) return pool;
+  console.warn("[karaoke] too few scheduled songs, using the selection", { fallback: true, part: slot.part });
+  toast("Too few songs for this time of day. Mixing your whole selection.", "err");
+  return songs;
+}
+
+// A long session can cross a programme boundary. Keep the current track and
+// the listener's filters, and decide the queue before announcing the next song.
+async function tuneRadio(id, radio, cfg) {
+  radioSchedule = radio.schedule;
+  const slot = radioSlot(radio);
+  if (!slot || sessionGet("radioSlot") === slot.part) return;
+  const revision = orderRevision;
+  const [{ songs }, { moods }] = await Promise.all([api("/api/songs"), api("/api/moods")]);
+  if (!radioOn() || revision !== orderRevision) return;
+  const selection = new Set((sessionGet("radioSelection") || "").split(","));
+  const current = songs.find(s => s.id === id);
+  const pool = scheduledSongs(slot, songs.filter(s => s.status === "ready" && selection.has(s.id)));
+  if (!current || !pool.length) return;
+  const queue = djQueue(current, pool, { moods, recent: recentIds(), variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap });
+  saveOrder([id, ...queue.map(s => s.id)]);
+  sessionSet("radioSlot", slot.part);
+}
+
 async function playMix(kind, songs, all) {
   if (kind === "singers") { location.hash = "#/singers"; return; }
   if (mixing || !songs.length) return;
@@ -1451,17 +1478,29 @@ async function playMix(kind, songs, all) {
   try {
     const recent = recentIds();
     if (kind === "surprise" || kind === "shuffle") { startMix(kind === "surprise" ? surpriseQueue(songs, recent) : shuffleQueue(songs)); return; }
-    const [{ moods }, { values: cfg }] = await Promise.all([api("/api/moods"), getSettings()]);
+    const [{ moods }, { values: cfg }, station] = await Promise.all([
+      api("/api/moods"), getSettings(), kind === "radio" ? api("/api/radio") : null,
+    ]);
+    const slot = station && radioSlot(station);
+    const selection = songs.map(s => s.id);
+    if (slot) songs = scheduledSongs(slot, songs);
     const onAir = (fresh) => {
       if (kind !== "radio") return;
+      radioSchedule = station.schedule;
       sessionSet("radio", "0");
       sessionSet("radioOpening", fresh ? "pending" : "joining");
       sessionSet("radioQuiet", null);
       sessionSet("radioStories", null);
+      sessionSet("radioSlot", slot?.part || null);
+      sessionSet("radioGreeted", slot?.part || null);
+      sessionSet("radioSelection", selection.join(","));
       activePlayer?.showRadio();
     };
     const last = [activePlayer?.id, sessionGet("lastSung"), ...recent].find((id) => id && all.some((s) => s.id === id));
-    const seed = all.find((s) => s.id === last) || songs[Math.floor(Math.random() * songs.length)];
+    const fresh = slot ? songs.filter(s => !recent.includes(s.id) && s.id !== last) : [];
+    const choices = slot && fresh.length ? fresh : songs;
+    const continuing = activePlayer?.isPlaying() && activePlayer.id === last;
+    const seed = ((!slot || continuing) && all.find(s => s.id === last)) || choices[Math.floor(Math.random() * choices.length)];
     if (!moods[seed.id]) {
       console.warn("[karaoke] DJ Mix without the song's mood", { fallback: true, song: seed.id });
       toast("This song's mood isn't known yet, so DJ Mix goes by language and length.", "err");
@@ -1472,7 +1511,7 @@ async function playMix(kind, songs, all) {
       await autoplayOn();
       onAir();
       toast(!queue.length ? "There are no other songs to mix." : `${kind === "radio" ? cfg.radio_name || "Radio" : "DJ Mix"}: “${queue[0].title}” is next.`);
-    } else { startMix(last && queue.length ? queue : [seed, ...queue]); onAir(true); }
+    } else { startMix(!slot && last && queue.length ? queue : [seed, ...queue]); onAir(true); }
   } catch (e) { report(e, "Could not start the mix"); } finally { mixing = false; }
 }
 function startMix(songs) {
@@ -7828,6 +7867,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stopUpNext();
     leaving = true;
     try {
+      if (radioOn() && step > 0 && radioSchedule) await tuneRadio(id, { schedule: radioSchedule }, cfg);
       const next = await songAfter(id, step);
       if (next) goToTrack(next.id);
       else if (alive) toast("No other playable songs in this queue.");
@@ -7922,7 +7962,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const n = Number(sessionGet("radio")) || 0;
     const plan = { n, next: null, sounds: [], weather: null };
     plan.ready = (async () => {
-      const [next, radio] = await Promise.all([songAfter(id), api("/api/radio")]);
+      const radio = await api("/api/radio");
+      await tuneRadio(id, radio, cfg);
+      const next = await songAfter(id);
       plan.next = next;
       if (!next) return;
       if (weatherDue(n, cfg) && radio.on) {
@@ -7935,10 +7977,20 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (radio.songs[id]?.musicError && alive) toast("Music levels unavailable. Radio will use the song length.", "err");
       const heard = (sessionGet("radioStories") || "").split(",").filter(Boolean);
       const intro = sessionGet("radioOpening");
-      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: plan.weather, heard,
+      let occasion = null;
+      if (Object.values(radio.langs).some(s => Object.keys(s.occasions || {}).length)) {
+        try { occasion = iranianOccasion(new Date()); } catch (e) {
+          console.error("[karaoke] radio without holiday greetings", { fallback: true }, e);
+          if (alive) toast("Persian calendar unavailable. Radio will skip holiday greetings.", "err");
+        }
+      }
+      plan.part = radioSlot(radio)?.part;
+      plan.expired = () => plan.part !== radioSlot(radio)?.part;
+      const newSlot = !!plan.part && sessionGet("radioGreeted") !== plan.part;
+      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: plan.weather, heard, occasion, newSlot,
         opened: intro === "done", joining: intro === "joining" });
-      plan.story = clips.find((c) => c.what === "story");
-      if (plan.story) plan.heard = [...heard, plan.story.clip].join(",");
+      const feature = clips.find(c => c.what === "story" || c.what === "occasion");
+      if (feature) plan.heard = [...heard, feature.clip].join(",");
       if (!clips.length && radio.on) throw new Error("the presenter's voice isn't ready yet");
       const track = stationBed(radio, n);
       const theme = track && loadClip(track).catch((e) => {
@@ -8009,7 +8061,8 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     stage.append(mine.el);
     if (TV) { hideBar(); skip.focus(); }  // the remote's OK skips to the next song
     mine.stop = talk(player.ctx, plan.sounds, { to: player.lagNode, plan: timing, bed, done: go });
-    if (plan.story) sessionSet("radioStories", plan.heard);
+    if (plan.heard) sessionSet("radioStories", plan.heard);
+    if (plan.part) sessionSet("radioGreeted", plan.part);
     if (plan.opening) showPlaying();
     return true;
   }
@@ -8022,6 +8075,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   player.onended = async () => {
     if (talking) return;
     if (radioOn() && autoNext && !recorder?.ended() && !leaving && !panels().length) {
+      if (radioBreak?.expired?.()) radioBreak = null;
       try { if (await startTalk(radioBreak ||= planBreak())) return; } catch (e) { stopTalk(); report(e, "The radio presenter stopped"); }
     }
     queue.close();
