@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS backgrounds (
     created_at REAL NOT NULL
 );
 -- What the radio's presenter says (radio.py): a file in data_dir/radio, and who spoke it.
+CREATE TABLE IF NOT EXISTS bulletins (
+    start INTEGER PRIMARY KEY, expires INTEGER NOT NULL, state TEXT NOT NULL,
+    checked INTEGER NOT NULL, clip TEXT, detail TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS listener_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT UNIQUE NOT NULL,
+    received INTEGER NOT NULL, status TEXT NOT NULL, duration REAL NOT NULL,
+    approved INTEGER, clip TEXT, model TEXT, intro TEXT
+);
+CREATE TABLE IF NOT EXISTS radio_inbox (
+    source TEXT PRIMARY KEY, cursor INTEGER NOT NULL, username TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS radio_clips (
     name TEXT PRIMARY KEY,
     language TEXT NOT NULL,                  -- fa | en

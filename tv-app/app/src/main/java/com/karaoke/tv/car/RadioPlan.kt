@@ -50,6 +50,12 @@ data class RadioSong(val lang: String = "", val out: String = "", val next: Stri
                      val stories: List<String> = emptyList(), val music: List<LongRange>? = null,
                      val musicError: Boolean = false)
 
+data class RadioSegment(val what: String, val id: Long, val start: Long, val end: Long, val clip: String) {
+    val key get() = what + id
+    fun eligible(now: Long, heard: Set<String>, ahead: Long = 0) =
+        start <= now + ahead && now < end && key !in heard
+}
+
 /** The radio's sentences on the website (karaoke/radio.py manifest), as catalog.json lists them. */
 data class RadioManifest(
     val on: Boolean = false,
@@ -58,7 +64,15 @@ data class RadioManifest(
     val messages: List<String> = emptyList(),
     val songs: Map<String, RadioSong> = emptyMap(),
     val beds: List<String> = emptyList(),
+    val segments: List<RadioSegment> = emptyList(),
+    val listenerEvery: Int = 0,
 ) {
+    fun dueSegment(n: Int, now: Long, heard: Set<String>, ahead: Long = 0): RadioSegment? {
+        val available = segments.filter { it.eligible(now, heard, ahead) }
+        return available.firstOrNull { it.what == "news" } ?:
+            available.firstOrNull { it.what == "listener" && listenerEvery > 0 && (n + 1) % listenerEvery == 0 }
+    }
+
     fun opening(song: String, part: String? = null): String? {
         val says = langs[songs[song]?.lang] ?: langs.values.firstOrNull() ?: return null
         return says.openings[part] ?: says.opening
@@ -89,6 +103,16 @@ data class RadioManifest(
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
+                listenerEvery = o.optJSONObject("contact")?.optInt("every") ?: 0,
+                segments = o.optJSONArray("segments")?.let { a ->
+                    (0 until a.length()).mapNotNull { i ->
+                        val x = a.optJSONObject(i) ?: return@mapNotNull null
+                        RadioSegment(x.optString("what"), x.optLong("id"), x.optLong("start"),
+                            x.optLong("end"), x.optString("clip")).takeIf {
+                            it.id > 0 && it.start < it.end && it.clip.matches(Regex("[a-f0-9]{16}[.]mp3"))
+                        }
+                    }
+                }.orEmpty(),
                 songs = songs?.keys()?.asSequence()?.associateWith { k ->
                     val s = songs.getJSONObject(k)
                     val stories = s.optJSONArray("stories")

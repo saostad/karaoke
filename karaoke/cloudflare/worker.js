@@ -18,6 +18,7 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname === PUBLISH || url.pathname.startsWith(`${PUBLISH}/`)) return await publish(request, env, url);
+      if (url.pathname === "/voice-note") return await voiceNote(request, env);
       if (url.pathname === "/requests") return await ask(request, env);
       if (url.pathname === "/played") return await played(request, env);
       if (url.pathname === "/weather") return await weather(request, env, context);
@@ -94,12 +95,34 @@ async function publish(request, env, url) {
     let cursor;
     do {
       const page = await env.BUCKET.list({ cursor, limit: LIST_PAGE, include: ["customMetadata"] });
-      for (const o of page.objects) if (!o.key.startsWith(REQUESTS) && !o.key.startsWith(PLAYS)) files[o.key] = o.customMetadata?.md5 ?? null;
+      for (const o of page.objects) if (!o.key.startsWith(REQUESTS) && !o.key.startsWith(PLAYS) && !o.key.startsWith(VOICE)) files[o.key] = o.customMetadata?.md5 ?? null;
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     return Response.json({ files }, { headers: { "Cache-Control": "no-store" } });
   }
-  if (url.pathname === `${PUBLISH}/requests` && request.method === "GET") {
+  if (url.pathname === PUBLISH + "/voice" && request.method === "GET") {
+    const keys = (await listed(env, VOICE, LIST_PAGE)).map(o => o.key);
+    return Response.json({ keys }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (url.pathname.startsWith(PUBLISH + "/voice/")) {
+    const key = url.pathname.slice(PUBLISH.length + 1);
+    if (request.method === "GET" && VOICE_KEY.test(key)) {
+      const obj = await env.BUCKET.get(key);
+      if (!obj) return problem(404, "Voice note missing.");
+      const bytes = new Uint8Array(await obj.arrayBuffer());
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return Response.json({ audio: btoa(binary) }, { headers: { "Cache-Control": "private, no-store" } });
+    }
+    if (request.method === "POST" && key === "voice/delete") {
+      const data = await request.json();
+      if (!VOICE_KEY.test(data?.key)) return problem(400, "Invalid voice note ID.");
+      await env.BUCKET.delete(data.key);
+      return Response.json({ ok: true });
+    }
+    return problem(400, "Invalid voice inbox request.");
+  }
+  if (url.pathname === PUBLISH + "/requests" && request.method === "GET") {
     const requests = [];
     for (const o of await listed(env, REQUESTS, Infinity)) {
       try { requests.push(JSON.parse(o.customMetadata.request)); } catch (e) {
@@ -154,6 +177,31 @@ async function publish(request, env, url) {
     return Response.json({ key: saved.key, size: saved.size });
   }
   return problem(405, "GET /_publish, PUT /_publish/<path>, POST /_publish/delete, GET /_publish/requests, POST /_publish/requests/delete, GET /_publish/plays or POST /_publish/plays/delete");
+}
+
+// The private spool is separate from PUBLISHED and the website sync inventory.
+const VOICE = "voice/";
+const VOICE_KEY = /^voice\/[a-f0-9-]+$/;
+async function voiceNote(request, env) {
+  if (!["GET", "POST"].includes(request.method)) return problem(405, "Use GET or POST.");
+  const catalog = await env.BUCKET.get("catalog.json");
+  const rules = catalog && (await catalog.json()).radio?.contact;
+  if (!rules?.seconds || !rules.capacity) return problem(403, "Voice notes are off.");
+  if (request.method === "GET") return Response.json({ seconds: rules.seconds }, { headers: { "Cache-Control": "no-store" } });
+  if (request.headers.get("X-Voice-Consent") !== "broadcast" || request.headers.get("Content-Type") !== "audio/wav") {
+    return problem(400, "Confirm permission to broadcast this recording.");
+  }
+  const size = Number(request.headers.get("Content-Length"));
+  if (size <= 44 || size > 44 + rules.seconds * 48000) return problem(413, "Recording length is invalid.");
+  if ((await listed(env, VOICE, rules.capacity)).length >= rules.capacity) return problem(503, "Voice inbox full.");
+  const data = await request.arrayBuffer(), wav = new DataView(data);
+  if (data.byteLength !== size || wav.getUint32(0) !== 0x52494646 || wav.getUint32(8) !== 0x57415645 ||
+      wav.getUint32(12) !== 0x666d7420 || wav.getUint32(16, true) !== 16 || wav.getUint16(20, true) !== 1 ||
+      wav.getUint16(22, true) !== 1 || wav.getUint32(24, true) !== 24000 || wav.getUint16(34, true) !== 16 ||
+      wav.getUint32(36) !== 0x64617461 || wav.getUint32(40, true) !== size - 44) return problem(400, "Invalid recording.");
+  const key = VOICE + crypto.randomUUID();
+  await env.BUCKET.put(key, data, { httpMetadata: { contentType: "audio/wav" } });
+  return Response.json({ received: true }, { status: 201 });
 }
 
 // ---------- song requests ----------

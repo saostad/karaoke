@@ -18,6 +18,20 @@ class RadioPlanTest {
                      rules: RadioRules = RadioRules()) =
         RadioPlan.clips(n, song, next, from, rules, 9, 1, RadioWeather("rain", -3)).map { it.clip }
 
+    @Test fun newsTakesPriorityAndListenerNotesWaitForTheirBreak() {
+        val m = RadioManifest.from(JSONObject("""{"on":true,"contact":{"every":3},"segments":[
+          {"id":8,"what":"listener","start":20,"end":800,"clip":"1111111111111111.mp3"},
+          {"id":1,"what":"news","start":100,"end":200,"clip":"2222222222222222.mp3"}
+        ]}"""))
+        assertNull(m.dueSegment(0, 99, emptySet()))
+        assertEquals("news1", m.dueSegment(2, 99, emptySet(), 1)?.key)
+        assertEquals("news1", m.dueSegment(2, 100, emptySet())?.key)
+        assertEquals("listener8", m.dueSegment(2, 100, setOf("news1"))?.key)
+        assertNull(m.dueSegment(1, 200, emptySet()))
+        assertNull(m.dueSegment(2, 200, setOf("listener8")))
+        assertNull(m.dueSegment(2, 800, emptySet()))
+    }
+
     @Test fun whatIsSaidBetweenTwoSongs() {
         assertEquals(listOf("a-out", "chime", "fa-hello", "b-next"), said(0))
         assertEquals(listOf("a-out", "b-next"), said(1))

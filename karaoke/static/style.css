@@ -1400,3 +1400,18 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
   .pl-head { flex-direction: column; align-items: flex-start; }
   .pl-art.big { width: 96px; height: 96px; }
 }
+
+.station-tools { position:absolute; top:max(66px,calc(env(safe-area-inset-top) + 66px)); left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:6px; z-index:4; }
+.station-tools .radio-chip { position:static; transform:none; text-decoration:none; }
+.station-tools #radioVoice { color:#eee2ff; background:#402762e6; }
+.tvp-voice { position:absolute; top:2rem; right:3rem; z-index:2; text-align:center; font-size:1.25rem;
+  background:#100d1de6; border-radius:1rem; padding:.6rem; transition:opacity .3s; pointer-events:none; }
+.tvp-voice img { display:block; width:10rem; height:10rem; border-radius:.4rem; }
+.tvp:not(.show-ui):not(.paused) .tvp-voice, .tvp.between-songs .tvp-voice { opacity:0; }
+.voice-inbox article { padding:12px 0; border-top:1px solid var(--line); }
+.voice-inbox input, .voice-inbox audio { display:block; margin:8px 0; width:100%; max-width:30rem; }
+.voice-inbox a { overflow-wrap:anywhere; }
+.voice-inbox details { margin:8px 0; }
+.voice-inbox button { white-space:nowrap; font-size:13px; padding-inline:9px; }
+@media (prefers-reduced-motion: reduce) { .tvp-voice { transition:none; } }

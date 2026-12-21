@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>پیام صوتی برای رادیو دورنا</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#100e1c;color:#fff;font:1rem/1.9 system-ui,sans-serif}
+main {display:grid;gap:1.25rem;width:min(100%,28rem);margin:6vh auto;padding:1.25rem}
+header {display:flex;align-items:center;gap:.65rem;color:#cdb7ff}
+header i {display:flex;align-items:center;gap:3px;height:30px}
+i b {background:#cdb7ff;border-radius:3px;width:4px;height:14px}
+b:nth-child(even){height:24px} b:nth-child(3){height:30px}
+h1 {font-size:1.55rem;margin:0}
+p {margin:0;color:#ccc6dd}
+section {background:#211c35;border:1px solid #3d3552;border-radius:1.75rem;padding:1.5rem;text-align:center}
+output {display:block;font-size:2.4rem;font-variant-numeric:tabular-nums;margin:.25rem auto 1rem;direction:ltr}
+button {background:#c7acff;border:0;border-radius:3rem;color:#201233;font:inherit;font-weight:700;padding:.7rem 1.7rem;cursor:pointer}
+button:disabled{opacity:.42;cursor:default}
+button[aria-pressed=true]{background:#ff95ac}
+label {display:flex;align-items:start;gap:.55rem}
+input {flex:none;margin-top:.5rem;accent-color:#c7acff;width:1.1rem;height:1.1rem}
+audio {width:100%;display:block;margin:1rem 0}
+[hidden]{display:none!important}
+#notice {color:#faafc6}
+</style>
+<main>
+<header><i aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></i> رادیو دورنا</header>
+<h1>صدای شما روی آنتن</h1>
+<p id="guide">در حال اتصال به رادیو…</p>
+<section>
+<output id="timer">00:00</output>
+<audio id="preview" controls hidden></audio>
+<button id="record" type="button" disabled>ضبط پیام</button>
+</section>
+<label hidden id="permission"><input type="checkbox" id="consent">اجازه می‌دهم رادیو دورنا این پیام را پس از بررسی برای عموم پخش کند.</label>
+<button type="button" hidden id="send" disabled>ارسال برای بررسی</button>
+<p id="notice" role="status"></p>
+</main>
+<script type="module" src="/voice.js"></script>
+</html>

@@ -22,6 +22,7 @@ import logging
 import re
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.request
 from bisect import bisect_left, bisect_right
@@ -529,6 +530,8 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
     ids: only these songs."""
     if not svc.settings["radio_on"]:
         return {"on": False, "langs": {}, "messages": [], "songs": {}}
+    from . import listeners
+
     p, have = plan(svc, mix=active_mix(svc)), made(svc)
     if moods is None:
         moods = {k: v for k, v in svc.moods().items() if ids is None or k in ids}
@@ -571,11 +574,20 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         "on": True, "chime": CHIME if CHIME in have else None,
         "schedule": schedule(svc.settings, moods),
         "fades": fades,
+        "segments": segments(svc),
+        "contact": listeners.contact(svc),
         "beds": there(station_music().keys()) if svc.settings["radio_station_music"] else [],
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
         "songs": songs,
     }
+
+
+def segments(svc: Service) -> list[dict[str, Any]]:
+    from . import bulletins, listeners
+
+    now = int(time.time())
+    return bulletins.available(svc, now) + listeners.available(svc, now)
 
 
 def named(value: Any) -> Iterator[str]:
@@ -809,6 +821,7 @@ class Presenter:
 
     def tick(self) -> int:
         """Speak what is missing; how many sentences it spoke."""
+        from . import bulletins, listeners
         from .media import MediaError
 
         s = self.svc.settings
@@ -817,7 +830,8 @@ class Presenter:
             return 0
         active = active_revision(self.svc)
         revision = active
-        check = self.revision if s["radio_language"] != ENGLISH or any(
+        check = self.revision if s["radio_news"] or s["radio_listeners"] or (
+            s["radio_language"] != ENGLISH) or any(
             m.lang == "fa" for m in messages(s)) else None
         if check:
             try:
@@ -827,6 +841,14 @@ class Presenter:
                             extra={"fallback": True})
                 self.status = self.status | {"state": "error", "error": str(exc)}
                 return 0
+        bulletins.tick(self)
+        note_error = None
+        try:
+            listeners.prepare(self)
+        except Exception as exc:
+            log.error("Listener note could not be prepared, retrying",
+                      extra={"fallback": True, "cause": type(exc).__name__})
+            note_error = "Check the listener recording and Smart Voices. Retrying automatically."
         mix = presenter_mix(s)
         batch = plan(self.svc, revision, mix=mix)
         clips = batch.clips
@@ -892,13 +914,14 @@ class Presenter:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(mix), encoding="utf-8")
                 tmp.replace(path)
-            for old in have - clips.keys():
+            for old in have - clips.keys() - {item["clip"] for item in segments(self.svc)}:
                 (self.svc.radio_dir / old).unlink(missing_ok=True)
                 self.svc.db.drop_radio_clip(old)
             keep = set(batch.takes.values())
             for master in (self.svc.radio_dir / "takes").glob("*.flac"):
                 if master.with_suffix(".mp3").name not in keep:
                     master.unlink(missing_ok=True)
+        error = error or note_error
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
                        "error": error, "last": error, "model": self.model,
@@ -931,7 +954,11 @@ class Presenter:
 def mark(svc: Service) -> str:
     """Changes when there is another set of clips. Kept in svc.radio_mark, set when the presenter
     pauses: the website gets a batch once, not every sentence."""
-    return hashlib.md5("".join(sorted(made(svc))).encode()).hexdigest()
+    from . import listeners
+
+    contact = listeners.contact(svc)
+    value = [sorted(made(svc)), segments(svc), contact and contact["url"]]
+    return hashlib.md5(json.dumps(value).encode()).hexdigest()
 
 
 def weather(svc: Service) -> dict[str, Any]:

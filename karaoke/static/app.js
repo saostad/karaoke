@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { bedStart, breakClips, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -1452,7 +1452,12 @@ const mixesHtml = () => `<div class="home-mixes" role="group" aria-label="Quick 
   ["dj", "DJ Mix", "Songs in the mood of the one playing"], ["surprise", "Surprise me", "Songs you haven't sung lately"],
   ["shuffle", "Shuffle all", "All the songs, shuffled"], ["singers", "Pick a singer", "All the singers"],
 ].map(([id, name, hint]) => `<button class="mix-tile ${id}" data-mix="${id}" title="${hint}"><i>${icon({ surprise: "sparkle", singers: "mic" }[id] || id)}</i><span>${name}</span></button>`).join("")}</div>`;
-let mixing = false, radioSchedule = null, radioFades = null;
+let mixing = false, radioSchedule = null, radioFades = null, radioContact = null;
+const segmentHistory = () => localStorageGet("radioSegments", "").split(",").filter(Boolean);
+function rememberSegment(segments, used) {
+  const heard = new Set([...segmentHistory(), used.what + used.id]);
+  localStorageSet("radioSegments", segments.map(x => x.what + x.id).filter(key => heard.has(key)).join(","));
+}
 function scheduledSongs(slot, songs) {
   if (!slot) return songs;
   const pool = radioPool(slot, songs);
@@ -1467,6 +1472,7 @@ function scheduledSongs(slot, songs) {
 async function tuneRadio(id, radio, cfg) {
   radioSchedule = radio.schedule;
   if (radio.fades) radioFades = radio.fades;
+  if ("contact" in radio) radioContact = radio.contact;
   const slot = radioSlot(radio);
   if (!slot) return;
   const members = slot.ids.join(",");
@@ -1504,6 +1510,7 @@ async function playMix(kind, songs, all) {
       if (kind !== "radio") return;
       radioSchedule = station.schedule;
       radioFades = station.fades || {};
+      radioContact = station.contact;
       sessionSet("radio", "0");
       sessionSet("radioOpening", fresh ? "pending" : "joining");
       sessionSet("radioQuiet", null);
@@ -7228,7 +7235,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     api(`/api/songs/${id}?play=1`), getSettings(), radioOn() && !radioFades ? api("/api/radio") : null,
   ]);
   if (!startMin && openSeq !== routeSeq) return;
-  if (station) radioFades = station.fades || {};
+  if (station) { radioFades = station.fades || {}; radioContact = station.contact; }
   for (const k in RADIO_DEFAULTS) cfg[k] ??= RADIO_DEFAULTS[k];
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   if (!TV && activePlayer) closeActivePlayer({ handoff: true });
@@ -7250,6 +7257,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       <div class="radio-chip" id="radioChip" hidden><i></i><span dir="auto">${esc(cfg.radio_name || "Radio")}</span></div>
     </div>
     <div class="lyrics" id="lyrics"></div>
+    <div class="tvp-voice" id="radioVoice" hidden><img alt="QR"><span lang="fa">پیام صوتی</span></div>
     <div class="tvp-load" id="loading">
       <div class="tvp-loadart" style="${artStyle(song)}"><span class="tvc-gen">${icon(song.has_video ? "video" : "note")}</span>${artImg(song)}</div>
       <div class="tvp-loadtitle" dir="auto">${esc(song.title)}</div>
@@ -7307,7 +7315,8 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       <div class="lyrics" id="lyrics"><div class="muted" id="loadText">Loading song…</div></div>
     </div>
     <div class="rec-badge" id="recBadge" hidden>${icon("record")} Recording</div>
-    <button class="radio-chip" id="radioChip" hidden><i></i><span dir="auto">${esc(cfg.radio_name || "Radio")}</span>${icon("close")}</button>
+    <div class="station-tools"><button class="radio-chip" id="radioChip" hidden><i></i><span dir="auto">${esc(cfg.radio_name || "Radio")}</span>${icon("close")}</button>
+    <a id="radioVoice" class="radio-chip" lang="fa" dir="rtl" hidden target="_blank" rel="noopener noreferrer">${icon("mic")} پیام صوتی</a></div>
     <div class="controls">
       <div class="hp-panel" id="hpPanel" hidden></div>
       <div class="hp-panel" id="exPanel" hidden></div>
@@ -7972,11 +7981,28 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const chip = $("radioChip");
     if (!chip) return;
     chip.hidden = !radioOn();
+    showContact();
     if (!radioOn()) {
       const opening = talking?.plan.opening;
       if (talking) stopTalk();
       if (opening) toggle();
       radioBreak = null;
+    }
+  }
+  function showContact() {
+    const contact = $("radioVoice");
+    if (contact) {
+      const visible = radioOn() && /^https:\/\//.test(radioContact?.url);
+      contact.hidden = !visible;
+      if (visible && TV) contact.querySelector("img").src = "data:image/png;base64," + radioContact.qr;
+      if (visible && !TV) {
+        contact.href = radioContact.url;
+        if (PHONE_APP) contact.target = "_self";
+        contact.onclick = e => {
+          e.stopPropagation();
+          if (!TV && player.playing && !recorder?.recording()) toggle();
+        };
+      }
     }
   }
   if (!TV) $("radioChip").onclick = () => { radioOff(); toast("Radio off. The songs go on without a presenter."); };
@@ -8006,6 +8032,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     plan.ready = (async () => {
       const radio = await latestLibrary("/api/radio");
       await tuneRadio(id, radio, cfg);
+      if (alive) showContact();
       const next = await songAfter(id);
       plan.next = next;
       if (!next) return;
@@ -8039,6 +8066,15 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
         console.error("[karaoke] station music unavailable", { fallback: true, song: id }, e);
         if (alive) toast("Station music unavailable. Using the song’s instrumental.", "err");
       });
+      const special = dueSegment(radio, n, segmentHistory(), Date.now() / 1000, cfg.radio_preload_seconds);
+      if (special) {
+        plan.segments = radio.segments;
+        try { plan.special = { ...special, buffer: await loadClip(special.clip) }; }
+        catch (e) {
+          console.error("[radio] segment unavailable", { fallback: true, type: special.what }, e);
+          if (alive) toast("Radio segment unavailable. Continuing with the presenter.", "err");
+        }
+      }
       plan.sounds = await Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));
       plan.theme = await theme;
       // The next song's files: in the browser's cache by the time it starts.
@@ -8074,8 +8110,12 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       goToTrack(plan.next.id);
     };
     if (!plan.next || !alive || leaving || handingOff) { stopTalk(); return false; }
-    if (!plan.sounds.length) { go(); return true; }
-    const timing = talkPlan(plan.sounds, cfg);
+    if (!plan.sounds.length && !plan.special) { go(); return true; }
+    const x = plan.special, now = Date.now() / 1000;
+    const segment = x && now >= x.start && now < x.end && !segmentHistory().includes(x.what + x.id) ? x : null;
+    const sounds = insertSegment(plan.sounds, segment);
+    if (!sounds.length) { go(); return true; }
+    const timing = talkPlan(sounds, cfg);
     let bed;
     const length = timing.duration - (timing.bedAt || 0);
     const from = plan.opening || plan.theme ? null
@@ -8091,9 +8131,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (talking !== mine) return true;
     }
     const sky = { "clear-day": "☀️", "clear-night": "🌙", partly: "⛅", cloudy: "☁️", fog: "🌫️", rain: "🌧️", snow: "❄️", thunder: "⛈️" };
-    const said = plan.sounds.some((s) => s.what === "weather") && plan.weather;
+    const said = sounds.some((s) => s.what === "weather") && plan.weather;
     mine.el.className = "on-air";
-    mine.el.innerHTML = `<div class="on-air-head"><i></i>On air<b dir="auto">${esc(cfg.radio_name || "Radio")}</b></div>
+    mine.el.innerHTML = `<div class="on-air-head"><i></i>${segment ? segment.what === "news" ? "خبرهای جورجیا" : "صدای شنونده" : "On air"}<b dir="auto">${esc(cfg.radio_name || "Radio")}</b></div>
       <div class="muted small">${new Date().toLocaleTimeString([], { timeStyle: "short" })}${said ? ` · ${sky[said.sky] || ""} ${said.temp}° <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>` : ""}</div>
       <div class="muted small">Next</div><div class="up-title" dir="auto">${esc(plan.next.title)}</div>
       ${plan.next.artist ? `<div class="muted small" dir="auto">${esc(plan.next.artist)}</div>` : ""}
@@ -8102,9 +8142,12 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     skip.onclick = (ev) => { ev.stopPropagation(); go(); };
     stage.append(mine.el);
     if (TV) { hideBar(); skip.focus(); }  // the remote's OK skips to the next song
-    mine.stop = talk(player.ctx, plan.sounds, { to: player.lagNode, plan: timing, bed, done: go });
-    if (plan.heard) sessionSet("radioStories", plan.heard);
-    if (plan.part) sessionSet("radioGreeted", plan.part);
+    mine.stop = talk(player.ctx, sounds, { to: player.lagNode, plan: timing, bed, done: go });
+    if (segment) rememberSegment(plan.segments, segment);
+    else {
+      if (plan.heard) sessionSet("radioStories", plan.heard);
+      if (plan.part) sessionSet("radioGreeted", plan.part);
+    }
     if (plan.opening) showPlaying();
     return true;
   }
@@ -8729,6 +8772,80 @@ async function viewEditor(id) {
   };
 }
 
+async function voiceInbox(box) {
+  const path = "/api/radio/inbox";
+  const studio = { "X-Radio-Studio": "1" };
+  try {
+    const { notes, errors, contact } = await api(path);
+    const pending = notes.filter(n => n.status === "pending").length;
+    box.innerHTML = `<div class="card ai-card voice-inbox">
+      <div class="row"><strong>Voice inbox · ${pending} waiting</strong>
+      <button type="button" data-refresh>Refresh</button></div>
+      ${errors.map(e => `<div class="notice err">${esc(e)}</div>`).join("")}
+      ${contact ? `<a href="${esc(contact.url)}" target="_blank" rel="noopener">${esc(contact.url)}</a>` : ""}
+      <details><summary>Telegram bot</summary><input type="password" autocomplete="off" aria-label="BotFather token" placeholder="Dedicated BotFather token">
+      <button type="button" data-connect>Connect</button></details>
+      ${notes.length ? `<input type="search" aria-label="Search voice notes" placeholder="Search by number or date"><button type="button" data-all>Show all</button>` : ""}
+      <div data-notes></div></div>`;
+    const action = async (route, json) => {
+      try { await api(path + route, { json, headers: studio }); await voiceInbox(box); }
+      catch (e) { report(e, "Could not update the voice inbox"); }
+    };
+    box.querySelector("[data-refresh]").onclick = () => voiceInbox(box);
+    box.querySelector("[data-connect]").onclick = () => {
+      const input = box.querySelector("input[type=password]");
+      const token = input.value.trim();
+      input.value = "";
+      action("/connect", { token });
+    };
+    if (!notes.length) return;
+    const list = box.querySelector("[data-notes]"), all = box.querySelector("[data-all]");
+    const search = box.querySelector("input[type=search]");
+    let showAll = false;
+    function display() {
+      all.textContent = showAll ? "Waiting only" : "Show all";
+      for (const card of list.children) {
+        const query = search.value.toLowerCase().trim();
+        card.hidden = (!showAll && card.dataset.approved === "true") ||
+          (query && !matchesVoice(card.dataset.label, query));
+      }
+    }
+    for (const n of notes) {
+      const approved = n.status === "approved";
+      const card = document.createElement("article");
+      const label = `#${n.id} · ${new Date(n.received * 1000).toLocaleString()}`;
+      card.dataset.approved = String(approved);
+      card.dataset.label = label.toLowerCase();
+      card.innerHTML = `<div>${esc(label)} · ${Math.ceil(n.duration)}s ${approved ? n.ready ? "· Approved · Smart Voices · " + esc(n.model) : "· Preparing" : ""}</div>
+        <audio controls preload="none" src="${path}/${n.id}"></audio><div class="row">
+        ${approved ? "" : '<button type="button" data-approve disabled>Approve for broadcast</button>'}
+        <button type="button" data-reject>${approved ? "Withdraw" : "Reject"}</button></div>`;
+      if (!approved) {
+        const approve = card.querySelector("[data-approve]");
+        card.querySelector("audio").onended = () => { approve.disabled = false; };
+        approve.onclick = () => action(`/${n.id}/approve`, {});
+      }
+      card.querySelector("[data-reject]").onclick = () => action(`/${n.id}/reject`, {});
+      list.append(card);
+    }
+    search.oninput = display;
+    all.onclick = () => { showAll = !showAll; display(); };
+    display();
+  } catch (e) { report(e, "Could not load voice notes"); }
+}
+function matchesVoice(text, query) {
+  if (text.includes(query)) return true;
+  for (let i = 0; i < query.length; i++) {
+    const a = query.slice(0, i), b = query.slice(i + 1);
+    if (query.length > 1 && text.includes(a + b)) return true;
+    if (b && text.includes(a + b[0] + query[i] + b.slice(1))) return true;
+    for (let j = 0; j < text.length; j++) {
+      if (text.startsWith(a, j) && (text.startsWith(b, j + i + 1) || text.startsWith(query.slice(i), j + i + 1))) return true;
+    }
+  }
+  return false;
+}
+
 // ---------- settings ----------
 async function viewSettings() {
   const [{ values, schema, warnings }, backs] = await Promise.all([getSettings(true), api("/api/backgrounds")]);
@@ -8788,6 +8905,12 @@ async function viewSettings() {
     webRefresh();
   }
   const radioBox = document.getElementById("radioBox");
+  if (radioBox && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+    const studio = document.createElement("div");
+    studio.id = "studio";
+    radioBox.after(studio);
+    voiceInbox(studio);
+  }
   let radioPoll = null;
   async function radioRefresh() {
     try {
@@ -8797,6 +8920,17 @@ async function viewSettings() {
       radioBox.innerHTML = p.state === "error" ? `<div class="notice err ai-card">The presenter can't speak: ${esc(p.error)} ${p.done} of ${p.total} sentences are ready.</div>`
         : speaking ? `<div class="card ai-card"><strong>${p.updating ? "Updating Persian pronunciations…" : "Speaking the presenter's sentences…"}</strong><div class="ai-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="muted small">${p.done} of ${p.total}</div></div>`
         : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences${p.model ? " · " + esc(p.model) : ""}</span>${p.skipped ? `<div class="notice err">${p.skipped} sentences skipped. Check Smart Voices.</div>` : ""}</div>` : "";
+      if (p.news) {
+        const a = p.news;
+        const description = { scheduled: "Scheduled", checking: "Checking sources…", speaking: "Recording…",
+          ready: "Ready", empty: "No new eligible stories. Regular music break.", short: "Too little verified material. Regular music break.",
+          error: "News unavailable. Check Smart Voices. Retrying automatically." }[a.state];
+        const time = new Date(a.start * 1000).toLocaleString([], { timeZone: "America/New_York", dateStyle: "short", timeStyle: "short" });
+        radioBox.insertAdjacentHTML("beforeend", `<div class="card ai-card"><strong>Georgia news · ${esc(time)} ET</strong>
+          <div>${esc(description)} ${a.seconds ? " · " + a.seconds + "s" : ""}${a.model ? " · Smart Voices · " + esc(a.model) : ""}</div>
+          ${a.skipped?.length ? `<div class="notice err">Sources unavailable · ${esc(a.skipped.join(", "))}</div>` : ""}
+          ${a.items?.map(i => `<div dir="rtl" lang="fa">${esc(i.text)} <a dir="ltr" href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.source)}</a></div>`).join("") || ""}</div>`);
+      }
       radioPoll = setTimeout(radioRefresh, speaking ? 2000 : 10000);
     } catch (e) { report(e, "Could not check the radio presenter"); }
   }

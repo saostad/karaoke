@@ -880,3 +880,33 @@ def test_catalog_includes_audio_mood_profiles(library):
         assert 65 <= m["t"] <= 165
         assert all(0 <= m[k] <= 100 for k in ("e", "b", "p", "h", "v", "r"))
     assert visuals.mood(b"bad") is None
+
+
+def test_web_voice_note_requires_consent_and_only_the_studio_can_read_it():
+    import base64
+    import io
+    import wave
+
+    payload = io.BytesIO()
+    with wave.open(payload, "wb") as a:
+        a.setparams((1, 2, 24000, 0, "NONE", ""))
+        a.writeframes(b"\x01\x02" * 240)
+    data = payload.getvalue()
+    request = {"path": "/voice-note", "binary": base64.b64encode(data).decode(), "method": "POST"}
+    headers = {"Content-Length": str(len(data)), "Content-Type": "audio/wav"}
+    key = "voice/ab12"
+    private = {"Authorization": "Bearer test-key"}
+    got = worker(key="test-key", objects={key: "private", "catalog.json": json.dumps({
+        "radio": {"contact": {"seconds": 20, "capacity": 2}}})}, requests=[
+        {"path": "/voice-note"}, {**request, "headers": headers},
+        {**request, "headers": {**headers, "X-Voice-Consent": "broadcast"}},
+        {"path": "/" + key}, {"path": "/_publish/voice"},
+        {"path": "/_publish", "headers": private}, {"path": "/_publish/voice", "headers": private},
+        {"path": "/_publish/" + key, "headers": private},
+        {"path": "/_publish/voice/delete", "headers": private, "method": "POST",
+         "body": json.dumps({"key": key})}])
+    responses = got["out"]
+    assert [x["status"] for x in responses] == [200, 400, 201, 404, 401, 200, 200, 200, 200]
+    assert key not in responses[5]["body"] and key not in got["keys"]
+    assert len(json.loads(responses[6]["body"])["keys"]) == 2
+    assert base64.b64decode(json.loads(responses[7]["body"])["audio"]) == b"private"

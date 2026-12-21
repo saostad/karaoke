@@ -48,6 +48,8 @@ class CarRadio(
     private class Plan(val n: Int, val song: String, val next: String?, val part: String?) {
         var music: List<LongRange>? = null
         var theme: Sound? = null
+        var special: Pair<RadioSegment, Sound>? = null
+        var segments: List<RadioSegment> = emptyList()
         var ready = false
         var sounds: List<Sound> = emptyList()
     }
@@ -317,9 +319,13 @@ class CarRadio(
         bed = null
     }
 
+    private fun segmentHistory() = prefs.getStringSet("radio_segments", emptySet()).orEmpty()
+
     private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
-        if (p.sounds.isEmpty() || next == null) return false
+        val special = p.special?.takeIf { it.first.eligible(System.currentTimeMillis() / 1000, segmentHistory()) }
+        val sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" } else p.sounds
+        if (sounds.isEmpty() || next == null) return false
         val v = voice ?: ExoPlayer.Builder(context)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false) // the song's player has the focus
@@ -340,22 +346,31 @@ class CarRadio(
                 })
             }
         val files = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
-        val mix = RadioMix(rules, p.sounds.map { it.what to it.ms })
+        val mix = RadioMix(rules, sounds.map { it.what to it.ms })
         val sources = mix.parts.map { part ->
             if (part.sound == null) silence(part.ms)
-            else files.createMediaSource(MediaItem.fromUri(Uri.fromFile(p.sounds[part.sound].file)))
+            else files.createMediaSource(MediaItem.fromUri(Uri.fromFile(sounds[part.sound].file)))
         }
         val t = Talk(p, mix)
         talking = t
-        greeted = p.part
-        p.sounds.firstOrNull { it.what == "story" || it.what == "occasion" }?.let { heard.add(it.file.name) }
+        if (special == null) greeted = p.part
+        sounds.firstOrNull { it.what == "story" || it.what == "occasion" }?.let { heard.add(it.file.name) }
         main.removeCallbacks(clearNotice)
-        screen.showOnAir(Shown("● ${rules.name}", "Next: " + listOf(next.title, next.artist).filter { it.isNotBlank() }.joinToString(" · ")))
+        val label = when (special?.first?.what) {
+            "news" -> "خبرهای جورجیا"
+            "listener" -> "صدای شنونده"
+            else -> rules.name
+        }
+        screen.showOnAir(Shown("● $label", "Next: " + listOf(next.title, next.artist).filter { it.isNotBlank() }.joinToString(" · ")))
         screen.changed()
         v.setMediaSources(sources)
         v.prepare()
         startBed(t)
         v.play()
+        if (special != null) {
+            val keys = p.segments.map { it.key }.toSet()
+            prefs.edit().putStringSet("radio_segments", (segmentHistory() + special.first.key).intersect(keys)).apply()
+        }
         main.removeCallbacks(tick)
         main.post(tick)
         return true
@@ -432,6 +447,16 @@ class CarRadio(
                     } catch (e: Exception) {
                         Log.e(LOG, "Station music unavailable, using song instrumental (fallback=true)", e)
                         main.post { if (plan === p) tell("Station music unavailable. Using song music.") }
+                    }
+                }
+                p.segments = radio.segments
+                radio.dueSegment(p.n, System.currentTimeMillis() / 1000, segmentHistory(), rules.preloadMs / 1000)?.let { segment ->
+                    try {
+                        val file = clip(site, segment.clip)
+                        p.special = segment to Sound(segment.what, file, length(file).also { require(it > 0) })
+                    } catch (e: Exception) {
+                        Log.e(LOG, "Segment unavailable, using normal presenter (fallback=true)", e)
+                        main.post { if (plan === p) tell("Radio segment unavailable. Regular presenter break.") }
                     }
                 }
                 said.map {

@@ -367,7 +367,7 @@ def _error_of(exc: urllib.error.HTTPError) -> str:
 
 
 # What visitors leave in the bucket for this computer; publishing never removes it.
-KEPT_THERE = ("requests/", "plays/")
+KEPT_THERE = ("requests/", "plays/", "voice/")
 
 
 def count_plays(svc: Service, site: Website) -> int:
@@ -421,7 +421,9 @@ def publish(svc: Service, site: Website,
 # What the website shows besides the songs: publishing again is needed when one of these changes.
 SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_occasions", "radio_schedule",
                  "radio_song_seconds", "radio_song_fade_seconds", "radio_fade_search_seconds",
-                 "radio_vocal_quiet_percent",
+                 "radio_vocal_quiet_percent", "radio_news", "radio_news_times", "radio_news_window",
+                 "radio_listeners", "radio_listener_every", "radio_listener_days",
+                 "radio_listener_seconds", "radio_listener_limit",
                  "radio_pool_percent", "web_background", "web_requests",
                  "web_requests_max", "web_request_text_max", "web_request_check_seconds",
                  "web_all_singer_pictures", "web_music_kbps", "web_voice_kbps")

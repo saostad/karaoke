@@ -149,7 +149,7 @@ class CarServiceTest {
     }
 
     private fun startRadio(shorten: Boolean = false, scheduled: Boolean = false, fade: Boolean = false,
-                           preload: Int? = null) {
+                           preload: Int? = null, news: Boolean = false) {
         val store = carStore(context)
         val site = "https://karaoke.example.com"
         store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio")
@@ -169,6 +169,11 @@ class CarServiceTest {
             radio.put("schedule", org.json.JSONArray("""[{"hour":0,"part":"night","ids":["aa11","bb22"]}]"""))
             radio.getJSONObject("langs").getJSONObject("en").put("openings", JSONObject().put("night", radioFile.name))
             listed.add(Listed("cc33", "Outside this time slot", "Prueba", 6.0))
+        }
+        if (news) {
+            val now = System.currentTimeMillis() / 1000
+            radio.put("segments", org.json.JSONArray().put(JSONObject().put("id", now).put("what", "news")
+                .put("start", now).put("end", now + 90).put("clip", radioFile.name)))
         }
         if (fade) radio.put("fades", JSONObject("""{"aa11":[1000,3500],"bb22":[1000,3500]}"""))
         val raw = JSONObject().put("songs", org.json.JSONArray(listed.map { it.toJson() })).put("radio", radio)
@@ -249,6 +254,18 @@ class CarServiceTest {
         on { browser.seekToNext() }
         awaitSong(4)
         awaitPresenter(4)
+    }
+
+    @Test fun playsBulletinOnceAndReturnsToNormalPresenter() {
+        startRadio(fade = true, news = true)
+        awaitPlayer("news missing after fade") {
+            mediaMetadata.title.toString() == "● خبرهای جورجیا" && playWhenReady
+        }
+        assertTrue(on { browser.currentPosition >= 3450L })
+        on { browser.seekToNext() }
+        awaitPlayer("ordinary presenter did not return") {
+            mediaMetadata.title.toString() == "● Dorna Radio" && playWhenReady
+        }
     }
 
     @Test fun fadesBothStemsThenSpeaksAndRestoresTheNextSong() {

@@ -385,6 +385,35 @@ time period changes. Under **Settings → Radio**, adjust the start hours, energ
 library in each period. The station ranks songs by energy, beat strength and tempo. It also
 offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per session.
 
+**Georgia news** in Settings → Radio prepares a Persian bulletin at 07:30, 12:30,
+17:30 and 20:30 Atlanta time. It runs once on each player at the first song break in
+the next half hour. The computer needs to be awake with Smart Voices running and
+automatic web publishing enabled. The studio shows the copy, sources and any outages.
+If there is too little verified material the usual presenter continues.
+
+The desk uses the National Weather Service forecast, the US DOT registry of Georgia
+work zones, MARTA special schedules, Georgia State Parks, the University of Georgia
+calendar, selected UGA Today, Georgia DNR and GPB reports, the Persian Cultural Center
+of Atlanta and Georgia Tech PARS. Road announcements cover reported construction.
+Only recognized facts go into the Persian templates. The studio aims for up to one
+community story per five items, subject to availability. It keeps source links and
+recording status in SQLite. Public players receive the finished recording and play window.
+
+**Listener voice notes** adds a link to the radio player and a QR code on TV.
+Listeners record at `/voice` on the HTTPS web player, review their audio and grant
+permission for public play. Recordings wait in private storage until this computer
+collects them. In **Settings → Radio → Voice inbox** on localhost, listen through
+the note, then choose **Approve for broadcast** or **Reject**. An approved message
+gets a Persian introduction and can play once per player, every sixth song by default.
+News takes priority. **Show all → Withdraw** removes a message from future catalogs.
+Publication cannot recall copies already downloaded. Approved notes expire after a week.
+
+To route the player link and QR directly to Telegram instead, connect a dedicated
+BotFather token in the studio. The token stays in `radio-telegram.key` in the local
+data folder. The bot uses getUpdates, accepts private voice notes and skips forwards.
+Keep it exclusive to this program. Only the verified public username goes into the link.
+Ask listeners to send their own recordings for possible broadcast, without personal details.
+
 **Next** skips straight to the next song. The presenter returns when that song finishes.
 **Shorten long song intros on radio** uses the lead time set in Display.
 

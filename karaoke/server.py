@@ -28,7 +28,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from . import radio, search
+from . import bulletins, listeners, radio, search
 from .config import Settings, SettingsValidationError
 from .discovery import Announcement, Announcer
 from .export import Exporter
@@ -195,6 +195,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     auto_web = AutoPublisher(web)
     singers = SingerFinder(svc)
     presenter = radio.Presenter(svc)
+    inbox = listeners.Inbox(svc)
     asked = Requests(svc, pages_version())
 
     @asynccontextmanager
@@ -205,6 +206,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
             auto_web.start()
             singers.start()
             presenter.start()
+            inbox.start()
         if announce_port is not None:
             if svc.settings["tv_discovery"]:
                 await announcer.start(
@@ -219,6 +221,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
                 auto_web.stop()
                 singers.stop()
                 presenter.stop()
+                inbox.stop.set()
                 await run_in_threadpool(exporter.stop)
             await announcer.stop()
 
@@ -301,7 +304,36 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     @app.get("/api/radio/presenter")
     def radio_presenter():
         """How far speaking everything beforehand is: {state, done, total, error}."""
-        return presenter.status
+        return presenter.status | {"news": bulletins.status(svc)}
+
+    def studio(req: Request) -> None:
+        hosts = {"127.0.0.1", "::1", "localhost"}
+        if (not req.client or req.client.host not in hosts or req.url.hostname not in hosts
+                or req.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none")
+                or (req.method != "GET" and req.headers.get("X-Radio-Studio") != "1")):
+            log.warning("Remote voice inbox access refused")
+            raise ServiceError("Open the voice inbox on the radio computer.", 403)
+
+    @app.get("/api/radio/inbox")
+    def listener_inbox(req: Request):
+        studio(req)
+        return inbox.info()
+
+    @app.post("/api/radio/inbox/connect")
+    async def connect_bot(req: Request):
+        studio(req)
+        return await run_in_threadpool(inbox.connect, str((await body(req)).get("token", "")))
+
+    @app.get("/api/radio/inbox/{note}")
+    def private_recording(note: int, req: Request):
+        studio(req)
+        return FileResponse(listeners.preview(svc, note), media_type="audio/flac",
+                            headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/radio/inbox/{note}/{action}")
+    def review_note(note: int, action: str, req: Request):
+        studio(req)
+        return listeners.decide(svc, note, action)
 
     @app.get("/api/radio/weather")
     def radio_weather():

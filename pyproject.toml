@@ -10,6 +10,8 @@ requires-python = ">=3.12,<3.14"
 # that installs on first start. The AI steps run in a separate worker process whose libraries
 # (the "ai" extra) the app downloads the first time a song needs processing (runtime.py).
 dependencies = [
+    "certifi>=2026.11.20",  # public radio sources
+    "tzdata>=2026.6; sys_platform == 'win32'",  # Atlanta clock on Windows
     "fastapi>=0.165",
     "uvicorn>=0.56",
     "python-multipart>=0.0.34",

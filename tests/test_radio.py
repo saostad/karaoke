@@ -849,3 +849,18 @@ def test_existing_recordings_upgrade_together_without_a_new_performance(quick):
     assert radio.active_mix(quick) == (2.5, 78)
     assert not damaged.exists() and voice.said == []
     assert radio.manifest(quick)["langs"]["en"] != old["langs"]["en"]
+
+
+def test_news_wins_at_song_end_and_listener_notes_are_not_repeated():
+    assert js("""
+      const station = {contact:{every:3},segments:[
+        {what:"listener",id:8,start:20,end:800,clip:"1111111111111111.mp3"},
+        {what:"news",id:1,start:100,end:200,clip:"2222222222222222.mp3"}]};
+      const due = (...args) => radio.dueSegment(station,...args);
+      const ordinary = [{what:"story"},{what:"next"}];
+      return [due(0,[],99),due(2,[],99,1)?.what,due(2,[],100)?.what,
+        due(2,["news1"],100)?.what,due(1,[],200),due(2,["listener8"],200),due(2,[],800),
+        radio.insertSegment(ordinary,due(2,[],100)).map(x=>x.what),
+        radio.insertSegment(ordinary,null).map(x=>x.what)];
+    """) == [None, "news", "news", "listener", None, None, None,
+             ["news", "next"], ["story", "next"]]

@@ -522,6 +522,19 @@ class MainActivity : Activity() {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                    val uri = req.url
+                    if (isTv || !req.isForMainFrame || !req.hasGesture() || uri.scheme != "https" ||
+                        (uri.path != "/voice" && uri.host != "t.me")) return false
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (e: ActivityNotFoundException) {
+                        Log.e(LOG, "No browser for listener messages", e)
+                        tell("Install a browser to open the voice inbox.")
+                    }
+                    return true
+                }
+
                 override fun shouldInterceptRequest(v: WebView, req: WebResourceRequest): WebResourceResponse? =
                     if (isTv || req.url.host != "karaoke.invalid") null else phone.intercept(req.url)
 

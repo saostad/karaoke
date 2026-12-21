@@ -205,3 +205,15 @@ export function talk(ctx, sounds, { to, plan, bed, done }) {
     for (const s of sources) s.stop();
   };
 }
+
+// Preload ahead of the clock, then re-check at the actual end of the song.
+// Slot IDs are Atlanta instants, independent of the listener's time zone.
+export function dueSegment(radio, n, heard, now = Date.now() / 1000, ahead = 0) {
+  const eligible = (radio.segments || []).filter(x => x.start <= now + ahead && now < x.end &&
+    /^[a-f0-9]{16}\.mp3$/.test(x.clip) && !heard.includes(x.what + x.id));
+  return eligible.find(x => x.what === "news") ||
+    ((n + 1) % radio.contact?.every === 0 ? eligible.find(x => x.what === "listener") : null);
+}
+export function insertSegment(sounds, segment) {
+  return segment ? [segment, ...sounds.filter(x => x.what === "next")] : sounds;
+}

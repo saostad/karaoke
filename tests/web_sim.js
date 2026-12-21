@@ -125,7 +125,7 @@ if (mode === "worker") {
   for (const r of data.requests) {
     const headers = new Headers(r.headers || {});
     if (r.md5 === "auto") headers.set("X-Content-MD5", md5(new TextEncoder().encode(r.body)));
-    const asked = Object.assign(new Request(`https://karaoke.example${r.path}`, { method: r.method || "GET", headers, body: r.body ?? null }), { cf: r.cf });
+    const asked = Object.assign(new Request(`https://karaoke.example${r.path}`, { method: r.method || "GET", headers, body: r.binary ? Buffer.from(r.binary, "base64") : r.body ?? null }), { cf: r.cf });
     const res = await mod.default.fetch(asked, env, { waitUntil: (p) => later.push(p) });
     await Promise.all(later);
     const body = r.method === "HEAD" ? "" : await res.text();
