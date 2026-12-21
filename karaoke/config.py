@@ -486,7 +486,7 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_schedule", "Local hour and music energy", "05=90, 11=55, 14=75, 18=40, 21=10",
           "str", "Morning, noon, afternoon, evening and night in order. Each pair gives the "
           "start hour (0–23) and energy (0 for calm to 100 for lively).", group="Radio"),
-    Field("radio_pool_percent", "Library per time of day (%)", 25, "int",
+    Field("radio_pool_percent", "Minimum library share per period (%)", 25, "int",
           "Larger selections add variety. At 100% every song is eligible all day.",
           min=1, max=100, group="Radio"),
     Field("radio_station_music", "Use station music between songs", True, "bool",

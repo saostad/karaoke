@@ -99,6 +99,7 @@ class CarRadio(
                 if (talking != null) stopTalk()
                 plan = null; resume = null; endedWaiting = false
                 if (on) {
+                    schedule = store.radioSchedule()
                     val intro = mediaItem?.mediaId == OPENING_ID
                     exo.pauseAtEndOfMediaItems = !intro
                     if (intro) {
@@ -360,6 +361,9 @@ class CarRadio(
 
     // ---------- what is said: loaded ahead, off the car's thread ----------
     private fun planBreak(): Plan {
+        // The phone or the car may have synced a new catalog during this song.
+        schedule = store.radioSchedule()
+        updateSlot()
         val song = exo.currentMediaItem?.mediaId.orEmpty()
         val next = if (exo.hasNextMediaItem()) exo.getMediaItemAt(exo.nextMediaItemIndex).mediaId else null
         val p = Plan(breaks, song, next, slot?.part)

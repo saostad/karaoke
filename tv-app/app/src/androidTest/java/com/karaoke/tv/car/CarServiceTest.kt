@@ -68,11 +68,26 @@ class CarServiceTest {
     }
 
     @After fun tearDown() {
-        on { browser.stop(); browser.clearMediaItems(); browser.release() }
-        thread.quitSafely()
-        radioFile.delete()
-        root.deleteRecursively()
-        context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().clear().commit()
+        try {
+            // The media service can outlive the test's controller. Leave both modes
+            // off so the next browser doesn't silently get a DJ queue.
+            val mode = on { browser.mediaButtonPreferences.map { it.displayName.toString() } }
+            val presses = when {
+                "Dorna Radio: On" in mode -> 2 // Radio → DJ → ordinary playback
+                "DJ: On" in mode -> 1
+                else -> 0
+            }
+            repeat(presses) {
+                val result = on { browser.sendCustomCommand(SessionCommand("car.dj", Bundle.EMPTY), Bundle.EMPTY) }
+                assertEquals(SessionResult.RESULT_SUCCESS, result.get(10, TimeUnit.SECONDS).resultCode)
+            }
+        } finally {
+            on { browser.stop(); browser.clearMediaItems(); browser.release() }
+            thread.quitSafely()
+            radioFile.delete()
+            root.deleteRecursively()
+            context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     @Test fun theCarListsPlaysAndShowsTheLyrics() {
@@ -178,6 +193,29 @@ class CarServiceTest {
         try {
             assertTrue(message, reached.await(10, TimeUnit.SECONDS))
         } finally { on { browser.removeListener(listener) } }
+    }
+
+    @Test fun runningRadioPicksUpNewSongsFromTheNextSync() {
+        startRadio(shorten = true, scheduled = true)
+        val store = Store(root)
+        val catalog = JSONObject(store.catalog()!!.readText())
+        val station = catalog.getJSONObject("radio")
+        val slots = station.getJSONArray("schedule")
+        slots.getJSONObject(0).getJSONArray("ids").put("dd44")
+        station.getJSONObject("songs").put("dd44", station.getJSONObject("songs").getJSONObject("aa11"))
+        val listed = store.listed() + Listed("dd44", "New song", "New singer", 6.0)
+        catalog.put("songs", org.json.JSONArray(listed.map { it.toJson() }))
+        check(store.dir("aa11").copyRecursively(store.dir("dd44")))
+        store.saved("dd44", "New song", "New singer", 6.0, emptyMap())
+        store.setListed(store.site, "\"2\"", listed, catalog.toString().toByteArray(), slots)
+
+        // The already selected song stays in place. No radio restart is needed.
+        val next = on { browser.getMediaItemAt(browser.nextMediaItemIndex).mediaId }
+        on { browser.seekToNext() }
+        awaitPlayer("the new song was missing from the live radio queue") {
+            isPlaying && currentMediaItem?.mediaId == next &&
+                (currentMediaItemIndex + 1 until mediaItemCount).any { getMediaItemAt(it).mediaId == "dd44" }
+        }
     }
 
     @Test fun nextKeepsRadioAndResumesAfterSkippingThePresenter() {

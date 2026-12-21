@@ -263,6 +263,36 @@ def test_new_and_changed_songs_are_published_by_themselves_once_settled(library,
     assert [auto.tick(), auto.tick(), site.calls] == [None, None, []]  # turned off
 
 
+def test_newly_ready_track_is_analysed_and_scheduled_by_auto_publish(library, monkeypatch):
+    from karaoke import radio
+
+    site, catalogs = FakeWebsite(), []
+    put = site.put
+
+    def capture(file):
+        if file.key == "catalog.json":
+            catalogs.append(json.loads(file.read()))
+        put(file)
+
+    monkeypatch.setattr(site, "put", capture)
+    monkeypatch.setattr(web, "Website", lambda *a: site)
+    library.settings.update({"web_url": "https://karaoke.example.com"})
+    auto = web.AutoPublisher(web.Publisher(library))
+    assert auto.tick() is None and auto.tick() is True
+    assert "new" not in catalogs[0]["radio"]["songs"]
+    d = library.song_dir("new")
+    d.mkdir(exist_ok=True)
+    for stem in ("instrumental.mp3", "vocals.mp3"):
+        shutil.copy(library.song_dir("pol") / stem, d / stem)
+    library.db.save_lyrics("new", from_plain_text("سلام").to_dict(), "human", None, None, None)
+    library.db.update_song("new", status="ready", language="fa")
+    assert auto.tick() is None and auto.tick() is True
+    assert len(catalogs) == 2 and (d / "levels.bin").is_file()
+    station = catalogs[1]["radio"]
+    assert any("new" in slot["ids"] for slot in station["schedule"])
+    assert radio.manifest(library)["schedule"] == station["schedule"]
+
+
 def test_publishing_by_itself_says_why_it_failed_and_tries_again_later(library, monkeypatch):
     site, down = FakeWebsite(), [True]
 

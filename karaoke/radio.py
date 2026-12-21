@@ -479,6 +479,14 @@ def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, 
         start = max(0, min(len(ranked) - count, round(center - (count - 1) / 2)))
         slots.append({"part": part, "hour": hour, "energy": energy,
                       "ids": ranked[start:start + count]})
+    # The requested windows may overlap or leave gaps. Every measured song
+    # belongs to at least its nearest period, even after a new upload shifts ranks.
+    assigned = {sid for slot in slots for sid in slot["ids"]}
+    for index, sid in enumerate(ranked):
+        if sid not in assigned:
+            target = index * 100 / (len(ranked) - 1)
+            closest = min(slots, key=lambda slot: abs(slot["energy"] - target))
+            closest["ids"].append(sid)
     return slots
 
 

@@ -307,6 +307,82 @@ def test_all_players_use_the_same_music_and_welcome_for_each_hour(service):
     assert first["hour"] == 6 and first["ids"] == list("012345")
 
 
+def test_every_measured_song_gets_a_slot_as_the_library_grows(service):
+    moods = {str(i): {"e": i, "t": 65 + i, "r": i} for i in range(100)}
+    for new in (26, 98):
+        moods[f"added{new}"] = moods[str(new)]
+        slots = radio.schedule(service.settings, moods)
+        assert {sid for slot in slots for sid in slot["ids"]} == set(moods)
+    assert "added98" in slots[0]["ids"]
+    assert "added26" in slots[3]["ids"]
+
+
+def test_ready_upload_does_not_replace_the_mini_player_radio_or_open_later():
+    app = (STATIC / "app.js").read_text("utf-8")
+    added = app[app.index("function openWhenReady("):app.index("async function addLink(")]
+    result = js("""
+      const PHONE_APP = false, session = {}, location = {hash: "#/songs"};
+      const sessionGet = k => session[k], sessionSet = (k, v) => session[k] = v;
+      const getSettings = async () => ({values: {open_player_when_ready: true}}), toast = () => {};
+      let activePlayer = {id: "playing"}, radioOn = () => true;
+      const songs = [{id: "new", status: "processing"}];
+      """ + added + """
+      openWhenReady(songs);
+      await openProcessedSong(songs);
+      const pending = session.openWhenReady;
+      songs[0].status = "ready";
+      await openProcessedSong(songs);
+      activePlayer = null;
+      await openProcessedSong(songs);
+      const after = location.hash;
+      openWhenReady(songs);
+      await openProcessedSong(songs);
+      return [pending, after, location.hash];
+    """)
+    assert result == ["new", "#/songs", "#/play/new"]
+
+
+def test_open_tab_revalidates_the_radio_and_includes_new_songs_without_restarting():
+    app = (STATIC / "app.js").read_text("utf-8")
+    mix = app[app.index("let mixing ="):app.index("function startMix(")]
+    result = js("""
+      const {radioPool, radioSlot} = radio;
+      const {djQueue} = await import(data.home);
+      const {webServer} = await import(data.web);
+      const TV=true, PHONE_APP=false, activePlayer=null, recentIds=()=>[];
+      const values={dj_variety:2, dj_artist_gap:1}, getSettings=async()=>({values});
+      let version=1, requests=0, validated=0, order, orderRevision=0;
+      const api=webServer(async (path,opts) => {
+        if(path!=="/catalog.json") throw new Error(path);
+        requests++;
+        const tag='"'+version+'"';
+        if(opts?.headers?.["If-None-Match"]===tag) {
+          validated++; return new Response(null,{status:304});
+        }
+        const ids=version===1?["a","b"]:["a","b","new"];
+        const songs=ids.map(id=>({id,status:"ready",mood:{e:50,t:90,r:50,p:50,h:50,b:50,v:50}}));
+        const station={schedule:[{hour:0,part:"morning",ids}]};
+        return new Response(JSON.stringify({songs,settings:values,singers:[],languages:[],
+          radio:station}),{headers:{ETag:tag}});
+      });
+      const radioOn=()=>true, session={}, sessionSet=(k,v)=>session[k]=v, sessionGet=k=>session[k];
+      const saveOrder=ids=>{order=ids;orderRevision++}, startMix=s=>saveOrder(s.map(x=>x.id));
+      const report=e=>{throw e};
+      """ + mix + """
+      const list=(await api("/api/songs")).songs;
+      await playMix("radio",list,list);
+      const playing=order[0];
+      const refresh=async()=>tuneRadio(playing,
+        await api("/api/radio",{refreshCatalog:true}),values);
+      await refresh();
+      version++;
+      await refresh();
+      await refresh();
+      return [order[0]===playing, [...order].sort(), orderRevision, requests, validated];
+    """, home=(STATIC / "home.js").as_uri(), web=(STATIC / "web.js").as_uri())
+    assert result == [True, ["a", "b", "new"], 2, 4, 2]
+
+
 def test_radio_retunes_in_place_and_keeps_the_announced_order():
     app = (STATIC / "app.js").read_text("utf-8")
     mix = app[app.index("let mixing ="):app.index("function startMix(")]

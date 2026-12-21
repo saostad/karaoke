@@ -116,18 +116,38 @@ function keep(name, value) {
 // ---------- the answers ----------
 export function webServer(get = (path, opts) => fetch(path, opts)) {
   let catalog = null, settings = null;
+  let catalogTag = null, loading = null;
   const songs = new Map();
   const randomPicked = new Map();
   let lastRandom = null;
   async function json(path, what) {
     let res;
-    try { res = await get(path); } catch (e) {
+    const library = path === "/catalog.json";
+    const headers = library && catalogTag ? { "If-None-Match": catalogTag } : null;
+    try { res = await get(path, headers ? { headers } : undefined); } catch (e) {
       throw new Error(`Can't load ${what}. Check the internet connection.`, { cause: e });
     }
+    if (res.status === 304 && headers) return catalog;
     if (!res.ok) throw Object.assign(new Error(res.status === 404 ? `${what[0].toUpperCase()}${what.slice(1)} is not on this website.` : `Can't load ${what} (error ${res.status}).`), { status: res.status });
-    return res.json();
+    const body = await res.json();
+    if (library) {
+      if (!Array.isArray(body?.songs) || !body.settings) throw new Error("Incomplete song catalog.");
+      catalogTag = res.headers?.get("ETag") || null;
+    }
+    return body;
   }
-  const loadCatalog = async () => (catalog ??= await json("/catalog.json", "the songs"));
+  function loadCatalog(refresh) {
+    if (loading) return loading;
+    if (catalog && !refresh) return catalog;
+    loading = json("/catalog.json", "the songs").then(next => {
+      if (next !== catalog) {
+        catalog = next;
+        settings = next.settings;
+        songs.clear();
+      }
+    }).finally(() => { loading = null; });
+    return loading;
+  }
   const loadSong = async (id) => {
     if (!songs.has(id)) songs.set(id, await json(`/songs/${encodeURIComponent(id)}.json`, "this song"));
     return songs.get(id);
@@ -162,8 +182,12 @@ export function webServer(get = (path, opts) => fetch(path, opts)) {
   return async function answer(path, opts = {}) {
     const url = new URL(path, "http://web"), method = (opts.method || (opts.json !== undefined ? "POST" : "GET")).toUpperCase();
     const body = opts.json || {};
-    await loadCatalog();
-    settings ??= catalog.settings;
+    try { await loadCatalog(opts.refreshCatalog); }
+    catch (error) {
+      if (!catalog || !opts.onStale) throw error;
+      console.warn("[karaoke] catalog refresh failed, using last library", { fallback: true, path }, error);
+      opts.onStale();
+    }
     let m;
     if (url.pathname === "/api/settings" && method === "GET") return { values: settings, schema: [], warnings: [] };
     if (url.pathname === "/api/songs" && method === "GET") {

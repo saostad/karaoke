@@ -194,6 +194,16 @@ async function api(path, opts = {}) {
   return data;
 }
 
+// Public tabs can stay open for days. The phone refreshes its catalog natively,
+// and the home server already serves the current library on every request.
+async function latestLibrary(path, opts = {}) {
+  if (!WEB || PHONE_LIBRARY) return api(path, opts);
+  return webApi(path, {
+    refreshCatalog: true,
+    onStale: () => toast("Could not refresh songs. Using the last library until the next check.", "err"),
+  });
+}
+
 // After an update, the pages reload themselves: the TV and phone apps keep a page open for days,
 // and coming back to the app shows that same page. Never during a song, while someone types, or
 // while the TV's search is open: then when the next page is opened.
@@ -1457,17 +1467,21 @@ function scheduledSongs(slot, songs) {
 async function tuneRadio(id, radio, cfg) {
   radioSchedule = radio.schedule;
   const slot = radioSlot(radio);
-  if (!slot || sessionGet("radioSlot") === slot.part) return;
+  if (!slot) return;
+  const members = slot.ids.join(",");
+  if (sessionGet("radioSlot") === slot.part && sessionGet("radioMembers") === members) return;
   const revision = orderRevision;
   const [{ songs }, { moods }] = await Promise.all([api("/api/songs"), api("/api/moods")]);
   if (!radioOn() || revision !== orderRevision) return;
-  const selection = new Set((sessionGet("radioSelection") || "").split(","));
+  const selected = sessionGet("radioSelection");
+  const selection = selected && new Set(selected.split(","));
   const current = songs.find(s => s.id === id);
-  const pool = scheduledSongs(slot, songs.filter(s => s.status === "ready" && selection.has(s.id)));
+  const pool = scheduledSongs(slot, songs.filter(s => s.status === "ready" && (!selection || selection.has(s.id))));
   if (!current || !pool.length) return;
   const queue = djQueue(current, pool, { moods, recent: recentIds(), variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap });
   saveOrder([id, ...queue.map(s => s.id)]);
   sessionSet("radioSlot", slot.part);
+  sessionSet("radioMembers", members);
 }
 
 async function playMix(kind, songs, all) {
@@ -1482,7 +1496,8 @@ async function playMix(kind, songs, all) {
       api("/api/moods"), getSettings(), kind === "radio" ? api("/api/radio") : null,
     ]);
     const slot = station && radioSlot(station);
-    const selection = songs.map(s => s.id);
+    const selection = new Set(songs.map(s => s.id));
+    const filtered = all.some(s => s.status === "ready" && !selection.has(s.id));
     if (slot) songs = scheduledSongs(slot, songs);
     const onAir = (fresh) => {
       if (kind !== "radio") return;
@@ -1492,8 +1507,9 @@ async function playMix(kind, songs, all) {
       sessionSet("radioQuiet", null);
       sessionSet("radioStories", null);
       sessionSet("radioSlot", slot?.part || null);
+      sessionSet("radioMembers", slot?.ids.join(",") || null);
       sessionSet("radioGreeted", slot?.part || null);
-      sessionSet("radioSelection", selection.join(","));
+      sessionSet("radioSelection", filtered ? [...selection].join(",") : null);
       activePlayer?.showRadio();
     };
     const last = [activePlayer?.id, sessionGet("lastSung"), ...recent].find((id) => id && all.some((s) => s.id === id));
@@ -1862,23 +1878,14 @@ async function viewHome() {
   async function load() {
     clearTimeout(timer);
     try {
-      const [res] = await Promise.all([api("/api/songs"), playlistsSync(), getSettings()]);
+      const [res] = await Promise.all([latestLibrary("/api/songs"), playlistsSync(), getSettings()]);
       if (!alive) return;
       lastSongs = res.songs;
       lastFilters = res.filters;
       aiBox.innerHTML = aiCard(res.runtime);
       webNote.innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a>.</div>` : "";
       const busy = lastSongs.filter((s) => ["queued", "processing", "error"].includes(s.status));
-      const waiting = sessionGet("openWhenReady");
-      const mine = waiting && lastSongs.find((s) => s.id === waiting);
-      if (mine && mine.status === "ready") {
-        sessionSet("openWhenReady", null);
-        if ((await getSettings()).values.open_player_when_ready) {
-          toast(`“${mine.title}” is ready. Sing!`, "ok");
-          location.hash = `#/play/${mine.id}`;
-          return;
-        }
-      } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
+      if (await openProcessedSong(lastSongs)) return;
 
       // Folded (the default): only how many songs are processing, waiting or failed; a tap on
       // the heading shows them all. Each screen remembers which.
@@ -2249,23 +2256,15 @@ async function viewLibrary(qs = "") {
     clearTimeout(timer);
     const asked = ++turn, query = find.value;
     try {
-      const res = await api(songsUrl(query, filter)), { songs, runtime } = res;
+      const path = songsUrl(query, filter);
+      const res = await (query.trim() ? api(path) : latestLibrary(path)), { songs, runtime } = res;
       if (asked !== turn || !alive) return;
       filters = res.filters;
       showFilters(filters);
       aiBox.innerHTML = aiCard(runtime);
       document.getElementById("webNote").innerHTML = res.web_error && !TV ? `<div class="notice err">The songs could not be published to the web player: ${esc(res.web_error)} <a href="#/settings">Settings → Web player</a> has Publish; it also tries again by itself.</div>` : "";
       const busy = songs.filter((s) => ["queued", "processing"].includes(s.status));
-      const waiting = sessionGet("openWhenReady");
-      const mine = waiting && songs.find((s) => s.id === waiting);
-      if (mine && mine.status === "ready") {
-        sessionSet("openWhenReady", null);
-        if ((await getSettings()).values.open_player_when_ready) {
-          toast(`“${mine.title}” is ready. Sing!`, "ok");
-          location.hash = `#/play/${mine.id}`;
-          return;
-        }
-      } else if (mine && mine.status === "error") sessionSet("openWhenReady", null);
+      if (await openProcessedSong(songs)) return;
 
       const list = res.found
         ? foundSongs(res).filter(({ song }) => matchesType(song, typeMode))
@@ -2378,6 +2377,19 @@ function openWhenReady(songs) {
   if (PHONE_APP) return;
   const first = (songs || []).find((s) => s.status !== "error");
   if (first) sessionSet("openWhenReady", first.id);
+}
+
+async function openProcessedSong(songs) {
+  const waiting = sessionGet("openWhenReady");
+  const mine = waiting && songs.find((s) => s.id === waiting);
+  if (!mine || !["ready", "error"].includes(mine.status)) return false;
+  sessionSet("openWhenReady", null);
+  if (mine.status === "error" || !(await getSettings()).values.open_player_when_ready) return false;
+  // A radio session in the mini-player picks up this song through its schedule.
+  if (activePlayer && radioOn()) return false;
+  toast(`“${mine.title}” is ready. Sing!`, "ok");
+  location.hash = `#/play/${mine.id}`;
+  return true;
 }
 
 async function addLink(url) {
@@ -6793,7 +6805,7 @@ async function viewTvLibrary() {
   async function load() {
     try {
       let seconds, across;
-      const answer = await api(songsUrl("", filter), { since: listSeen });
+      const answer = await latestLibrary(songsUrl("", filter), { since: listSeen });
       if (answer) ({ songs, filters, runtime: serverRuntime, refresh_seconds: seconds, tv_songs_per_row: across } = answer);
       playlists = await playlistsSync();
       if (!alive) return;  // a song was picked meanwhile: this screen is put away, as it is
@@ -7962,7 +7974,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const n = Number(sessionGet("radio")) || 0;
     const plan = { n, next: null, sounds: [], weather: null };
     plan.ready = (async () => {
-      const radio = await api("/api/radio");
+      const radio = await latestLibrary("/api/radio");
       await tuneRadio(id, radio, cfg);
       const next = await songAfter(id);
       plan.next = next;
