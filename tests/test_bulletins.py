@@ -53,6 +53,7 @@ def test_calendar_uses_known_facts_only_and_skips_cancellations_and_politics():
         + event("Full Moon Hike", details="Election campaign")
         + event("Church yoga")
         + event("Full Moon Hike", details="مسجد")
+        + event("Guided Hike - Traffic Advisory")
         + event("Unknown event")
         + event("Full Moon Hike", details="unverified free text")
     )
@@ -80,7 +81,50 @@ END:VEVENT
     assert "ساعت دو بعدازظهر" in items[0].text and "زنان" in items[0].text
 
 
-def test_weather_and_roads_must_cover_the_entire_air_window():
+def test_arts_and_distinct_outings_lead_the_bulletin():
+    now = datetime(2026, 12, 21, 13, tzinfo=g.ATL)
+    gallery = r"""BEGIN:VEVENT
+DTSTART:20261222T130000Z
+SUMMARY:Circle Gallery Presents: Contrapunto Latin American Artists Collective
+LOCATION:Jackson Street Building\, Circle Gallery
+END:VEVENT
+"""
+    raw = "BEGIN:VCALENDAR\n" + gallery + gallery.replace("Circle Gallery", "Unknown")
+    exhibit, = g.events("UGA", raw, now, 6)
+    assert "نمایشگاه" in exhibit.text and "هنرمندان آمریکای لاتین" in exhibit.text
+    parks = "".join(
+        f"<a class='eventTitle' href='/info/77?c=2' aria-label='{venue} State Park - "
+        f"{title} - Wednesday, Dec 23, 2026 6 PM to 8 PM'></a>"
+        for venue, title in [
+            ("Fort Yargo", "Junior Ranger Camp"),
+            ("Tallulah Gorge", "Winter Jr. Ranger Camp"),
+            ("Fort Yargo", "Pinecone Craft"),
+        ]
+    )
+    camp, another_camp, craft = g.events("Georgia State Parks", parks, now, 6)
+    sky = g.Story("forecast", "NWS", g.NWS, "هوا")
+    pool = [sky, camp, another_camp, craft, exhibit]
+    assert list(b.ordered(pool, [], 0, 0)) == [camp, exhibit, craft, sky]
+    history = [{"key": camp.key, "community": False, "text": camp.text}]
+    ranked = list(b.ordered(pool, history, 0, 0, repeats=True))
+    assert ranked == [another_camp, exhibit, craft, sky]
+
+
+def test_different_hikes_leave_space_for_other_kinds_of_outings():
+    now = datetime(2026, 12, 21, 13, tzinfo=g.ATL)
+    raw = "".join(
+        f"<a class='eventTitle' href='/info/77?c=2' aria-label='Fort Yargo State Park - "
+        f"{title} - Wednesday, Dec 23, 2026 6 PM to 8 PM'></a>"
+        for title in ["Full Moon Hike", "Waterfall Hike", "Campfire Songs and Sing-alongs"]
+    )
+    moon, falls, songs = g.events("Georgia State Parks", raw, now, 6)
+    pool = [moon, falls, songs]
+    assert list(b.ordered(pool, [], 0, 0)) == [moon, songs]
+    history = [{"key": moon.key, "community": False, "text": moon.text}]
+    assert list(b.ordered(pool, history, 0, 0, repeats=True)) == [falls, songs]
+
+
+def test_weather_must_cover_the_entire_air_window():
     at = datetime(2026, 12, 21, 7, 30, tzinfo=g.ATL)
     end = at + timedelta(minutes=30)
     nws = json.dumps(
@@ -105,41 +149,6 @@ def test_weather_and_roads_must_cover_the_entire_air_window():
     assert not list(g.weather(nws, at, end + timedelta(seconds=1), 1))
     with pytest.raises(ValueError):
         list(g.weather(nws, at + timedelta(hours=2), end, 1))
-    url = "https://us-datacloud.one.network/wzdxopenfeed?test"
-    data = {
-        "feed_info": {"update_date": at.isoformat()},
-        "features": [
-            {
-                "properties": {
-                    "core_details": {
-                        "event_type": "work-zone",
-                        "road_names": ["I-75"],
-                        "direction": "northbound",
-                        "description": "Road construction on I-75 northbound at I-285.",
-                    },
-                    "is_start_date_verified": True,
-                    "event_status": "active",
-                    "start_date": at.isoformat(),
-                    "end_date": (end + timedelta(hours=1)).isoformat(),
-                }
-            }
-        ],
-    }
-
-    def read(target):
-        if target == g.ROADS:
-            return json.dumps(
-                [{"state": "Georgia", "active": True, "needapikey": False, "url": {"url": url}}]
-            )
-        assert target == url
-        return json.dumps(data)
-
-    story = next(g.traffic(read, at, end, 60))
-    assert "شمال" in story.text and "?" not in story.url
-    data["features"][0]["properties"]["end_date"] = end.isoformat()
-    assert not list(g.traffic(read, at, end, 60))
-    with pytest.raises(ValueError):
-        list(g.traffic(read, at, end, 15))
 
 
 def test_failed_source_does_not_let_arbitrary_headlines_through(service, caplog):
@@ -150,7 +159,7 @@ def test_failed_source_does_not_let_arbitrary_headlines_through(service, caplog)
 
     at = datetime(2026, 12, 21, 12, tzinfo=g.ATL)
     items, failed = g.collect(service.settings, at, at, at + timedelta(minutes=30), 1, get)
-    assert not items and "MARTA" in failed and "GPB" not in failed
+    assert not items and "UGA" in failed and "GPB" not in failed
     assert all(r.fallback for r in caplog.records) and "Private" not in caplog.text
 
 
@@ -208,6 +217,24 @@ def test_news_is_prepared_once_persisted_and_expires(service, monkeypatch):
     assert not b.available(service, at + 1800)
     service.settings.update({"radio_news": False})
     assert not b.available(service, at)
+
+
+@pytest.mark.parametrize("source", ["MARTA", "GDOT"])
+def test_prepared_transport_edition_is_replaced_before_playback(service, monkeypatch, source):
+    p = presenter(service, monkeypatch)
+    service.settings.update({"radio_news": True})
+    at = timestamp("2026-12-21T12:00")
+    (service.radio_dir / "old.mp3").write_bytes(b"old")
+    detail = json.dumps({"items": [{"source": source}]})
+    service.db.write(
+        "INSERT INTO bulletins VALUES(?,?,?,?,?,?)",
+        (at, at + 1800, "ready", at, "old.mp3", detail),
+    )
+    assert not b.available(service, at)
+    news = g.Story("tour", "UGA", g.UGA, "بازدید از موزه")
+    b.tick(p, clock=lambda: at, collect=lambda *args: ([news], []))
+    current, = b.available(service, at)
+    assert current["clip"] != "old.mp3"
 
 
 def test_bulletin_clock_uses_slot_and_custom_station():
@@ -340,7 +367,8 @@ def test_hourly_editions_recheck_old_stories_and_put_updates_first(service, monk
     assert [x["id"] for x in b.available(service, at + 7200)] == [at + 7200]
 
 
-def test_hourly_round_checks_both_features_and_forecasts(service):
+@pytest.mark.parametrize("slot", range(4))
+def test_hourly_round_checks_features_and_forecasts_without_transport(service, slot):
     at = datetime(2026, 12, 21, 3, tzinfo=g.ATL)
     urls = []
 
@@ -348,8 +376,9 @@ def test_hourly_round_checks_both_features_and_forecasts(service):
         urls.append(url)
         raise OSError("offline")
 
-    items, failed = g.collect(service.settings, at, at, at + timedelta(minutes=30), 3, get)
-    assert not items and {g.NWS, g.GPB, g.MARTA}.issubset(urls)
+    items, failed = g.collect(service.settings, at, at, at + timedelta(minutes=30), slot, get)
+    assert not items and {g.NWS, g.GPB, g.UGA, g.PARKS}.issubset(urls)
+    assert not ({"MARTA", "GDOT"} & set(failed))
     assert len(set(urls)) == len(urls) == len(failed)
 
 

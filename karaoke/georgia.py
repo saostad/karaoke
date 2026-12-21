@@ -25,9 +25,7 @@ from .radio import fa_number, fa_time
 log = logging.getLogger(__name__)
 ATL = ZoneInfo("America/New_York")
 NWS = "https://api.weather.gov/gridpoints/FFC/51,87/forecast"
-ROADS = "https://datahub.transportation.gov/resource/69qe-yiui.json"
 PARKS = "https://explore.gastateparks.org/events"
-MARTA = "https://itsmarta.com/holiday-operating-schedule.aspx"
 UGA = "https://calendar.uga.edu/calendar.ics"
 TODAY = "https://news.uga.edu/feed/"
 DNR = "https://georgiawildlife.com/recent-press-release-dnr"
@@ -37,6 +35,7 @@ SCHOOL = "https://atlantapcc.com/school/"
 PARS = "https://gatech.campuslabs.com/engage/organization/pars"
 DAYS = "دوشنبه سه‌شنبه چهارشنبه پنجشنبه جمعه شنبه یکشنبه".split()
 BLOCK = re.compile(
+    r"traffic|(?:road|lane) closures?|work[ -]zones?|construction advisory|detours?|ترافیک|"
     r"politic|election|govern(or|ment)|legislat|senat|president|congress|campaign|democrat|"
     r"mayor|policy|debate|moslem|diwali|kwanzaa|ramadan|hanukkah|easter|buddhis|hindu|"
     r"مذهبی|سیاسی|حکومت|رئیس.جمهور|تظاهرات|مسیح|اسلام|دینی|یهود|مراسم دینی|لغوشده|"
@@ -47,6 +46,17 @@ BLOCK = re.compile(
     re.I,
 )
 TOPICS = {
+    r"photography hike": "پیاده‌روی و عکاسی",
+    r"pinecone craft": "کاردستی با میوهٔ کاج",
+    r"nature collage": "کلاژ با مواد طبیعی",
+    r"candle[ -]?making": "ساخت شمع",
+    r"soap making": "ساخت صابون",
+    r"campfire .*sing-along": "هم‌خوانی دور آتش",
+    r"storytelling|campfire stories": "قصه‌گویی",
+    r"pottery workshop": "کارگاه سفالگری",
+    r"outdoor movie": "نمایش فیلم در فضای باز",
+    r"morning mill tour": "بازدید از آسیاب",
+    r"guided tours of the old fort": "بازدید از قلعهٔ قدیمی با راهنما",
     r"waterfall hike": "پیاده‌روی با راهنما تا آبشار",
     r"full moon (hike|walk)": "پیاده‌روی زیر نور ماه کامل",
     r"sunset (lantern )?(walk|hike)": "پیاده‌روی هنگام غروب",
@@ -88,7 +98,10 @@ CULTURE = {
     r"poetry|شعرخوانی": "شعرخوانی",
     r"concert|کنسرت": "کنسرت موسیقی",
     r"calligraphy|خوشنویسی": "خوشنویسی",
-    r"film screening": "نمایش فیلم",
+    r"art exhibit|نمایشگاه هنری": "نمایشگاه هنری",
+    r"theat(?:re|er) performance|اجرای تئاتر": "اجرای تئاتر",
+    r"storytelling|قصه‌گویی": "قصه‌گویی",
+    r"film screening|نمایش فیلم": "نمایش فیلم",
     r"persian dance": "رقص ایرانی",
     r"book club": "باشگاه کتاب‌خوانی",
 }
@@ -101,6 +114,7 @@ class Story:
     url: str
     text: str
     community: bool = False
+    activity: str = ""
 
 
 def fetch(url: str, settings: Any) -> str:
@@ -170,6 +184,7 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                     source,
                     "https://explore.gastateparks.org" + path,
                     f"{time_of(at)}، پارک ایالتی {VENUES[venue]} میزبان برنامهٔ {kind} است.",
+                    activity="پیاده‌روی" if kind.startswith("پیاده‌روی") else kind,
                 )
     elif source == "UGA":
         if "BEGIN:VCALENDAR" not in raw:
@@ -188,7 +203,19 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
             if not upcoming(at):
                 continue
             if where == "Georgia Museum of Art" and re.search("Tour at Two|Museum Tour", title):
+                kind = "بازدید از موزه"
                 line = f"در شهر اَتِنز، موزهٔ هنر جورجیا {time_of(at)}، برنامهٔ بازدید با راهنما دارد."
+            elif (
+                where == "Jackson Street Building, Circle Gallery"
+                and title == (
+                    "Circle Gallery Presents: Contrapunto Latin American Artists Collective"
+                )
+            ):
+                kind = "نمایشگاه هنری"
+                line = (
+                    f"در شهر اَتِنز، {time_of(at)}، در گالری سِرکِل می‌تونید "
+                    "از نمایشگاه آثار هنرمندان آمریکای لاتین دیدن کنید."
+                )
             elif (
                 where.startswith("Athens, Ga.")
                 and " vs " in title
@@ -205,6 +232,7 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                     )
                 )
             ):
+                kind = sport
                 team = "زنان" if "Women's" in title else "مردان" if "Men's" in title else ""
                 opponent = topic(
                     title.split(" vs ")[1],
@@ -221,29 +249,13 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                 continue
             link = fields.get("URL", "")
             yield Story(
-                title, source, link if link.startswith("https://calendar.uga.edu/") else UGA, line
+                title,
+                source,
+                link if link.startswith("https://calendar.uga.edu/") else UGA,
+                line,
+                activity=kind,
             )
-    elif source == "MARTA":
-        rows = re.findall(r"<tr\b[^>]*>(.*?)</tr>", raw, re.S | re.I)
-        if not rows:
-            raise ValueError("Missing MARTA table")
-        for row in rows:
-            cells = [plain(t) for t in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S | re.I)]
-            if len(cells) < 4 or cells[2] != cells[3] or cells[2] not in ("Sunday", "Saturday"):
-                continue
-            if not re.fullmatch(r"[A-Za-z]+, [A-Za-z]+ \d+, \d{4}", cells[1]):
-                continue
-            at = datetime.strptime(cells[1], "%A, %B %d, %Y").replace(tzinfo=ATL)
-            if upcoming(at) and at.strftime("%A") == cells[1].split(",")[0]:
-                schedule = "یکشنبه" if cells[2] == "Sunday" else "شنبه"
-                yield Story(
-                    "marta " + cells[1],
-                    source,
-                    MARTA,
-                    f"در آتلانتا، طبق اعلام مارتا، روز {DAYS[at.weekday()]} "
-                    f"قطارها و اتوبوس‌ها بر اساس برنامهٔ {schedule} حرکت می‌کنند.",
-                )
-    else:
+    elif source == "Atlanta PCC":
         if "wpem-event" not in raw:
             raise ValueError("Missing PCC calendar")
         for block in raw.split("wpem-event-action-url")[1:]:
@@ -261,7 +273,8 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                     source,
                     PCC,
                     f"مرکز فرهنگی ایرانیان آتلانتا، {time_of(at)}، برنامهٔ {kind} برگزار می‌کند.",
-                    True,
+                    community=True,
+                    activity=kind,
                 )
 
 
@@ -290,61 +303,6 @@ def weather(raw: str, at: datetime, expires: datetime, hours: int) -> Iterator[S
             line += f" احتمال بارش هم {fa_number(rain)} درصد است."
         yield Story("nws " + str(at.date()) + label, "NWS", NWS, line)
         break
-
-
-def traffic(
-    get: Callable[[str], str], now: datetime, expires: datetime, age: int
-) -> Iterator[Story]:
-    # Discover the public feed afresh. Never store its query in data, logs or a catalog.
-    url = next(
-        r["url"]["url"]
-        for r in json.loads(get(ROADS))
-        if r["state"] == "Georgia" and r["active"] is True and r["needapikey"] is False
-    )
-    if not url.startswith("https://us-datacloud.one.network/wzdxopenfeed?"):
-        raise ValueError("Unexpected GDOT source")
-    data = json.loads(get(url))
-    stamp = datetime.fromisoformat(data["feed_info"]["update_date"])
-    if stamp >= expires or expires - stamp > timedelta(minutes=age):
-        raise ValueError("Outdated road report")
-    directions = dict(northbound="شمال", southbound="جنوب", eastbound="شرق", westbound="غرب")
-    roads = {
-        "I-75": "هفتاد و پنج",
-        "I-85": "هشتاد و پنج",
-        "I-20": "بیست",
-        "I-285": "دویست و هشتاد و پنج",
-        "I-16": "شانزده",
-        "I-95": "نود و پنج",
-    }
-    for item in data["features"]:
-        p = item["properties"]
-        d = p["core_details"]
-        road, direction = d["road_names"][0], d["direction"]
-        if (
-            p["event_status"] != "active"
-            or d["event_type"] != "work-zone"
-            or not p.get("is_start_date_verified")
-            or road not in roads
-            or direction not in directions
-            or datetime.fromisoformat(p["start_date"]) > now
-            or datetime.fromisoformat(p["end_date"]) <= expires
-        ):
-            continue
-        match = re.match(
-            r"Road (?:maintenance|construction) on ([\w-]+) (\w+) "
-            r"(?:at|exit to|before|past|near) (I-\d+)\b",
-            d.get("description", ""),
-        )
-        if not match or match[1] != road or match[2] != direction or match[3] not in roads:
-            continue
-        cross = match[3]
-        yield Story(
-            f"{road} {direction} {cross}",
-            "GDOT",
-            "https://datahub.transportation.gov/d/69qe-yiui",
-            f"ادارهٔ راه جورجیا، در مسیر {directions[direction]} بزرگراه {roads[road]}، "
-            f"نزدیک تقاطع با بزرگراه {roads[cross]}، عملیات جاده‌ای گزارش کرده است.",
-        )
 
 
 def features(source: str, raw: str, now: datetime, days: int) -> Iterator[Story]:
@@ -400,6 +358,7 @@ def features(source: str, raw: str, now: datetime, days: int) -> Iterator[Story]
                     source,
                     "https://georgiawildlife.com" + link[1],
                     "ادارهٔ منابع طبیعی جورجیا از آغاز مسابقهٔ هنری پرنده‌نگری نوجوانان خبر داد.",
+                    activity="مسابقهٔ هنری",
                 )
     elif source == "GPB":
         links = re.findall(r'href="(/news/(\d{4}/\d\d/\d\d)/([a-z0-9-]+))"', raw)
@@ -450,18 +409,12 @@ def collect(
     get: Callable[[str], str] | None = None,
 ) -> tuple[list[Story], list[str]]:
     read = get or (lambda url: fetch(url, s))
-    sources = [("Georgia State Parks", PARKS), ("UGA", UGA), ("MARTA", MARTA)]
-    if slot in (0, 2):
-        sources[:0] = [("NWS", NWS), ("GDOT", ROADS)]
-        if slot == 2:
-            sources = [sources[i] for i in (1, 4, 3, 2, 0)]
-    if slot in (1, 3):
-        sources[:0] = [("UGA Today", TODAY), ("Georgia DNR", DNR), ("GPB", GPB)]
-    if s["radio_news_times"] == "hourly":
-        # Every hourly edition can pick up a changed forecast or a new report.
-        sources.extend([("NWS", NWS), ("GDOT", ROADS), ("UGA Today", TODAY),
-                        ("Georgia DNR", DNR), ("GPB", GPB)])
-        sources = list(dict.fromkeys(sources))
+    sources = [("UGA", UGA), ("Georgia State Parks", PARKS)]
+    hourly = s["radio_news_times"] == "hourly"
+    if hourly or slot in (1, 3):
+        sources.extend([("Georgia DNR", DNR), ("UGA Today", TODAY), ("GPB", GPB)])
+    if hourly or slot in (0, 2):
+        sources.append(("NWS", NWS))
     if s["radio_news_community"]:
         sources.insert(0, ("Atlanta PCC", PCC))
         if slot == 3:
@@ -471,9 +424,7 @@ def collect(
         try:
             if url == NWS:
                 stories = weather(read(url), at, expires, s["radio_news_fresh"])
-            elif url == ROADS:
-                stories = traffic(read, now, expires, s["radio_news_roads"])
-            elif url in (UGA, MARTA, PARKS, PCC):
+            elif url in (UGA, PARKS, PCC):
                 stories = events(name, read(url), expires, s["radio_news_days"])
             else:
                 stories = features(name, read(url), now, s["radio_news_days"])

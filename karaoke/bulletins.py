@@ -21,6 +21,11 @@ if TYPE_CHECKING:
     from .service import Service
 
 log = logging.getLogger(__name__)
+RETIRED_SOURCES = {"GDOT", "MARTA"}
+
+
+def has_transport(detail: str) -> bool:
+    return any(x["source"] in RETIRED_SOURCES for x in json.loads(detail).get("items", []))
 
 
 def schedule(s: Any, now: int) -> Iterator[tuple[int, int, int]]:
@@ -66,7 +71,9 @@ def available(svc: Service, now: int) -> list[dict[str, Any]]:
             "id": r["start"],
         }
         for r in rows
-        if r["start"] in windows and (svc.radio_dir / r["clip"]).is_file()
+        if r["start"] in windows
+        and not has_transport(r["detail"])
+        and (svc.radio_dir / r["clip"]).is_file()
     ]
 
 
@@ -76,7 +83,7 @@ def status(svc: Service) -> dict[str, Any] | None:
     now = int(time.time())
     start, _, _ = next(schedule(svc.settings, now))
     row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
-    if row:
+    if row and not has_transport(row["detail"]):
         return {"start": start, "state": row["state"], **json.loads(row["detail"])}
     return {"start": start, "state": "scheduled"}
 
@@ -122,29 +129,46 @@ def ordered(
     pool: list[georgia.Story], history: list[dict], pct: int, slot: int, *, repeats: bool = False
 ):
     # History only ranks this hour's verified feed. Never replay archived text,
-    # including expired forecasts, cancelled events and yesterday's road works.
+    # including expired forecasts and cancelled events.
+    history = [item for item in history if item.get("source") not in RETIRED_SOURCES]
     last = {item["key"]: (i, item.get("text")) for i, item in enumerate(history)}
     community = sum(x["community"] for x in history)
     seen: set[str] = set()
     fresh, previous = [], []
     for story in pool:
+        if story.source in RETIRED_SOURCES or story.key in seen:
+            continue
+        # A recurring event can appear on several dates. Keep its next occurrence.
+        seen.add(story.key)
         past = last.get(story.key)
         if past is None or (past[1] is not None and past[1] != story.text):
             fresh.append(story)
         elif repeats:
             previous.append(story)
     previous.sort(key=lambda x: last[x.key][0])
-    for choices in (fresh, previous):
+    # Within each desk, favor updates and rotate sources before taking a second
+    # item from one calendar. Several parks can advertise the same activity.
+    seen.clear()
+    activities: set[str] = set()
+    for events_first in (True, False):
+        choices = [
+            x for x in fresh + previous if bool(x.activity or x.community) == events_first
+        ]
+        choices.sort(key=lambda x: x.community != (slot == 3))
         selected = set()
         for first in (True, False):
-            for story in sorted(choices, key=lambda x: x.community != (slot == 3)):
-                if story.key in seen or (first and story.source in selected):
+            for story in choices:
+                if story.key in seen or story.activity in activities:
+                    continue
+                if first and story.source in selected:
                     continue
                 if story.community:
                     if (community + 1) * 100 > (len(history) + 1) * pct:
                         continue
                     community += 1
                 selected.add(story.source)
+                if story.activity:
+                    activities.add(story.activity)
                 seen.add(story.key)
                 yield story
 
@@ -254,7 +278,7 @@ def tick(
         if start - now > lead * 60:
             continue
         row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
-        if row:
+        if row and not has_transport(row["detail"]):
             if row["state"] == "ready" and (svc.radio_dir / row["clip"]).is_file():
                 continue
             if now - row["checked"] < s["radio_news_retry"] * 60:

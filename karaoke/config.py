@@ -525,8 +525,6 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_community", "Iranian community share (%)", 20, "int", min=0, max=40,
           group="Radio"),
     Field("radio_news_fresh", "Oldest forecast (hours)", 18, "int", min=1, max=24, group="Radio"),
-    Field("radio_news_roads", "Oldest road report at airtime (min)", 60, "int", min=1, max=120,
-          group="Radio"),
     Field("radio_news_timeout", "News source timeout (s)", 12, "int", min=1, max=60, group="Radio"),
     Field("radio_news_mb", "News source size limit (MB)", 8, "int", min=1, max=32, group="Radio"),
     Field("radio_news_retry", "Retry missing news (min)", 5, "int", min=1, max=30, group="Radio"),

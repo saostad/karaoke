@@ -395,7 +395,7 @@ offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per
 each hour in Atlanta. Set News times to `hourly` or enter four custom times.
 Players play each edition once at the first song break in the next half hour.
 The opening identifies the scheduled edition even if the previous song ended late.
-Every hour the studio checks the sources again, leads with new or changed reports,
+Every hour the studio checks the sources again, prioritizes updates within each topic,
 and can reuse still-confirmed stories to fill out the bulletin. Expired reports and
 old audio never fill a missing edition. The computer needs to be awake with Smart
 Voices running and automatic web publishing enabled. The studio shows the copy,
@@ -405,10 +405,11 @@ Between songs the presenter uses the listener's local time. The players check th
 minute of the announcement, including any speech before it. For example, 2:58 is
 a few minutes to three and 3:02 is a few minutes past three. Event times stay exact.
 
-The desk uses the National Weather Service forecast, the US DOT registry of Georgia
-work zones, MARTA special schedules, Georgia State Parks, the University of Georgia
-calendar, selected UGA Today, Georgia DNR and GPB reports, the Persian Cultural Center
-of Atlanta and Georgia Tech PARS. Road announcements cover reported construction.
+The desk leads with arts, family activities and outings from the University of Georgia
+calendar, Georgia State Parks and the Persian Cultural Center of Atlanta. It varies the
+activities within each edition, even when several parks offer the same event. Other
+sources include Georgia Tech PARS, Georgia DNR, UGA Today, GPB and the National Weather
+Service forecast. Traffic reports and transit schedules are excluded.
 Only recognized facts go into the Persian templates. The studio aims for up to one
 community story per five items, subject to availability. It keeps source links and
 recording status in SQLite. Public players receive the finished recording and play window.
