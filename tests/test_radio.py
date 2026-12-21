@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -344,6 +345,17 @@ def test_mid_batch_change_never_reuses_mixed_pronunciations(quick):
     presenter.revision = lambda s: ("a" * 64, "dorna")
     assert presenter.tick() == 2
     assert radio.active_revision(quick) == "a" * 64
+
+
+def test_each_story_includes_its_own_follow_up():
+    # The players choose one entry at random. A separate entry isn't a second sentence.
+    rows = json.loads(radio.NAMES_FILE.with_name("radio_stories.json").read_text("utf-8"))
+    for row in rows:
+        for lang in ("fa", "en"):
+            for story in row.get(lang, []):
+                assert story.endswith("."), (row["artist"], story)
+                sentences = re.split(r"[.?!؟]\s+", story[:-1])
+                assert len(sentences) >= 2 and all(s.strip() for s in sentences), story
 
 
 def test_stories_are_sourced_matched_to_the_recording_and_only_published_when_ready(quick):
