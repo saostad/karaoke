@@ -9041,11 +9041,23 @@ function matchesVoice(text, query) {
 }
 
 // ---------- settings ----------
-function settingsMatch(text, query) {
+function matchingSettings(items, query) {
   const terms = wordsOf(query);
-  const words = wordsOf(text);
-  return terms.every(term => words.some(word =>
-    word.includes(term) || (term.length >= 4 && matchesVoice(word, term))));
+  const literal = (words, term) => words.some(word => word.includes(term));
+  const exact = items.filter(({ words }) => terms.every(term => literal(words, term)));
+  // Don't let an approximate match like "new" bury the actual "News" settings.
+  if (exact.length) return new Set(exact);
+  const matches = new Set();
+  let fewest = Infinity;
+  for (const item of items) {
+    const missing = terms.filter(term => !literal(item.words, term));
+    if (missing.length > fewest || !missing.every(term => term.length > 1 &&
+      item.words.some(word => matchesVoice(word, term)))) continue;
+    if (missing.length < fewest) matches.clear();
+    fewest = missing.length;
+    matches.add(item);
+  }
+  return matches;
 }
 
 function settingsFilter(form, schema, input) {
@@ -9053,24 +9065,20 @@ function settingsFilter(form, schema, input) {
     ...(f.choices || [])].join(" ")]));
   const groups = [...form.querySelectorAll("[data-settings-group]")].map(section => {
     const items = [...section.querySelectorAll(".field, [data-settings-card]")].map(item => ({
-      item, text: item.dataset.settingsCard || labels.get(item.dataset.field),
+      item, words: wordsOf(item.dataset.settingsCard || labels.get(item.dataset.field)),
     }));
     return { section, items };
   });
+  const all = groups.flatMap(group => group.items);
   const none = document.getElementById("noSettings");
   function filter() {
-    let any = false;
+    const matches = matchingSettings(all, input.value);
     for (const { section, items } of groups) {
-      let visible = false;
-      for (const { item, text } of items) {
-        item.hidden = !settingsMatch(text, input.value);
-        if (!item.hidden) visible = true;
-      }
-      section.hidden = !visible;
-      if (visible) any = true;
+      for (const entry of items) entry.item.hidden = !matches.has(entry);
+      section.hidden = !items.some(entry => matches.has(entry));
     }
-    none.hidden = any;
-    form.querySelector("[type=submit]").hidden = !any;
+    none.hidden = matches.size > 0;
+    form.querySelector("[type=submit]").hidden = !matches.size;
   }
   input.oninput = filter;
   filter();

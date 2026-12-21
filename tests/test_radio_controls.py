@@ -37,7 +37,7 @@ def test_settings_search_is_local_and_keeps_edits():
       const groups = [group(field,studio),group(other)];
       const form = {querySelectorAll:()=>groups,querySelector:()=>({})};
       settingsFilter(form, [{key:"radio_news_times",group:"Radio",label:"News times"},
-        {key:"music_volume",group:"Playback",label:"Volume"}], search);
+        {key:"music_volume",group:"Playback",label:"Volume",help:"Use the new levels"}], search);
     """ + click + """
       header.onclick({preventDefault(){}});
       assert.equal(search.focused,true);
@@ -48,6 +48,10 @@ def test_settings_search_is_local_and_keeps_edits():
       }
       search.value="radio times";search.oninput();
       assert(!field.hidden && studio.hidden && groups[1].hidden);
+      search.value="news";search.oninput();
+      assert(!field.hidden && other.hidden, "new must not match when news is available");
+      search.value="news tiems";search.oninput();
+      assert(!field.hidden && other.hidden);
       search.value="nothinghere";search.oninput();assert(none.hidden===false);
       search.value="";search.oninput();assert(none.hidden && !other.hidden);
       assert.equal(field.value,"my edit");
