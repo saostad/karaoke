@@ -50,6 +50,8 @@ class CarRadio(
         var theme: Sound? = null
         var special: Pair<RadioSegment, Sound>? = null
         var segments: List<RadioSegment> = emptyList()
+        var forecast = emptyList<Sound>()
+        var checkingWeather = false
         var ready = false
         var sounds: List<Sound> = emptyList()
     }
@@ -63,12 +65,22 @@ class CarRadio(
     private val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+    private val ahead = Executors.newSingleThreadExecutor()
+    private val forecast = Executors.newSingleThreadExecutor()
+    private var download: java.util.concurrent.Future<*>? = null
     private val clips = File(context.cacheDir, "radio") // shared with the phone's player (PhoneLibrary)
     private var manifest: Pair<String, RadioManifest>? = null // catalog file → its radio (io thread)
 
     var on = false
         private set
     private var plan: Plan? = null
+        set(value) {
+            if (value == null) {
+                download?.cancel(true)
+                download = null
+            }
+            field = value
+        }
     private var talking: Talk? = null
     private var resume: Plan? = null // paused while the presenter spoke after the song
     private var endedWaiting = false // the song ended before its break was ready
@@ -203,6 +215,8 @@ class CarRadio(
     fun release() {
         stop()
         io.shutdown()
+        ahead.shutdownNow()
+        forecast.shutdownNow()
         voice?.release()
         voice = null
     }
@@ -252,7 +266,9 @@ class CarRadio(
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
         val cue = fade?.takeIf { it.endMs < duration && exo.hasNextMediaItem() }
         val position = exo.currentPosition
-        if (plan == null && position >= (cue?.endMs ?: duration) - rules.preloadMs) plan = planBreak()
+        if (plan == null && position >= (cue?.endMs ?: duration) - rules.preloadMs) {
+            plan = planBreak(((cue?.endMs ?: duration) - position).coerceAtLeast(0))
+        }
         if (cue != null && position >= cue.startMs) {
             val level = beforeFade ?: exo.volume.also { beforeFade = it }
             exo.volume = level * cue.gain(position)
@@ -324,7 +340,15 @@ class CarRadio(
     private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
         val special = p.special?.takeIf { it.first.eligible(System.currentTimeMillis() / 1000, segmentHistory()) }
-        val sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" } else p.sounds
+        val sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" }
+        else if (p.forecast.isNotEmpty()) {
+            val index = p.sounds.indexOfFirst { it.what == "message" || it.what == "next" }
+            p.sounds.toMutableList().apply { addAll(if (index < 0) size else index, p.forecast) }
+        } else p.sounds
+        if (special == null && p.checkingWeather) {
+            Log.w(LOG, "Weather delayed, presenter continues without it (fallback=true)")
+            tell("Weather delayed. Skipping the forecast.")
+        }
         if (sounds.isEmpty() || next == null) return false
         val v = voice ?: ExoPlayer.Builder(context)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -406,7 +430,7 @@ class CarRadio(
     }
 
     // ---------- what is said: loaded ahead, off the car's thread ----------
-    private fun planBreak(): Plan {
+    private fun planBreak(remainingMs: Long = 0): Plan {
         // The phone or the car may have synced a new catalog during this song.
         schedule = store.radioSchedule()
         updateSlot()
@@ -419,8 +443,21 @@ class CarRadio(
         val rules = rules
         val site = store.site
         if (next == null || io.isShutdown) { p.ready = true; return p }
+        // Use the same per-stem cache keys as the song player. Neither a large next song
+        // nor a slow weather request may hold the presenter's audio queue.
+        download = ahead.submit {
+            val upcoming = store.find(next) ?: return@submit
+            try {
+                CarCache.preload(context, site, upcoming)
+            } catch (e: Exception) {
+                if (Thread.currentThread().isInterrupted) return@submit
+                Log.w(LOG, "Next song will stream at playback (fallback=true, song=$next)", e)
+                main.post { if (plan === p) tell("Could not preload the next song. Streaming at playback.") }
+            }
+        }
+        p.checkingWeather = RadioPlan.weatherDue(p.n, rules)
+        val checkWeather = p.checkingWeather
         io.execute {
-            var weatherLeftOut = false
             val sounds = try {
                 val radio = manifestNow()
                 if (!radio.on) throw CarError("the radio is off on the web player")
@@ -429,14 +466,31 @@ class CarRadio(
                 if (info?.musicError == true) main.post {
                     if (plan === p) tell("Music levels unavailable. Using the song length.")
                 }
-                val weather = if (RadioPlan.weatherDue(p.n, rules)) try { weather(site) } catch (e: Exception) {
-                    Log.w(LOG, "fallback: the radio leaves the weather out, it can't be read (site=$site, fallback=true): ${e.message}")
-                    weatherLeftOut = true
-                    null
-                } else null
+                if (checkWeather && !forecast.isShutdown) forecast.execute {
+                    try {
+                        val report = weather(site)
+                        val clips = RadioPlan.weatherClips(radio, song, report).map {
+                            val file = clip(site, it.clip)
+                            Sound(it.what, file, length(file))
+                        }
+                        main.post {
+                            if (plan === p && talking == null) {
+                                p.checkingWeather = false
+                                p.forecast = clips
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w(LOG, "Radio omits unavailable weather (fallback=true)", e)
+                        main.post {
+                            p.checkingWeather = false
+                            if (plan === p) tell("Weather unavailable. Skipping the forecast.")
+                        }
+                    }
+                }
                 val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
+                now.timeInMillis += remainingMs
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
-                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), weather,
+                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
                     heard = alreadyHeard, opened = playedOpening, occasion = iranianOccasion(now),
                     part = p.part, newSlot = newSlot)
                 if (said.isEmpty()) throw CarError("the presenter's voice isn't ready yet")
@@ -472,7 +526,6 @@ class CarRadio(
                 if (plan !== p) return@post // a skipped song's download finished late
                 p.sounds = sounds
                 p.ready = true
-                if (weatherLeftOut) tell("The radio couldn't get the weather, so it leaves it out.")
                 if (endedWaiting) present(p)
             }
         }

@@ -414,6 +414,12 @@ data folder. The bot uses getUpdates, accepts private voice notes and skips forw
 Keep it exclusive to this program. Only the verified public username goes into the link.
 Ask listeners to send their own recordings for possible broadcast, without personal details.
 
+The radio prepares its next break and song in parallel, normally 90 seconds before the
+fade ends or the track finishes. Change the lead time under **Settings → Radio**. The
+car uses the same audio cache as its player. The other screens transfer the next two
+tracks and their decoded opening directly to the player. A delayed forecast can be
+left out without delaying the music.
+
 **Next** skips straight to the next song. The presenter returns when that song finishes.
 **Shorten long song intros on radio** uses the lead time set in Display.
 

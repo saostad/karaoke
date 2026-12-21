@@ -32,6 +32,20 @@ class RadioPlanTest {
         assertNull(m.dueSegment(2, 800, emptySet()))
     }
 
+    @Test fun preloadsEachMissingStemThroughItsLastByteAndClosesIt() {
+        val requested = mutableListOf<String>()
+        val remaining = mutableListOf<Int>()
+        preloadStems { name ->
+            requested.add(name)
+            object : java.io.ByteArrayInputStream(ByteArray(DEFAULT_BUFFER_SIZE + 1)) {
+                override fun close() { remaining.add(available()); super.close() }
+            }
+        }
+        assertEquals(listOf("instrumental.mp3", "vocals.mp3"), requested)
+        assertEquals(listOf(0, 0), remaining)
+        assertEquals(listOf("fa-rain", "fa-cold"), RadioPlan.weatherClips(radio, "a", RadioWeather("rain", -3)).map { it.clip })
+    }
+
     @Test fun whatIsSaidBetweenTwoSongs() {
         assertEquals(listOf("a-out", "chime", "fa-hello", "b-next"), said(0))
         assertEquals(listOf("a-out", "b-next"), said(1))
@@ -79,7 +93,7 @@ class RadioPlanTest {
 
     @Test fun onlyPreloadingIsTimedAndOldLyricDelaysAreIgnored() {
         assertEquals(RadioRules(), RadioRules.from(JSONObject("""{"radio_talk_after":0.2}""")))
-        assertEquals(30000L, RadioRules().preloadMs)
+        assertEquals(90000L, RadioRules().preloadMs)
         assertEquals(5000L, RadioRules.from(JSONObject("""{"radio_preload_seconds":5}""")).preloadMs)
     }
 

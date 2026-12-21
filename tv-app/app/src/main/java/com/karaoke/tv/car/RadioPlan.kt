@@ -141,7 +141,7 @@ data class RadioRules(
     val timeEvery: Int = 3,
     val weatherEvery: Int = 6,
     val singerVolume: Int = 100, // percent of the original
-    val preloadMs: Long = 30000, // prepare the break silently before the end
+    val preloadMs: Long = 90000, // prepare the break silently before the end
     val musicLevel: Int = 22, // percent, under the presenter
     val chime: Boolean = true,
     val storyChance: Int = 50,
@@ -202,6 +202,12 @@ object RadioPlan {
 
     fun weatherDue(n: Int, rules: RadioRules) = due(rules.weatherEvery, n + 1)
 
+    fun weatherClips(radio: RadioManifest, song: String, weather: RadioWeather): List<RadioClip> {
+        val says = radio.langs[radio.songs[song]?.lang] ?: radio.langs.values.firstOrNull() ?: return emptyList()
+        return listOfNotNull(says.sky[weather.sky], says.temp[weather.temp.toString()])
+            .filter { it.isNotBlank() }.map { RadioClip("weather", it) }
+    }
+
     /** The clips between [song] and [next] (ids), one after another. n: the breaks so far, from 0. */
     fun clips(n: Int, song: String, next: String?, radio: RadioManifest, rules: RadioRules,
               hour: Int, minute: Int, weather: RadioWeather? = null, random: Random = Random.Default,
@@ -230,8 +236,7 @@ object RadioPlan {
         } else if (due(rules.identEvery, n)) add("ident", one(says.ident))
         if (due(rules.timeEvery, n + 1)) add("time", says.time[timeClip(hour, minute)])
         if (weather != null && due(rules.weatherEvery, n + 1)) {
-            add("weather", says.sky[weather.sky])
-            add("weather", says.temp[weather.temp.toString()])
+            after += weatherClips(radio, song, weather)
         }
         if (radio.messages.isNotEmpty() && due(rules.messageEvery, n + 1)) {
             val i = Math.round((n + 1).toDouble() / rules.messageEvery).toInt() - 1

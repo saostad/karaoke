@@ -111,6 +111,15 @@ object CarCache {
     fun offline(context: Context, k: Kept): Boolean = k.instrumental.isFile ||
         (k.md5.isNotEmpty() && listOf("instrumental.mp3", "vocals.mp3").all { whole(context, key(k.id, it, k.md5[it])) })
 
+    /** Music and vocals must both be in the same cache Media3 will read. */
+    fun preload(context: Context, site: String, song: Kept) {
+        if (song.instrumental.isFile && song.vocals.isFile) return
+        preloadStems { name ->
+            if (whole(context, key(song.id, name, song.md5[name]))) null
+            else stream(context, site, song, name).first
+        }
+    }
+
     /** Downloading a song that was played before: its music and voice come from the cache. */
     fun copier(context: Context) = Cached { id, name, md5, to ->
         if (name != "instrumental.mp3" && name != "vocals.mp3") {
@@ -257,5 +266,18 @@ object CarCache {
         metaDir(context).deleteRecursively()
         singersDir(context).deleteRecursively()
         cardsDir(context).deleteRecursively()
+    }
+}
+
+/** Read through the cache without allocating a whole audio file. Stop when the queue changes. */
+internal fun preloadStems(open: (String) -> java.io.InputStream?) {
+    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    for (name in listOf("instrumental.mp3", "vocals.mp3")) {
+        if (Thread.currentThread().isInterrupted) return
+        open(name)?.use { input ->
+            while (!Thread.currentThread().isInterrupted) {
+                if (input.read(buffer) == -1) break
+            }
+        }
     }
 }

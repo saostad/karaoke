@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { RadioAhead, bedStart, breakClips, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -311,6 +311,7 @@ function playFromList() {
 const radioOn = () => sessionGet("radio") !== null;
 function radioOff() {
   if (!radioOn()) return;
+  radioAhead.clear();
   sessionSet("radio", null);
   sessionSet("radioOpening", null);
   activePlayer?.showRadio();
@@ -2845,14 +2846,36 @@ class StemPlayer {
     this.voices.delayTime.value = this.keyDelay;
     this.headphones?.setKey?.(want);
   }
+  openTracks(urls, tell, prepared) {
+    return Object.fromEntries(Object.entries(urls).map(([k, url]) => {
+      const progress = (got, all) => tell(k, got, all);
+      const track = prepared?.tracks[k];
+      if (!track || track.error) return [k, new Mp3Stream(url, k, progress)];
+      track.progress = progress;
+      progress(track.got, track.total);
+      return [k, track];
+    }));
+  }
+  // Decode just the playable opening. The normal whole-song decode takes over later.
+  async decodeStart(tracks, from) {
+    const duration = Math.max(...Object.values(tracks).map(t => t.samples / t.rate));
+    const until = Math.min(duration, from + HEAD);
+    const first = await Promise.all(Object.entries(tracks).map(async ([k, t]) => {
+      const a = Math.max(0, t.frameAt(from) - 4), b = Math.min(t.frames, t.frameAt(until) + 1);
+      await t.ready(b);
+      const buffer = await this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer);
+      return [k, { buffer, from: (a * MP3_FRAME - t.skip) / t.rate, until }];
+    }));
+    return { from, buffers: Object.fromEntries(first) };
+  }
   // Downloads the tracks ({ track: its MP3 file }; tell(track, bytes so far, all bytes)) and
   // resolves once the song can start at `from` seconds: when the first HEAD seconds from there
   // are here, decoded, and the rest comes fast enough to be decoded whole before they are over
   // (see startsEarly). Else, and for files it can't read as they come, once all of it is
   // decoded. this.whole: all of it decoded, in this.buffers.
-  async load(urls, tell = () => {}, from = 0) {
-    this.tracks = Object.fromEntries(Object.entries(urls).map(([k, url]) => [k, new Mp3Stream(url, k, (got, all) => tell(k, got, all))]));
-    const tracks = Object.values(this.tracks), names = Object.keys(this.tracks);
+  async load(urls, tell = () => {}, from = 0, prepared = null) {
+    this.tracks = this.openTracks(urls, tell, prepared);
+    const tracks = Object.values(this.tracks), streams = this.tracks;
     this.whole = (async () => {
       await Promise.all(tracks.map((t) => t.finished));
       // A track's bytes go to the decoder whole (it may keep them); the pieces were copies.
@@ -2877,11 +2900,8 @@ class StemPlayer {
       const decode = 1 + this.duration / 100;
       await startsEarly(tracks, until >= this.duration - 0.01 ? this.duration - from - START_EARLY_MARGIN
         : until - from - decode - START_EARLY_MARGIN);
-      const pieces = await Promise.all(tracks.map((t) => {
-        const a = Math.max(0, t.frameAt(from) - 4), b = Math.min(t.frames, t.frameAt(until) + 1);
-        return this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer).then((buffer) => ({ buffer, from: (a * MP3_FRAME - t.skip) / t.rate, until }));
-      }));
-      if (!this.buffers.instrumental) this.head = Object.fromEntries(names.map((k, i) => [k, pieces[i]]));
+      const decoded = prepared?.head?.from === from ? prepared.head : await this.decodeStart(streams, from);
+      if (!this.buffers.instrumental) this.head = decoded.buffers;
     })();
     await Promise.race([this.whole, head]);
   }
@@ -3049,7 +3069,10 @@ class Mp3Stream {
       this.got = this.total = bytes.length;
       this.parse(); this.end();
       this.finished = this.error ? Promise.reject(this.error) : Promise.resolve();
-    } else this.finished = this.fetch(url, name, tell);
+    } else {
+      this.progress = tell;
+      this.finished = this.fetch(url, name, (got, all) => this.progress(got, all));
+    }
     this.finished.catch(() => {});  // whoever waits for it shows the error
   }
   async fetch(url, name, tell) {
@@ -3145,6 +3168,9 @@ class Mp3Stream {
   // The frame song time t (seconds) is in.
   frameAt(t) { return Math.max(0, Math.min(this.frames, Math.floor((Math.round(t * this.rate) + this.skip) / MP3_FRAME))); }
 }
+const radioAhead = new RadioAhead((url, name) => new Mp3Stream(url, name));
+const stemUrls = id => ({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` });
+
 // The frames of a whole MP3 file (tests).
 function mp3Frames(bytes) {
   const t = new Mp3Stream(null, "", () => {}, bytes);
@@ -3198,29 +3224,38 @@ class TvStemPlayer extends StemPlayer {
   }
   // Resolves once the piece the song starts with (at `from` seconds) is decoded and the rest
   // of the song comes fast enough to be here before it is played (else once all of it is here).
-  async load(urls, tell = () => {}, from = 0) {
-    this.tracks = Object.fromEntries(Object.entries(urls).map(([k, url]) => [k, new Mp3Stream(url, k, (got, all) => tell(k, got, all))]));
+  async load(urls, tell = () => {}, from = 0, prepared = null) {
+    this.tracks = this.openTracks(urls, tell, prepared);
     const tracks = Object.values(this.tracks);
     await Promise.all(tracks.map((t) => t.head));
     if (tracks.some((t) => t.rate !== STEM_RATE)) throw new Error(UNREADABLE);
     this.samples = Math.max(...tracks.map((t) => t.samples));
     this.duration = this.samples / STEM_RATE;
-    await this.piece(Math.floor(Math.round(from * STEM_RATE) / PIECE));
+    const n = Math.floor(Math.round(from * STEM_RATE) / PIECE);
+    if (prepared?.head?.piece === n) this.pieces.set(n, Promise.resolve(prepared.head.buffers));
+    await this.piece(n);
     await startsEarly(tracks, this.duration - from - START_EARLY_MARGIN);
+  }
+  async decodeStart(tracks, from) {
+    const piece = Math.floor(Math.round(from * STEM_RATE) / PIECE);
+    return { piece, buffers: await this.decodePiece(tracks, piece) };
+  }
+  decodePiece(tracks, n) {
+    const decode = async ([k, t]) => {
+      // MP3 frames build on the ones before them: start a few early.
+      const a = Math.max(0, Math.floor((n * PIECE + t.skip) / MP3_FRAME) - 4);
+      const b = Math.min(t.frames, Math.ceil(((n + 1) * PIECE + FADE + t.skip) / MP3_FRAME) + 1);
+      if (a >= b) return [k, null];  // this track is shorter
+      await t.ready(b);  // still coming: the song waits for it (fill)
+      const buffer = await this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer);
+      return [k, { buffer, from: a * MP3_FRAME - t.skip }];
+    };
+    return Promise.all(Object.entries(tracks).map(decode)).then(Object.fromEntries);
   }
   // Piece n of every track: { track: { buffer, from } }, from = the song's sample it starts at.
   piece(n) {
     if (!this.pieces.has(n)) {
-      const decode = async ([k, t]) => {
-        // MP3 frames build on the ones before them: start a few early.
-        const a = Math.max(0, Math.floor((n * PIECE + t.skip) / MP3_FRAME) - 4);
-        const b = Math.min(t.frames, Math.ceil(((n + 1) * PIECE + FADE + t.skip) / MP3_FRAME) + 1);
-        if (a >= b) return [k, null];  // this track is shorter
-        await t.ready(b);  // still coming: the song waits for it (fill)
-        const buffer = await this.ctx.decodeAudioData(t.bytes.slice(t.at[a], t.at[b]).buffer);
-        return [k, { buffer, from: a * MP3_FRAME - t.skip }];
-      };
-      const p = Promise.all(Object.entries(this.tracks).map(decode)).then(Object.fromEntries);
+      const p = this.decodePiece(this.tracks, n);
       p.catch(() => this.pieces.delete(n));  // whoever waits for it shows the error
       this.pieces.set(n, p);
     }
@@ -7558,6 +7593,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   const destroyPlayer = (opts = {}) => {
     if (!alive) return;
     const keepBridge = handingOff || !!opts.handoff;
+    if (!handingOff) radioAhead.clear();
     alive = false; onAway = null; mediaActs = {};
     if (BG_APP && !keepBridge) { try { window.KaraokeTV.playing(false, "", "", 0, 0); } catch {} }
     if (bridge) { bridge.onExternalPause = null; bridge.onExternalPlay = null; }
@@ -7667,7 +7703,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (TV) $("backBtn").dataset.label = `Background: ${song.background_now.label}`;
     // From where it starts (Skip the music before the singing): it plays once that part is here.
     const from = introSkip(lines, offsetMs, radioOn() ? cfg.radio_skip_intro : cfg.skip_intro, cfg.skip_intro_seconds);
-    await Promise.all([player.load({ instrumental: `/media/${id}/instrumental.mp3`, vocals: `/media/${id}/vocals.mp3` }, tell, from), behind]);
+    await Promise.all([player.load(stemUrls(id), tell, from, radioAhead.take(id)), behind]);
   } catch (e) {
     if (TV) { $("loadText").textContent = e.message; $("loading").classList.add("failed"); }
     else lyricsEl.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
@@ -8025,6 +8061,17 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     });
     return plan;
   }
+  function warmNext(next) {
+    radioAhead.prepare(next.id, stemUrls(next.id), async tracks => {
+      const details = next.lyrics ? next : await api(`/api/songs/${next.id}`);
+      const from = introSkip(details.lyrics.data.lines, details.offset_ms, cfg.radio_skip_intro, cfg.skip_intro_seconds);
+      await Promise.all(Object.values(tracks).map(t => t.head));
+      return player.decodeStart(tracks, from);
+    }, e => {
+      console.warn("[radio] next track will load at playback", { fallback: true, song: next.id }, e);
+      if (alive) toast("Could not preload the next song. It will load when needed.", "err");
+    });
+  }
   // The next song, and what is said before it: loaded ahead, so the break starts in time.
   function planBreak() {
     const n = Number(sessionGet("radio")) || 0;
@@ -8035,13 +8082,19 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (alive) showContact();
       const next = await songAfter(id);
       plan.next = next;
-      if (!next) return;
-      if (weatherDue(n, cfg) && radio.on) {
-        try { plan.weather = await api("/api/radio/weather"); } catch (e) {
+      if (!next || !alive || !radioOn() || handingOff) return;
+      warmNext(next);
+      const track = stationBed(radio, n);
+      const theme = track && loadClip(track).catch((e) => {
+        console.error("[karaoke] station music unavailable", { fallback: true, song: id }, e);
+        if (alive) toast("Station music unavailable. Using the song’s instrumental.", "err");
+      });
+      const weather = weatherDue(n, cfg) && radio.on ? (async () => {
+        try { return await api("/api/radio/weather"); } catch (e) {
           console.warn("[karaoke] radio without the weather", { fallback: true }, e);
           if (!PHONE_APP || !document.hidden) toast("The radio couldn't get the weather, so it leaves it out.", "err");
         }
-      }
+      })() : null;
       plan.music = radio.songs[id]?.music;
       if (radio.songs[id]?.musicError && alive) toast("Music levels unavailable. Radio will use the song length.", "err");
       const heard = (sessionGet("radioStories") || "").split(",").filter(Boolean);
@@ -8056,29 +8109,37 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       plan.part = radioSlot(radio)?.part;
       plan.expired = () => plan.part !== radioSlot(radio)?.part;
       const newSlot = !!plan.part && sessionGet("radioGreeted") !== plan.part;
-      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: plan.weather, heard, occasion, newSlot,
+      const end = player.cancelFade ? player.radioCue[1] / 1000 : player.duration;
+      const at = new Date(Date.now() + (player.playing ? Math.max(0, end - player.time) * 1000 : 0));
+      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, now: at, heard, occasion, newSlot,
         opened: intro === "done", joining: intro === "joining" });
       const feature = clips.find(c => c.what === "story" || c.what === "occasion");
       if (feature) plan.heard = [...heard, feature.clip].join(",");
       if (!clips.length && radio.on) throw new Error("the presenter's voice isn't ready yet");
-      const track = stationBed(radio, n);
-      const theme = track && loadClip(track).catch((e) => {
-        console.error("[karaoke] station music unavailable", { fallback: true, song: id }, e);
-        if (alive) toast("Station music unavailable. Using the song’s instrumental.", "err");
-      });
+      const normal = Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));
       const special = dueSegment(radio, n, segmentHistory(), Date.now() / 1000, cfg.radio_preload_seconds);
-      if (special) {
+      const extra = special && loadClip(special.clip).then(buffer => {
         plan.segments = radio.segments;
-        try { plan.special = { ...special, buffer: await loadClip(special.clip) }; }
-        catch (e) {
-          console.error("[radio] segment unavailable", { fallback: true, type: special.what }, e);
-          if (alive) toast("Radio segment unavailable. Continuing with the presenter.", "err");
-        }
+        plan.special = { ...special, buffer };
+      }).catch(e => {
+        console.error("[radio] segment unavailable", { fallback: true, type: special.what }, e);
+        if (alive) toast("Radio segment unavailable. Continuing with the presenter.", "err");
+      });
+      // Optional weather never holds up the presenter. Insert it only if fully decoded in time.
+      if (weather) {
+        plan.checkingWeather = true;
+        weather.then(async forecast => {
+          if (!forecast || plan.started) return;
+          const clips = breakClips({ n, song: id, next: next.id, radio, cfg, weather: forecast })
+            .filter(c => c.what === "weather");
+          const sounds = await Promise.all(clips.map(async c => ({ what: c.what, buffer: await loadClip(c.clip) })));
+          if (!plan.started) { plan.weather = forecast; plan.forecast = sounds; }
+        }).catch(e => {
+          console.error("[radio] weather clips unavailable", { fallback: true }, e);
+          if (alive) toast("Weather unavailable for this break.", "err");
+        }).finally(() => { plan.checkingWeather = false; });
       }
-      plan.sounds = await Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));
-      plan.theme = await theme;
-      // The next song's files: in the browser's cache by the time it starts.
-      for (const track of ["instrumental", "vocals"]) fetch(`/media/${next.id}/${track}.mp3`).then((r) => r.arrayBuffer()).catch((e) => console.warn("[karaoke] the next song couldn't be loaded ahead", e));
+      [plan.sounds, plan.theme] = await Promise.all([normal, theme, extra]);
     })().catch((e) => {
       console.warn("[karaoke] radio without its presenter", { fallback: true, song: id }, e);
       if (alive && !sessionGet("radioQuiet")) { sessionSet("radioQuiet", "1"); toast(`The radio goes on without its presenter: ${e.message}.`, "err"); }
@@ -8111,6 +8172,16 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     };
     if (!plan.next || !alive || leaving || handingOff) { stopTalk(); return false; }
     if (!plan.sounds.length && !plan.special) { go(); return true; }
+    if (!plan.started) {
+      plan.started = true;
+      if (plan.forecast?.length) {
+        const at = plan.sounds.findIndex(s => s.what === "message" || s.what === "next");
+        plan.sounds.splice(at < 0 ? plan.sounds.length : at, 0, ...plan.forecast);
+      } else if (plan.checkingWeather) {
+        console.warn("[radio] forecast late, continuing without weather", { fallback: true });
+        toast("Forecast delayed. Skipping weather for this break.", "err");
+      }
+    }
     const x = plan.special, now = Date.now() / 1000;
     const segment = x && now >= x.start && now < x.end && !segmentHistory().includes(x.what + x.id) ? x : null;
     const sounds = insertSegment(plan.sounds, segment);

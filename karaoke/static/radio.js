@@ -4,7 +4,7 @@
 // For a song list published before the radio (the same as karaoke/config.py: tests/test_radio.py).
 export const DEFAULTS = {
   radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
-  radio_weather_every: 6, radio_singer_volume: 100, radio_preload_seconds: 30, radio_music_level: 22, radio_chime: true,
+  radio_weather_every: 6, radio_singer_volume: 100, radio_preload_seconds: 90, radio_music_level: 22, radio_chime: true,
   radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 2.4,
   radio_skip_intro: false,
 };
@@ -216,4 +216,34 @@ export function dueSegment(radio, n, heard, now = Date.now() / 1000, ahead = 0) 
 }
 export function insertSegment(sounds, segment) {
   return segment ? [segment, ...sounds.filter(x => x.what === "next")] : sounds;
+}
+
+// One upcoming song. Hand over the streams themselves, including an unfinished download.
+// The next player can start from the decoded opening without decoding two full songs at once.
+export class RadioAhead {
+  constructor(make) { this.make = make; }
+  clear() {
+    const old = this.pending;
+    this.pending = null;
+    if (old) for (const stream of Object.values(old.tracks)) stream.stop.abort();
+  }
+  prepare(id, urls, warm, warn) {
+    if (this.pending?.id === id) return;
+    this.clear();
+    const tracks = Object.fromEntries(Object.entries(urls).map(([k, url]) => [k, this.make(url, k)]));
+    const entry = this.pending = { id, tracks };
+    const failed = e => {
+      if (this.pending !== entry) return;
+      this.clear();
+      warn(e);
+    };
+    for (const stream of Object.values(tracks)) stream.finished.catch(failed);
+    warm(tracks).then(head => { entry.head = head; }, failed);
+  }
+  take(id) {
+    if (this.pending?.id !== id) { this.clear(); return null; }
+    const prepared = this.pending;
+    this.pending = null;
+    return prepared;
+  }
 }

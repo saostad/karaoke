@@ -199,7 +199,7 @@ def test_radio_preloads_but_never_interrupts_a_song_even_with_early_or_missing_l
     handlers = app[start:app.index("  player.onerror =", start)]
     result = js("""
     const run = async lines => {
-      const player = {duration:200, time:152, playing:true};
+      const player = {duration:200, time:109, playing:true};
       const cfg = {...radio.DEFAULTS, radio_talk_after:1.5}, offsetMs = 500;
       const autoNext = true, radioOn = () => true, panels = () => [], recorder = null;
       const leaving = false;
@@ -211,7 +211,9 @@ def test_radio_preloads_but_never_interrupts_a_song_even_with_early_or_missing_l
       """ + handlers + """
       tick();
       const early = [...events];
-      for (player.time of [170, 195, 199.99, 200]) tick();
+      player.time = 110; tick();
+      if (events.length !== 1) throw Error("Not preloaded 90 seconds before the end");
+      for (player.time of [152, 170, 195, 199.99, 200]) tick();
       const beforeEnd = [...events];
       player.playing = false;
       await player.onended();
@@ -864,3 +866,78 @@ def test_news_wins_at_song_end_and_listener_notes_are_not_repeated():
         radio.insertSegment(ordinary,null).map(x=>x.what)];
     """) == [None, "news", "news", "listener", None, None, None,
              ["news", "next"], ["story", "next"]]
+
+
+def test_precache_transfers_two_streams_and_aborts_changed_queue():
+    assert js("""
+      const events = [];
+      const ahead = new radio.RadioAhead((url, name) => ({
+        url, finished:Promise.resolve(), stop:{abort:()=>events.push(name)}}));
+      const urls = {instrumental:"i", vocals:"v"};
+      const prepare = id => ahead.prepare(id,urls, async () => ({from:17}), e=>{throw e});
+      prepare("next");
+      prepare("next");
+      const pair = ahead.pending.tracks;
+      await Promise.resolve();
+      const selected = ahead.take("next");
+      const spent = ahead.take("next");
+      prepare("old"); prepare("new");
+      ahead.take("changed");
+      const cold = new radio.RadioAhead(()=>({
+        finished:Promise.reject(Error("offline")),stop:{abort(){}}}));
+      const warnings = [];
+      cold.prepare("unavailable",urls,async()=>null,e=>warnings.push(e.message));
+      await Promise.resolve();
+      return [selected.tracks===pair,selected.head.from,spent,events,warnings,
+              cold.take("unavailable")];
+    """) == [True, 17, None, ["instrumental", "vocals"] * 2, ["offline"], None]
+
+
+def test_break_downloads_voice_and_song_together_without_waiting_for_weather():
+    app = (STATIC / "app.js").read_text("utf-8")
+    plan = app[app.index("  function warmNext("):app.index("  function stopTalk()")]
+    assert js("""
+      const {RadioAhead, weatherDue, breakClips, stationBed, radioSlot, dueSegment} = radio;
+      const id="a", alive=true, handingOff=false, radioOn=()=>true, showContact=()=>{};
+      const cfg={...radio.DEFAULTS,radio_weather_every:1,
+                 radio_skip_intro:true,skip_intro_seconds:17};
+      const sessionGet=k=>k==="radio"?"1":null, segmentHistory=()=>[];
+      const latestLibrary=async()=>({on:true,beds:["bed"],songs:{a:{out:"out",lang:"fa"},
+          b:{next:"intro",lang:"fa"}},langs:{fa:{}},messages:[]});
+      const tuneRadio=async()=>{};
+      const songAfter=async()=>({id:"b",lyrics:{data:{lines:[]}},offset_ms:0});
+      const calls=[], api=path=>{calls.push(path);return new Promise(()=>{});};
+      const stemUrls=()=>({instrumental:"music",vocals:"singer"});
+      const introSkip=()=>17;
+      const radioAhead=new RadioAhead(url=>{calls.push(url);return {head:Promise.resolve(),
+           finished:new Promise(()=>{}),stop:{abort(){}}}});
+      const player={playing:true,duration:180,time:90,decodeStart:async(t,from)=>({from})};
+      const loadClip=async name=>{calls.push(name);return {duration:1}};
+      """ + plan + """
+      const p=planBreak();
+      const ready=await Promise.race([p.ready.then(()=>true),
+                                      new Promise(r=>setImmediate(()=>r(false)))]);
+      return [ready,calls.sort(),p.sounds.map(x=>x.what),p.theme.duration,
+              radioAhead.take("b").head.from];
+    """) == [True, ["/api/radio/weather", "bed", "intro", "music", "out", "singer"],
+             ["out", "next"], 1, 17]
+
+
+def test_prepared_tv_song_reuses_the_decoded_first_piece_without_refetch():
+    app = (STATIC / "app.js").read_text("utf-8")
+    stem = app[app.index("class StemPlayer {"):app.index("// A song's MP3 file")]
+    tv = app[app.index("const STEM_RATE ="):app.index("\n}\n", app.index("class TvStemPlayer")) + 3]
+    assert js("const MP3_FRAME = 1152;\n" + stem + tv + """
+      const player = Object.create(TvStemPlayer.prototype);
+      player.pieces = new Map();
+      const startsEarly = async () => {}, START_EARLY_MARGIN = 1;
+      const t = {rate:44100, samples:44100*100, got:50, total:100, head:Promise.resolve()};
+      const prepared = {tracks:{instrumental:{...t},vocals:{...t}},
+                        head:{piece:1,buffers:{instrumental:"ready",vocals:"ready"}}};
+      const progress=[];
+      await player.load({instrumental:"a",vocals:"b"}, (...x)=>progress.push(x), 17, prepared);
+      prepared.tracks.instrumental.progress(90,100);
+      return [(await player.piece(1)).vocals, player.tracks.vocals===prepared.tracks.vocals,
+              progress];
+      """) == ["ready", True, [["instrumental", 50, 100], ["vocals", 50, 100],
+                               ["instrumental", 90, 100]]]
