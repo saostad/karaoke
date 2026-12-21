@@ -457,6 +457,11 @@ def collect(
             sources = [sources[i] for i in (1, 4, 3, 2, 0)]
     if slot in (1, 3):
         sources[:0] = [("UGA Today", TODAY), ("Georgia DNR", DNR), ("GPB", GPB)]
+    if s["radio_news_times"] == "hourly":
+        # Every hourly edition can pick up a changed forecast or a new report.
+        sources.extend([("NWS", NWS), ("GDOT", ROADS), ("UGA Today", TODAY),
+                        ("Georgia DNR", DNR), ("GPB", GPB)])
+        sources = list(dict.fromkeys(sources))
     if s["radio_news_community"]:
         sources.insert(0, ("Atlanta PCC", PCC))
         if slot == 3:

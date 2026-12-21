@@ -1022,3 +1022,34 @@ def test_prepared_tv_song_reuses_the_decoded_first_piece_without_refetch():
               progress];
       """) == ["ready", True, [["instrumental", 50, 100], ["vocals", 50, 100],
                                ["instrumental", 90, 100]]]
+
+
+def test_presenter_knows_which_side_of_the_hour_it_is(service):
+    fa = radio.general("fa", service.settings)["time"]
+    en = radio.general("en", service.settings)["time"]
+    assert fa["2:02"] == "چند دقیقه از ساعت دو گذشته."
+    assert fa["2:58"] == "چند دقیقه مونده به ساعت سه."
+    assert fa["11:59"] == "چند دقیقه مونده به ساعت دوازده."
+    assert fa["12:58"] == "چند دقیقه مونده به ساعت یک."
+    assert "مونده" in fa["2:28"] and "گذشته" in fa["2:32"]
+    assert "ربع" in fa["2:14"] and "نیم" in fa["2:31"]
+    assert "past two" in en["2:02"] and "to three" in en["2:58"]
+    assert len(set(fa.values())) < len(fa) == len(en) == 12 * 60
+
+
+def test_clock_selection_uses_speaking_minute_with_legacy_compatibility():
+    assert js("""
+      const times = {"2:58":"before", "3:00":"three", "3:02":"after"};
+      return [58,60,62].map(m => radio.timeClip(new Date(2026, 0, 1, 2, m), times));
+    """) == ["2:58", "3:00", "3:02"]
+
+
+def test_story_carries_time_announcement_over_the_hour():
+    assert js("""
+      const start = new Date(2026, 11, 21, 14, 59, 55).getTime();
+      const sounds = [{what:"story", buffer:{duration:7}}, {what:"time", buffer:{duration:3}}];
+      const cfg = {...radio.DEFAULTS, radio_duck_seconds:1, radio_music_gap:1};
+      const when = radio.clockAt(sounds, cfg, start);
+      const times = {"2:59":"before", "3:00":"three"};
+      return [when - start, radio.timeClip(new Date(when), times)];
+    """) == [9000, "3:00"]

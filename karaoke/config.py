@@ -505,19 +505,21 @@ FIELDS: tuple[Field, ...] = (
           "Maximum vocal level compared with the loudest singing in that song.",
           min=0, max=100, group="Radio"),
     Field("radio_news", "Georgia news in Persian", False, "bool", group="Radio"),
-    Field("radio_news_times", "News times in Atlanta", "07:30, 12:30, 17:30, 20:30", "str",
-          "Morning, midday, afternoon and evening, in order.", group="Radio"),
+    Field("radio_news_times", "News times in Atlanta", "hourly", "str",
+          "Hourly or four times in order, e.g. 07:30, 12:30, 17:30, 20:30.", group="Radio"),
+    Field("radio_news_repeats", "Reuse stories still confirmed by their sources", True, "bool",
+          group="Radio"),
     Field("radio_news_lead", "Prepare news ahead (min)", 25, "int", min=5, max=90, group="Radio"),
     Field("radio_news_early", "Prepare midday and culture ahead (min)", 60, "int",
           min=5, max=120, group="Radio"),
     Field("radio_news_pause", "Pause between headlines (s)", 0.12, "float", min=0, max=3,
           group="Radio"),
     Field("radio_news_window", "News available for (min)", 30, "int", min=1, max=60, group="Radio"),
-    Field("radio_news_minimum", "Shortest bulletin (s)", 30, "int", min=10, max=60, group="Radio"),
+    Field("radio_news_minimum", "Shortest bulletin (s)", 10, "int", min=10, max=60, group="Radio"),
     Field("radio_news_target", "News length (s)", 42, "int", min=30, max=60, group="Radio"),
     Field("radio_news_ceiling", "Longest bulletin (s)", 60, "int", min=30, max=90, group="Radio"),
     Field("radio_news_days", "Event outlook (days)", 6, "int", min=1, max=6, group="Radio"),
-    Field("radio_news_history", "Avoid repeats (days)", 14, "int", min=1, max=90, group="Radio"),
+    Field("radio_news_history", "News history (days)", 14, "int", min=1, max=90, group="Radio"),
     Field("radio_news_community", "Iranian community share (%)", 20, "int", min=0, max=40,
           group="Radio"),
     Field("radio_news_fresh", "Oldest forecast (hours)", 18, "int", min=1, max=24, group="Radio"),
@@ -531,6 +533,10 @@ FIELDS: tuple[Field, ...] = (
           group="Radio"),
     Field("radio_listener_seconds", "Longest voice note (s)", 45, "int", min=5, max=120,
           group="Radio"),
+    Field("radio_listener_pair_minutes", "Phone pairing code lifetime (min)", 5, "int",
+          min=1, max=15, group="Radio"),
+    Field("radio_listener_review_days", "Phone inbox access (days)", 90, "int",
+          min=1, max=365, group="Radio"),
     Field("radio_listener_limit", "Voice inbox capacity", 50, "int", min=1, max=500, group="Radio"),
     Field("radio_listener_days", "Approved notes on air (days)", 7, "int", min=1, max=30,
           group="Radio"),
@@ -830,10 +836,12 @@ def _coerce(field: Field, value: Any) -> Any:
         if field.key == "radio_listener_intro" and not str(value).strip():
             raise SettingsError("Enter a short Persian introduction for listener notes.")
         if field.key == "radio_news_times":
+            if str(value).strip().lower() == "hourly":
+                return "hourly"
             times = [x.strip() for x in str(value).split(",")]
             if (len(times) != 4 or times != sorted(set(times)) or
                     not all(re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", x) for x in times)):
-                raise SettingsError(f"Enter four increasing Atlanta times, e.g. {field.default}.")
+                raise SettingsError("Enter hourly or four increasing Atlanta times (HH:MM).")
             return ", ".join(times)
         if field.key == "radio_schedule":
             pairs = [re.fullmatch(r"\s*(\d{1,2})\s*=\s*(\d{1,3})\s*", part)

@@ -78,6 +78,19 @@ class RadioPlanTest {
         assertEquals(emptyList<String>(), said(0, from = RadioManifest.from(null)))
     }
 
+    @Test fun chooseTheMinuteOfSpeechAcrossTheHour() {
+        val times = mapOf("2:58" to "before", "3:00" to "three", "3:02" to "after")
+        val catalog = radio.copy(langs = mapOf("fa" to RadioSays(time = times)))
+        val clips = listOf(14 to 58, 15 to 0, 15 to 2).map { (h, m) ->
+            RadioPlan.clips(2, "a", "b", catalog, RadioRules(timeEvery = 3), h, m)
+                .single { it.what == "time" }.clip
+        }
+        assertEquals(listOf("before", "three", "after"), clips)
+        val rules = RadioRules()
+        val mix = RadioMix(rules, listOf("out" to 3500L, "time" to 1200L))
+        assertEquals(rules.duckMs + 3500L + rules.gapMs, mix.startMs(1))
+    }
+
     @Test fun theTimeToFiveMinutes() {
         assertEquals(listOf("12:00", "12:05", "12:00", "1:35", "12:00"),
             listOf(0 to 2, 0 to 4, 11 to 58, 13 to 33, 23 to 59).map { (h, m) -> RadioPlan.timeClip(h, m) })

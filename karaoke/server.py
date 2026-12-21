@@ -196,6 +196,7 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
     singers = SingerFinder(svc)
     presenter = radio.Presenter(svc)
     inbox = listeners.Inbox(svc)
+    review = listeners.ReviewAccess(svc)
     asked = Requests(svc, pages_version())
 
     @asynccontextmanager
@@ -306,18 +307,65 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         """How far speaking everything beforehand is: {state, done, total, error}."""
         return presenter.status | {"news": bulletins.status(svc)}
 
-    def studio(req: Request) -> None:
+    review_cookie = "karaoke_voice_review"
+
+    def studio(req: Request, *, phone: bool = False, pairing: bool = False) -> None:
         hosts = {"127.0.0.1", "::1", "localhost"}
-        if (not req.client or req.client.host not in hosts or req.url.hostname not in hosts
+        host, client = req.url.hostname, req.client.host if req.client else None
+        local = client in hosts and host in hosts
+        home = False
+        if client and host and not local and (pairing or phone):
+            try:
+                addresses = (ipaddress.ip_address(client), ipaddress.ip_address(host))
+            except ValueError as exc:
+                log.warning("Voice inbox requires a local network address")
+                raise ServiceError("Use the home server address to review messages.", 403) from exc
+            home = all(
+                ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_reserved)
+                for ip in addresses
+            )
+        allowed = local or (home and (pairing or (phone and review.allows(
+            req.cookies.get(review_cookie)
+        ))))
+        if (not allowed
                 or req.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none")
                 or (req.method != "GET" and req.headers.get("X-Radio-Studio") != "1")):
             log.warning("Remote voice inbox access refused")
-            raise ServiceError("Open the voice inbox on the radio computer.", 403)
+            raise ServiceError("Open Voice inbox on the radio computer or pair this phone.", 403)
+
+    def private(data: dict) -> JSONResponse:
+        return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/radio/inbox/mobile")
+    def phone_inbox(req: Request):
+        studio(req, pairing=True)
+        return private(review.summary(req.cookies.get(review_cookie)))
+
+    @app.post("/api/radio/inbox/code")
+    def pairing_code(req: Request):
+        studio(req)
+        minutes = svc.settings["radio_listener_pair_minutes"]
+        return private({"code": review.issue(), "minutes": minutes})
+
+    @app.post("/api/radio/inbox/pair")
+    async def pair_mobile(req: Request):
+        studio(req, pairing=True)
+        key, seconds = review.pair(str((await body(req)).get("code", "")))
+        response = private({"ok": True})
+        response.set_cookie(review_cookie, key, max_age=seconds, path="/api/radio/inbox",
+                            httponly=True, samesite="strict", secure=req.url.scheme == "https")
+        return response
+
+    @app.post("/api/radio/inbox/unpair")
+    def unpair_mobile(req: Request):
+        studio(req)
+        review.revoke()
+        return private({"ok": True})
 
     @app.get("/api/radio/inbox")
     def listener_inbox(req: Request):
-        studio(req)
-        return inbox.info()
+        studio(req, phone=True)
+        return private(inbox.info() | {"paired": bool(review.active())})
 
     @app.post("/api/radio/inbox/connect")
     async def connect_bot(req: Request):
@@ -326,13 +374,13 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
 
     @app.get("/api/radio/inbox/{note}")
     def private_recording(note: int, req: Request):
-        studio(req)
+        studio(req, phone=True)
         return FileResponse(listeners.preview(svc, note), media_type="audio/flac",
                             headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/radio/inbox/{note}/{action}")
     def review_note(note: int, action: str, req: Request):
-        studio(req)
+        studio(req, phone=True)
         return listeners.decide(svc, note, action)
 
     @app.get("/api/radio/weather")

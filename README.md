@@ -391,11 +391,19 @@ time period changes. Under **Settings → Radio**, adjust the start hours, energ
 library in each period. The station ranks songs by energy, beat strength and tempo. It also
 offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per session.
 
-**Georgia news** in Settings → Radio prepares a Persian bulletin at 07:30, 12:30,
-17:30 and 20:30 Atlanta time. It runs once on each player at the first song break in
-the next half hour. The computer needs to be awake with Smart Voices running and
-automatic web publishing enabled. The studio shows the copy, sources and any outages.
-If there is too little verified material the usual presenter continues.
+**Georgia news** in Settings → Radio prepares a Persian bulletin for the top of
+each hour in Atlanta. Set News times to `hourly` or enter four custom times.
+Players play each edition once at the first song break in the next half hour.
+The opening identifies the scheduled edition even if the previous song ended late.
+Every hour the studio checks the sources again, leads with new or changed reports,
+and can reuse still-confirmed stories to fill out the bulletin. Expired reports and
+old audio never fill a missing edition. The computer needs to be awake with Smart
+Voices running and automatic web publishing enabled. The studio shows the copy,
+sources and any outages. With too little verified material the usual presenter continues.
+
+Between songs the presenter uses the listener's local time. The players check the
+minute of the announcement, including any speech before it. For example, 2:58 is
+a few minutes to three and 3:02 is a few minutes past three. Event times stay exact.
 
 The desk uses the National Weather Service forecast, the US DOT registry of Georgia
 work zones, MARTA special schedules, Georgia State Parks, the University of Georgia
@@ -405,6 +413,9 @@ Only recognized facts go into the Persian templates. The studio aims for up to o
 community story per five items, subject to availability. It keeps source links and
 recording status in SQLite. Public players receive the finished recording and play window.
 
+The search field and magnifying glass in Settings filter the current page by
+section, setting or description. Search for **Voice inbox** to reach phone pairing.
+
 **Listener voice notes** adds a link to the radio player and a QR code on TV.
 Listeners record at `/voice` on the HTTPS web player, review their audio and grant
 permission for public play. Recordings wait in private storage until this computer
@@ -412,6 +423,15 @@ collects them. In **Settings → Radio → Voice inbox** on localhost, listen th
 the note, then choose **Approve for broadcast** or **Reject**. An approved message
 gets a Persian introduction and can play once per player, every sixth song by default.
 News takes priority. **Show all → Withdraw** removes a message from future catalogs.
+
+On the Mac, select **Pair phone** in the [voice inbox](http://127.0.0.1:8765/#/settings?find=voice%20inbox).
+Enter that one-use code in **Library → Connect voice inbox** in the Android app
+on the home network. **Voice messages** shows the waiting count above the library
+and on Home. Tap to preview, approve or reject. Reject deletes the private file.
+A new pairing replaces the previous phone. **Disconnect phone** revokes access.
+Use only a trusted home network because local HTTP does not encrypt audio or
+the pairing session. The optional Telegram connection stays on the Mac.
+
 Publication cannot recall copies already downloaded. Approved notes expire after a week.
 
 To route the player link and QR directly to Telegram instead, connect a dedicated

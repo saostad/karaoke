@@ -49,7 +49,6 @@ LEVEL = 10 ** (-17 / 20)  # each clip's loudness (RMS): the presenter doesn't ju
 FOLLOW, PERSIAN, ENGLISH = "follow the song", "Persian", "English"
 LANGUAGES = (FOLLOW, PERSIAN, ENGLISH)
 TEMPERATURES = range(-30, 121)  # °C in the cold, °F in the heat
-MINUTES = 5  # the time is said to the nearest five minutes
 PARTS = ("morning", "noon", "afternoon", "evening", "night")
 SKY = ("clear-day", "clear-night", "partly", "cloudy", "fog", "rain", "snow", "thunder")
 
@@ -97,6 +96,43 @@ def en_time(hour: int, minute: int) -> str:
     return f"It's {said} to {en_number(hour % 12 + 1)}."
 
 
+def presenter_time(lang: str, hour: int, minute: int) -> str:
+    """Speak relative to a familiar landmark. Events and editions keep exact times."""
+    following = hour % 12 + 1
+    if minute % 15 == 0:
+        if lang == "fa" and minute == 45:
+            return f"یک ربع مونده به ساعت {fa_number(following)}."
+        return fa_time(hour, minute) if lang == "fa" else en_time(hour, minute)
+    # Use the same words across adjacent minutes. The clip store deduplicates them.
+    h, nxt = fa_number(hour), fa_number(following)
+    en, after = en_number(hour), en_number(following)
+    # Five-minute landmarks in normal speech, keeping the side of each quarter.
+    landmark = round(minute / 5) * 5
+    if landmark in (0, 5):
+        fa, english = f"چند دقیقه از ساعت {h} گذشته.", f"It's a few minutes past {en}."
+    elif landmark == 10:
+        fa, english = f"ده دقیقه‌ای از ساعت {h} گذشته.", f"It's about ten past {en}."
+    elif landmark == 15 and minute < 15:
+        fa, english = f"چیزی نمونده به {h} و ربع.", f"It's almost quarter past {en}."
+    elif landmark == 15:
+        fa, english = f"کمی از {h} و ربع گذشته.", f"It's just after quarter past {en}."
+    elif landmark == 20:
+        fa, english = f"بیست دقیقه‌ای از ساعت {h} گذشته.", f"It's about twenty past {en}."
+    elif minute < 30:
+        fa, english = f"چند دقیقه مونده به {h} و نیم.", f"It's nearly half past {en}."
+    elif landmark in (30, 35):
+        fa, english = f"چند دقیقه از {h} و نیم گذشته.", f"It's a little after half past {en}."
+    elif landmark == 40:
+        fa, english = f"بیست دقیقه‌ای مونده به ساعت {nxt}.", f"It's about twenty to {after}."
+    elif landmark == 45:
+        fa, english = f"یه ربعی مونده به ساعت {nxt}.", f"It's about a quarter to {after}."
+    elif landmark == 50:
+        fa, english = f"ده دقیقه‌ای مونده به ساعت {nxt}.", f"It's about ten to {after}."
+    else:
+        fa, english = f"چند دقیقه مونده به ساعت {nxt}.", f"It's a few minutes to {after}."
+    return fa if lang == "fa" else english
+
+
 # ---------- what is said ---------------------------------------------------------------------
 @dataclass(frozen=True)
 class Line:
@@ -122,7 +158,7 @@ def opening(lang: str, settings: Any) -> Line:
 def general(lang: str, settings: Any) -> dict[str, Any]:
     """The sentences for any song: {what: [text] or {when: text}}."""
     st = station(lang, settings)
-    times = [(h, m) for h in range(1, 13) for m in range(0, 60, MINUTES)]
+    times = [(h, m) for h in range(1, 13) for m in range(60)]
     if lang == "fa":
         return {
             "ident": [f"شما به {st} گوش می‌دهید.",
@@ -151,7 +187,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                         "صدای قاشق و کاسه که از پشت در می‌آمد، "
                         "همسایه‌ها با شیرینی به استقبال می‌رفتند.",
             } if settings["radio_occasions"] else {},
-            "time": {f"{h}:{m:02}": fa_time(h, m) for h, m in times},
+            "time": {f"{h}:{m:02}": presenter_time(lang, h, m) for h, m in times},
             "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
                     "fog": "هوا مه‌آلود است.", "rain": "هوا بارانی است.",
@@ -181,7 +217,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
             "suri": "Happy Chaharshanbe Suri! Neighbors once tapped spoons on bowls "
                     "to ask for sweets.",
         } if settings["radio_occasions"] else {},
-        "time": {f"{h}:{m:02}": en_time(h, m) for h, m in times},
+        "time": {f"{h}:{m:02}": presenter_time(lang, h, m) for h, m in times},
         "sky": {"clear-day": "It's sunny outside.", "clear-night": "The sky is clear tonight.",
                 "partly": "It's partly cloudy outside.", "cloudy": "It's cloudy outside.",
                 "fog": "It's foggy out there.", "rain": "It's raining outside.",

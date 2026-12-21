@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import ssl
 import threading
 import time
@@ -250,6 +251,66 @@ class Telegram:
             context=ssl.create_default_context(cafile=certifi.where()),
         ) as r:
             return r.read(limit + 1)
+
+
+class ReviewAccess:
+    """One home phone can review recordings. Pairing and revocation stay on the Mac."""
+
+    def __init__(self, svc: Service):
+        self.svc = svc
+        self.lock = threading.Lock()
+        self.pending: tuple[str, float] | None = None
+
+    def issue(self) -> str:
+        with self.lock:
+            code = f"{secrets.randbelow(10**8):08}"
+            expires = time.time() + self.svc.settings["radio_listener_pair_minutes"] * 60
+            self.pending = (code, expires)
+            return code
+
+    def pair(self, code: str) -> tuple[str, int]:
+        with self.lock:
+            # One attempt consumes the code, including a wrong attempt.
+            pending, self.pending = self.pending, None
+            if (not pending or time.time() >= pending[1] or not code.isascii()
+                    or not secrets.compare_digest(pending[0], code)):
+                log.warning("Voice inbox pairing rejected")
+                raise ServiceError("Request a new code in the computer’s Voice inbox.", 403)
+            key = secrets.token_urlsafe(32)
+            seconds = self.svc.settings["radio_listener_review_days"] * 86400
+            self.svc.db.write(
+                "INSERT OR REPLACE INTO listener_reviewer VALUES(1,?,?)",
+                (hashlib.sha256(key.encode()).hexdigest(), int(time.time()) + seconds),
+            )
+            return key, seconds
+
+    def revoke(self) -> None:
+        with self.lock:
+            self.pending = None
+            self.svc.db.write("DELETE FROM listener_reviewer")
+
+    def active(self) -> str | None:
+        row = self.svc.db.conn().execute(
+            "SELECT digest FROM listener_reviewer WHERE expires>?", (int(time.time()),)
+        ).fetchone()
+        return row[0] if row else None
+
+    def allows(self, key: str | None) -> bool:
+        if not key:
+            return False
+        digest = self.active()
+        supplied = hashlib.sha256(key.encode()).hexdigest()
+        return bool(digest and secrets.compare_digest(digest, supplied))
+
+    def summary(self, key: str | None) -> dict:
+        allowed = self.allows(key)
+        result = {"paired": allowed, "enabled": self.svc.settings["radio_listeners"]}
+        if allowed:
+            result["pending"] = self.svc.db.conn().execute(
+                "SELECT COUNT(*) FROM listener_notes WHERE status='pending'"
+            ).fetchone()[0]
+            result["poll"] = self.svc.settings["radio_listener_poll"]
+        return result
 
 
 class Inbox:

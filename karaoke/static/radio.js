@@ -53,10 +53,18 @@ export function fadeSong(ctx, output, cue, startedAt, done, playingAt = ctx.curr
   };
 }
 
-// The clip for the time `at`, to the nearest five minutes.
-export function timeClip(at) {
+// Minute keys distinguish just before and just after. Older catalogs use five-minute keys.
+export function timeClip(at, times) {
+  const minute = `${at.getHours() % 12 || 12}:${String(at.getMinutes()).padStart(2, "0")}`;
+  if (times?.[minute]) return minute;
   const five = Math.round((at.getHours() * 60 + at.getMinutes()) / 5) * 5 % 1440;
   return `${Math.floor(five / 60) % 12 || 12}:${String(five % 60).padStart(2, "0")}`;
+}
+
+// Include the speech and music before the clock, not the time the song was preloaded.
+export function clockAt(sounds, cfg, start) {
+  const index = sounds.findIndex(s => s.what === "time");
+  return start + 1000 * talkPlan(sounds, cfg).starts[index];
 }
 
 export function openingClip(radio, song, hour = new Date().getHours()) {
@@ -115,7 +123,7 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
     if ((!opened || newSlot) && !welcome) add("ident", says.hello?.[part] || one(says.ident));
   }
   else if (due(cfg.radio_ident_every, n)) add("ident", one(says.ident));
-  if (due(cfg.radio_time_every, n + 1)) add("time", says.time?.[timeClip(now)]);
+  if (due(cfg.radio_time_every, n + 1)) add("time", says.time?.[timeClip(now, says.time)]);
   if (weather && due(cfg.radio_weather_every, n + 1)) {
     add("weather", says.sky?.[weather.sky]);
     add("weather", says.temp?.[String(weather.temp)]);

@@ -1415,3 +1415,18 @@ body.tv .tvpl-item:focus { background: var(--tv-text); color: var(--tv-bg); box-
 .voice-inbox details { margin:8px 0; }
 .voice-inbox button { white-space:nowrap; font-size:13px; padding-inline:9px; }
 @media (prefers-reduced-motion: reduce) { .tvp-voice { transition:none; } }
+
+/* Filtering leaves the original controls (and any unsaved edits) mounted. */
+#form [hidden] { display:none; }
+.voice-review, .voice-pair { margin: 8px 0; min-width:0; }
+.voice-review summary, .voice-pair summary { cursor:pointer; color:var(--muted); padding:10px 0; }
+.voice-review.waiting summary {
+  color:var(--text); background:var(--panel-2); border:1px solid var(--line);
+  border-radius:12px; font-weight:650; padding:12px;
+}
+.voice-review.waiting summary::marker { color:var(--accent); }
+.voice-pair form { display:flex; align-items:flex-end; gap:8px; padding:6px 0; }
+.voice-pair label { flex:1; min-width:0; font-size:13px; }
+.voice-pair input { display:block; width:100%; margin-top:6px; font-size:16px; }
+.voice-inbox .row { flex-wrap:wrap; }
+.voice-inbox [data-pair-code] { font-weight:600; color:var(--accent); overflow-wrap:anywhere; }

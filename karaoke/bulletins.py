@@ -24,7 +24,22 @@ log = logging.getLogger(__name__)
 
 
 def schedule(s: Any, now: int) -> Iterator[tuple[int, int, int]]:
-    today = datetime.fromtimestamp(now, georgia.ATL).date()
+    local = datetime.fromtimestamp(now, georgia.ATL)
+    if s["radio_news_times"] == "hourly":
+        # Walk instants, not wall hours. Atlanta skips 02:00 in spring and
+        # has two distinct 01:00 editions in fall, each with its own ID.
+        first = int(local.replace(minute=0, second=0, microsecond=0).timestamp())
+        parts = [int(pair.split("=")[0]) for pair in s["radio_schedule"].split(",")]
+        for start in range(first, first + 86400, 3600):
+            end = start + s["radio_news_window"] * 60
+            if end <= now:
+                continue
+            hour = datetime.fromtimestamp(start, georgia.ATL).hour
+            part = next((i for i in reversed(range(len(parts))) if hour >= parts[i]), -1)
+            # Evening and overnight share the culture desk.
+            yield start, end, {"morning": 0, "noon": 1, "afternoon": 2}.get(radio.PARTS[part], 3)
+        return
+    today = local.date()
     times = s["radio_news_times"].split(", ")
     for day in (today - timedelta(days=1), today, today + timedelta(days=1)):
         for slot, clock in enumerate(times):
@@ -68,10 +83,8 @@ def status(svc: Service) -> dict[str, Any] | None:
 
 def introduction(at: datetime, station: str) -> str:
     """Announce the Atlanta edition, even when recorded ahead of the slot."""
-    clock = radio.fa_time(at.hour % 12 or 12, at.minute)
-    if at.minute == 30:
-        clock = clock.removesuffix(" است.") + "ه و"
-    return f"سلام. {clock} از {station}، خبرهای جورجیا رو می‌شنوید."
+    edition = radio.fa_time(at.hour % 12 or 12, at.minute).removesuffix(" است.")
+    return f"سلام. از {station}، اخبار {edition} به وقت آتلانتا رو می‌شنوید."
 
 
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
@@ -101,24 +114,35 @@ def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> 
     return name
 
 
-def ordered(pool: list[georgia.Story], history: list[dict], pct: int, slot: int):
-    seen = {x["key"] for x in history}
+def ordered(
+    pool: list[georgia.Story], history: list[dict], pct: int, slot: int, *, repeats: bool = False
+):
+    # History only ranks this hour's verified feed. Never replay archived text,
+    # including expired forecasts, cancelled events and yesterday's road works.
+    last = {item["key"]: (i, item.get("text")) for i, item in enumerate(history)}
     community = sum(x["community"] for x in history)
-    # Prefer a mix of providers. Reserve the first suitable cultural story for the evening.
-    selected = set()
-    for first in (True, False):
-        for story in sorted(
-            pool, key=lambda x: (slot != 3 and x.community, slot == 3 and not x.community)
-        ):
-            if story.key in seen or (first and story.source in selected):
-                continue
-            if story.community:
-                if (community + 1) * 100 > (len(history) + 1) * pct:
+    seen: set[str] = set()
+    fresh, previous = [], []
+    for story in pool:
+        past = last.get(story.key)
+        if past is None or (past[1] is not None and past[1] != story.text):
+            fresh.append(story)
+        elif repeats:
+            previous.append(story)
+    previous.sort(key=lambda x: last[x.key][0])
+    for choices in (fresh, previous):
+        selected = set()
+        for first in (True, False):
+            for story in sorted(choices, key=lambda x: x.community != (slot == 3)):
+                if story.key in seen or (first and story.source in selected):
                     continue
-                community += 1
-            selected.add(story.source)
-            seen.add(story.key)
-            yield story
+                if story.community:
+                    if (community + 1) * 100 > (len(history) + 1) * pct:
+                        continue
+                    community += 1
+                selected.add(story.source)
+                seen.add(story.key)
+                yield story
 
 
 def produce(
@@ -149,11 +173,13 @@ def produce(
         ts, at, until = (datetime.fromtimestamp(x, georgia.ATL) for x in (now, start, end))
         pool, details["skipped"] = collect(s, ts, at, until, slot)
         previous = svc.db.conn().execute(
-            "SELECT detail FROM bulletins WHERE state='ready' AND start>=? AND start<>?",
+            "SELECT detail FROM bulletins WHERE state='ready' "
+            "AND start>=? AND start<? ORDER BY start",
             (start - s["radio_news_history"] * 86400, start),
         )
         history = [item for row in previous for item in json.loads(row[0])["items"]]
-        items = list(ordered(pool, history, s["radio_news_community"], slot))
+        items = list(ordered(pool, history, s["radio_news_community"], slot,
+                             repeats=s["radio_news_repeats"]))
         if not items:
             log.warning(
                 "No recent eligible local stories, regular break",
@@ -182,7 +208,9 @@ def produce(
                 raise ValueError("Voice changed")
             total = seconds + len(chunk) / rate + s["radio_news_pause"]
             if total > s["radio_news_ceiling"]:
-                break
+                if seconds >= s["radio_news_minimum"] and len(parts) > 1:
+                    break
+                continue
             seconds = total
             parts.append(chunk)
             details["items"].append(asdict(story))
@@ -217,7 +245,8 @@ def tick(
         return
     now = int(clock())
     for start, end, slot in schedule(s, now):
-        lead = s["radio_news_early"] if slot in (1, 3) else s["radio_news_lead"]
+        early = s["radio_news_times"] != "hourly" and slot in (1, 3)
+        lead = s["radio_news_early"] if early else s["radio_news_lead"]
         if start - now > lead * 60:
             continue
         row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()

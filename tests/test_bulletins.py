@@ -22,6 +22,13 @@ def timestamp(iso):
 
 def test_schedule_is_atlanta_local_even_at_the_dst_change(service):
     s = service.settings
+    assert s["radio_news_times"] == "hourly"
+    assert next(b.schedule(s, timestamp("2026-03-08T01:55")))[0] == timestamp("2026-03-08T03:00")
+    fall = timestamp("2026-11-01T01:00")
+    hours = list(b.schedule(s, fall - 1))
+    assert [start for start, _, _ in hours[:3]] == [fall, fall + 3600, fall + 7200]
+    assert next(b.schedule(s, timestamp("2026-12-21T23:59")))[0] == timestamp("2026-12-22T00:00")
+    s.update({"radio_news_times": "07:30, 12:30, 17:30, 20:30"})
     assert next(b.schedule(s, timestamp("2026-03-08T00:15")))[0] == timestamp("2026-03-08T07:30")
     assert next(b.schedule(s, timestamp("2026-11-01T05:30")))[0] == timestamp("2026-11-01T07:30")
     for bad in ("garbage", "07:30, 07:30, 17:30, 20:30", "01:00, 02:30, 03:00, 24:00"):
@@ -183,7 +190,7 @@ def test_news_is_prepared_once_persisted_and_expires(service, monkeypatch):
 
     b.tick(p, clock=lambda: at, collect=feed)
     assert not calls
-    service.settings.update({"radio_news": True})
+    service.settings.update({"radio_news": True, "radio_news_times": "07:30, 12:30, 17:30, 20:30"})
     b.tick(p, clock=lambda: at - 3601, collect=feed)
     assert not calls
     b.tick(p, clock=lambda: at - 60, collect=feed)
@@ -192,7 +199,7 @@ def test_news_is_prepared_once_persisted_and_expires(service, monkeypatch):
     row = service.db.conn().execute("SELECT * FROM bulletins").fetchone()
     data = json.loads(row["detail"])
     assert data["skipped"] == ["PCC"] and 30 <= data["seconds"] <= 60
-    assert data["opening"] == "سلام. ساعت دوازده و نیمه و از رادیو دورنا، خبرهای جورجیا رو می‌شنوید."
+    assert "اخبار ساعت دوازده و نیم به وقت آتلانتا" in data["opening"]
     assert data["closing"] == "این بود خبرهای این ساعتِ جورجیا. برمی‌گردیم به موسیقی."
     segments = len(data["items"]) + 2
     assert data["seconds"] == round(8 * segments + 0.12 * (segments - 1), 1)
@@ -205,10 +212,10 @@ def test_news_is_prepared_once_persisted_and_expires(service, monkeypatch):
 
 def test_bulletin_clock_uses_slot_and_custom_station():
     assert b.introduction(datetime(2026, 12, 21, 17, 30, tzinfo=g.ATL), "رادیو من") == (
-        "سلام. ساعت پنج و نیمه و از رادیو من، خبرهای جورجیا رو می‌شنوید."
+        "سلام. از رادیو من، اخبار ساعت پنج و نیم به وقت آتلانتا رو می‌شنوید."
     )
     assert b.introduction(datetime(2026, 12, 21, 0, 15, tzinfo=g.ATL), "رادیو من") == (
-        "سلام. ساعت دوازده و ربع است. از رادیو من، خبرهای جورجیا رو می‌شنوید."
+        "سلام. از رادیو من، اخبار ساعت دوازده و ربع به وقت آتلانتا رو می‌شنوید."
     )
 
 
@@ -223,7 +230,7 @@ def test_peach_story_has_context_without_fixed_chill_counts():
 
 def test_empty_news_does_not_play_an_old_bulletin_and_retries(service, monkeypatch):
     p = presenter(service, monkeypatch)
-    service.settings.update({"radio_news": True})
+    service.settings.update({"radio_news": True, "radio_news_times": "07:30, 12:30, 17:30, 20:30"})
     at = timestamp("2026-12-21T12:30")
     attempts = []
 
@@ -301,3 +308,103 @@ def test_telegram_only_receives_private_voice_and_never_exposes_bot_secrets(serv
     assert not radio.segments(service)
     with pytest.raises(ServiceError):
         listeners.ingest(service, "invalid", b"not a voice note")
+
+def test_hourly_editions_recheck_old_stories_and_put_updates_first(service, monkeypatch):
+    p = presenter(service, monkeypatch)
+    service.settings.update({"radio_news": True})
+    at = timestamp("2026-12-21T14:00")
+    local = g.Story("park", "Parks", g.PARKS, "گردش")
+    past = g.Story("old", "UGA", g.UGA, "مسابقه")
+    temp = g.Story("sky", "NWS", g.NWS, "پانزده درجه")
+    changed = g.Story("sky", "NWS", g.NWS, "هفده درجه")
+    fresh = g.Story("update", "GPB", g.GPB, "خبر تازه")
+    calls = []
+
+    def feed(s, now, edition, end, slot):
+        calls.append(edition.hour)
+        pool = [local, past, temp] if edition.hour == 14 else [local, changed, fresh, fresh]
+        return pool, []
+
+    for n in range(3):
+        b.tick(p, clock=lambda n=n: at + n * 3600 - 60, collect=feed)
+    assert calls == [14, 15, 16]
+    rows = service.db.conn().execute("SELECT * FROM bulletins ORDER BY start").fetchall()
+    assert [r["state"] for r in rows] == ["ready"] * 3
+    first, second, third = [json.loads(r["detail"]) for r in rows]
+    assert "اخبار ساعت دو به وقت آتلانتا" in first["opening"]
+    assert "اخبار ساعت سه به وقت آتلانتا" in second["opening"]
+    assert [x["key"] for x in second["items"]] == ["sky", "update", "park"]
+    assert second["items"][0]["text"] == "هفده درجه"
+    assert {x["key"] for x in third["items"]} == {"sky", "update", "park"}
+    assert [x["start"] for x in b.available(service, at + 7200)] == [at + 7200]
+    assert [x["id"] for x in b.available(service, at + 7200)] == [at + 7200]
+
+
+def test_hourly_round_checks_both_features_and_forecasts(service):
+    at = datetime(2026, 12, 21, 3, tzinfo=g.ATL)
+    urls = []
+
+    def get(url):
+        urls.append(url)
+        raise OSError("offline")
+
+    items, failed = g.collect(service.settings, at, at, at + timedelta(minutes=30), 3, get)
+    assert not items and {g.NWS, g.GPB, g.MARTA}.issubset(urls)
+    assert len(set(urls)) == len(urls) == len(failed)
+
+
+def test_only_paired_home_phone_can_review_and_mac_can_revoke(service, monkeypatch):
+    service.settings.update({"radio_listeners": True})
+    listeners.ingest(service, "voice/only", recording())
+    app = server.create_app(service, start_pipeline=False)
+    root = "/api/radio/inbox"
+    address = "http://192.168.1.10:8765"
+    studio = {"X-Radio-Studio": "1"}
+    mac = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 98), headers=studio)
+    phone = TestClient(app, base_url=address, client=("192.168.1.3", 98), headers=studio)
+    stranger = TestClient(app, base_url=address, client=("192.168.1.4", 98), headers=studio)
+    assert phone.get(root + "/mobile").json() == {"paired": False, "enabled": True}
+    assert phone.post(root + "/code").status_code == 403
+    assert phone.get(root + "/1").status_code == 403
+    code = mac.post(root + "/code").json()["code"]
+    assert stranger.post(root + "/pair", json={"code": "wrong"}).status_code == 403
+    assert phone.post(root + "/pair", json={"code": code}).status_code == 403
+    code = mac.post(root + "/code").json()["code"]
+    res = phone.post(root + "/pair", json={"code": code})
+    assert res.is_success and "httponly" in res.headers["set-cookie"].lower()
+    assert "samesite=strict" in res.headers["set-cookie"].lower()
+    assert stranger.post(root + "/pair", json={"code": code}).status_code == 403
+    assert phone.get(root + "/mobile").json()["pending"] == 1
+    assert "notes" not in phone.get(root + "/mobile").json()
+    assert phone.get(root).json()["notes"][0]["status"] == "pending"
+    assert phone.get(root + "/1").content.startswith(b"fLaC")
+    assert phone.post(root + "/connect", json={}).status_code == 403
+    assert phone.post(root + "/unpair").status_code == 403
+    cross = {"Sec-Fetch-Site": "cross-site"}
+    assert phone.post(root + "/1/approve", headers=cross).status_code == 403
+    assert phone.post(root + "/1/approve", headers={"X-Radio-Studio": "0"}).status_code == 403
+    assert phone.post(root + "/1/approve").is_success
+    assert phone.get(root + "/mobile").json()["pending"] == 0
+    assert stranger.get(root).status_code == 403
+    assert mac.post(root + "/unpair").is_success
+    assert phone.get(root + "/1").status_code == 403
+    assert phone.post(root + "/1/reject").status_code == 403
+    assert mac.get(root).json()["notes"][0]["status"] == "approved"
+    assert mac.post(root + "/1/reject").is_success
+
+
+def test_mobile_session_and_code_expire_without_dropping_notes(service, monkeypatch):
+    from types import SimpleNamespace
+
+    now = 1_000
+    access = listeners.ReviewAccess(service)
+    monkeypatch.setattr(listeners, "time", SimpleNamespace(time=lambda: now))
+    code = access.issue()
+    now += service.settings["radio_listener_pair_minutes"] * 60
+    with pytest.raises(ServiceError):
+        access.pair(code)
+    key, seconds = access.pair(access.issue())
+    assert listeners.ReviewAccess(service).allows(key)
+    assert not access.allows(None)
+    now += seconds
+    assert not access.allows(key)

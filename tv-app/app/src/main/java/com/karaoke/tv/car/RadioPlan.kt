@@ -193,8 +193,10 @@ object RadioPlan {
         else -> "evening"
     }
 
-    /** The clip for the time, to the nearest five minutes ("7:05"). */
-    fun timeClip(hour: Int, minute: Int): String {
+    /** Minute keys in current catalogs, five-minute keys in older ones. */
+    fun timeClip(hour: Int, minute: Int, times: Map<String, String> = emptyMap()): String {
+        val exact = "${(hour % 12).takeIf { it != 0 } ?: 12}:${minute.toString().padStart(2, '0')}"
+        if (exact in times) return exact
         val five = Math.round((hour * 60 + minute) / 5.0).toInt() * 5 % 1440
         val h = (five / 60) % 12
         return "${if (h == 0) 12 else h}:${(five % 60).toString().padStart(2, '0')}"
@@ -234,7 +236,7 @@ object RadioPlan {
         if (n == 0 || newSlot) {
             if (!opened || newSlot) add("ident", says.hello[part ?: partOfDay(hour)] ?: one(says.ident))
         } else if (due(rules.identEvery, n)) add("ident", one(says.ident))
-        if (due(rules.timeEvery, n + 1)) add("time", says.time[timeClip(hour, minute)])
+        if (due(rules.timeEvery, n + 1)) add("time", says.time[timeClip(hour, minute, says.time)])
         if (weather != null && due(rules.weatherEvery, n + 1)) {
             after += weatherClips(radio, song, weather)
         }
@@ -266,6 +268,8 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
         }
     }
     val duration = parts.sumOf { it.ms }
+
+    fun startMs(index: Int): Long = parts.takeWhile { it.sound != index }.sumOf { it.ms }
 
     // Align the musical ending with the end of the presenter’s fade, even across loops.
     fun stationOffset(length: Long): Long = (length - duration % length) % length

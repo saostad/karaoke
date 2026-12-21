@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { RadioAhead, bedStart, breakClips, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { RadioAhead, bedStart, breakClips, clockAt, timeClip, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -253,7 +253,7 @@ const routes = [
   [/^#\/playlist\/(\w+)$/, viewPlaylist],
   [/^#\/play\/(\w+)$/, viewPlayer],
   [/^#\/edit\/(\w+)$/, viewEditor],
-  [/^#\/settings$/, viewSettings],
+  [/^#\/settings(?:\?(.*))?$/, viewSettings],
   [/^#\/connect$/, viewConnect],  // the Karaoke menu's "Connect a phone or TV…"
   [/^#\/remote$/, viewRemote],
   [/^#\/add\?(.*)$/, viewAddLink],
@@ -391,6 +391,11 @@ async function route() {
   document.body.classList.remove("stage-mode", "guest");
   document.querySelectorAll(".top-nav a, .bottom-nav a").forEach((a) =>
     a.classList.toggle("active", a.getAttribute("href") === navBase));
+  const headerSearch = document.getElementById("topSearch");
+  const searchingSettings = navBase === "#/settings";
+  headerSearch.title = searchingSettings ? "Search settings" : "Search";
+  headerSearch.setAttribute("aria-label", headerSearch.title);
+  headerSearch.href = searchingSettings ? "#/settings" : "#/search";
   const topActions = document.getElementById("topActions");
   if (topActions) topActions.innerHTML = "";
   // Full screen is the player's; it stays on when a phone switches to another song, and when a
@@ -449,6 +454,10 @@ document.addEventListener("click", (ev) => {
 document.getElementById("topSearch").onclick = (e) => {
   if (e.metaKey || e.ctrlKey || e.shiftKey) return;  // a new tab or window
   e.preventDefault();
+  if (location.hash.split("?")[0] === "#/settings") {
+    document.getElementById("settingsFind")?.focus();
+    return;
+  }
   if (location.hash !== "#/search") { history.pushState(null, "", "#/search"); route(); }
   document.getElementById("sfind")?.focus();
 };
@@ -1775,6 +1784,7 @@ async function viewHome() {
     ${addDrawerHtml()}
     <div id="aiBox"></div>
     <div id="webNote"></div>
+    <div id="voiceRequests"></div>
     <div id="requestsBox"></div>
     <div class="home-head">
       <h1 class="home-greet">${greeting()}</h1>
@@ -1960,6 +1970,7 @@ async function viewHome() {
   const stopListening = listenForSongs();
   cleanup = () => { alive = false; clearTimeout(timer); stopPicks(); stopListening(); tools.detach(); };
   load();
+  if (!WEB && PHONE_APP) phoneInbox(document.getElementById("voiceRequests"));
   if (!WEB) songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); load(); });
 }
 
@@ -2094,6 +2105,7 @@ async function viewLibrary(qs = "") {
     ${addDrawerHtml()}
     <div id="aiBox"></div>
     <div id="webNote"></div>
+    <div id="voiceRequests"></div>
     <div id="requestsBox"></div>
     <div id="libraryView">
     <div id="mixBanner"></div>
@@ -2371,6 +2383,7 @@ async function viewLibrary(qs = "") {
   const stopListening = listenForSongs();
   cleanup = () => { alive = false; clearTimeout(timer); clearTimeout(typing); stopListening(); tools.detach(); };
   refresh();
+  if (!WEB && PHONE_APP) phoneInbox(document.getElementById("voiceRequests"));
   if (!WEB) songRequests(document.getElementById("requestsBox"), () => { clearTimeout(timer); refresh(); });
 }
 
@@ -8140,6 +8153,21 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
         }).finally(() => { plan.checkingWeather = false; });
       }
       [plan.sounds, plan.theme] = await Promise.all([normal, theme, extra]);
+      const index = clips.findIndex(c => c.what === "time");
+      if (index !== -1) {
+        const times = (radio.langs[radio.songs[id]?.lang] || Object.values(radio.langs)[0]).time;
+        plan.clock = t => times[timeClip(new Date(t), times)];
+        plan.voices = new Map([[clips[index].clip, plan.sounds[index].buffer]]);
+        const target = clockAt(plan.sounds, cfg, at.getTime());
+        // A minute on either side covers a boundary during buffering or a short pause.
+        for (const name of new Set([target, target - 60000, target + 60000].map(plan.clock))) {
+          if (!name || plan.voices.has(name)) continue;
+          loadClip(name).then(buffer => plan.voices.set(name, buffer)).catch(e => {
+            console.warn("[radio] clock preload failed", { fallback: true, clip: name }, e);
+            if (alive) toast("Clock audio unavailable. The presenter may skip the time.", "err");
+          });
+        }
+      }
     })().catch((e) => {
       console.warn("[karaoke] radio without its presenter", { fallback: true, song: id }, e);
       if (alive && !sessionGet("radioQuiet")) { sessionSet("radioQuiet", "1"); toast(`The radio goes on without its presenter: ${e.message}.`, "err"); }
@@ -8185,6 +8213,16 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const x = plan.special, now = Date.now() / 1000;
     const segment = x && now >= x.start && now < x.end && !segmentHistory().includes(x.what + x.id) ? x : null;
     const sounds = insertSegment(plan.sounds, segment);
+    if (!segment && plan.clock) {
+      const index = sounds.findIndex(s => s.what === "time");
+      const buffer = plan.voices.get(plan.clock(clockAt(sounds, cfg, Date.now())));
+      if (buffer) sounds[index] = { what: "time", buffer };
+      else {
+        sounds.splice(index, 1);
+        console.warn("[radio] clock changed after preload", { fallback: true, action: "skip time" });
+        toast("Time announcement skipped after the clock changed.", "err");
+      }
+    }
     if (!sounds.length) { go(); return true; }
     const timing = talkPlan(sounds, cfg);
     let bed;
@@ -8843,32 +8881,113 @@ async function viewEditor(id) {
   };
 }
 
-async function voiceInbox(box) {
+// Only the home server can authorize a phone. Keep recordings out of the public catalog.
+async function phoneInbox(box) {
+  if (!box || WEB || !PHONE_APP) return;
+  const root = "/api/radio/inbox";
+  let previous, timer;
+  async function check() {
+    clearTimeout(timer);
+    if (!box.isConnected) return;
+    try {
+      const state = await api(root + "/mobile");
+      if (!box.isConnected) return;
+      if (!state.enabled && !state.paired) { box.replaceChildren(); return; }
+      if (!state.paired) {
+        box.innerHTML = `<details class="voice-pair"><summary>Connect voice inbox</summary>
+          <form><label>Code from the Mac · Settings → Radio → Voice inbox
+            <input type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="off" required></label>
+            <button type="submit">Connect</button></form></details>`;
+        box.querySelector("form").onsubmit = async e => {
+          e.preventDefault();
+          const form = e.currentTarget, input = form.querySelector("input"), button = form.querySelector("button");
+          const code = input.value;
+          input.value = "";
+          button.disabled = true;
+          try {
+            await api(root + "/pair", { json: { code }, headers: { "X-Radio-Studio": "1" } });
+            await check();
+          } catch (err) { report(err, "Could not pair this phone. Get a new code on the Mac."); }
+          finally { button.disabled = false; }
+        };
+        return;
+      }
+      if (!box.querySelector("[data-voice-count]")) {
+        box.innerHTML = `<details class="voice-review"><summary data-voice-count></summary><div data-review></div></details>`;
+        const panel = box.querySelector("details"), inbox = box.querySelector("[data-review]");
+        panel.ontoggle = () => {
+          if (panel.open) voiceInbox(inbox, setCount);
+          else inbox.replaceChildren();
+        };
+      }
+      setCount(state.pending);
+      timer = setTimeout(check, state.poll * 1000);
+    } catch (e) {
+      report(e, "Could not check listener messages");
+      box.innerHTML = '<button type="button">Retry voice inbox</button>';
+      box.querySelector("button").onclick = check;
+    }
+  }
+  function setCount(count) {
+    const summary = box.querySelector("[data-voice-count]");
+    if (!summary) return;
+    summary.textContent = count ? `Voice messages (${count})` : "Voice inbox";
+    summary.parentElement.classList.toggle("waiting", count > 0);
+    if (previous !== undefined && count > previous && summary.parentElement.open) {
+      toast("New listener message. Tap Refresh to review.", "ok");
+    }
+    previous = count;
+  }
+  await check();
+}
+
+async function voiceInbox(box, mobileCount = null) {
   const path = "/api/radio/inbox";
   const studio = { "X-Radio-Studio": "1" };
   try {
-    const { notes, errors, contact } = await api(path);
+    const { notes, errors, contact, paired } = await api(path);
+    if (!box.isConnected) return;
     const pending = notes.filter(n => n.status === "pending").length;
+    mobileCount?.(pending);
     box.innerHTML = `<div class="card ai-card voice-inbox">
-      <div class="row"><strong>Voice inbox · ${pending} waiting</strong>
+      <div class="row"><strong>${mobileCount ? "Review" : "Voice inbox"} · ${pending} waiting</strong>
       <button type="button" data-refresh>Refresh</button></div>
       ${errors.map(e => `<div class="notice err">${esc(e)}</div>`).join("")}
-      ${contact ? `<a href="${esc(contact.url)}" target="_blank" rel="noopener">${esc(contact.url)}</a>` : ""}
-      <details><summary>Telegram bot</summary><input type="password" autocomplete="off" aria-label="BotFather token" placeholder="Dedicated BotFather token">
-      <button type="button" data-connect>Connect</button></details>
+      ${mobileCount ? "" : `<div class="row">
+        <button type="button" data-code>${paired ? "Replace phone" : "Pair phone"}</button>
+        ${paired ? '<button type="button" data-revoke>Disconnect phone</button>' : ""}</div>
+        <output data-pair-code hidden></output>
+        ${contact ? `<a href="${esc(contact.url)}" target="_blank" rel="noopener">${esc(contact.url)}</a>` : ""}
+        <details><summary>Telegram bot</summary><input type="password" autocomplete="off" aria-label="BotFather token" placeholder="Dedicated BotFather token">
+        <button type="button" data-connect>Connect</button></details>`}
       ${notes.length ? `<input type="search" aria-label="Search voice notes" placeholder="Search by number or date"><button type="button" data-all>Show all</button>` : ""}
       <div data-notes></div></div>`;
+    const reload = () => voiceInbox(box, mobileCount);
     const action = async (route, json) => {
-      try { await api(path + route, { json, headers: studio }); await voiceInbox(box); }
+      try { await api(path + route, { json, headers: studio }); await reload(); }
       catch (e) { report(e, "Could not update the voice inbox"); }
     };
-    box.querySelector("[data-refresh]").onclick = () => voiceInbox(box);
-    box.querySelector("[data-connect]").onclick = () => {
-      const input = box.querySelector("input[type=password]");
-      const token = input.value.trim();
-      input.value = "";
-      action("/connect", { token });
-    };
+    box.querySelector("[data-refresh]").onclick = reload;
+    if (!mobileCount) {
+      box.querySelector("[data-code]").onclick = async () => {
+        const output = box.querySelector("[data-pair-code]");
+        output.hidden = true;
+        try {
+          const { code, minutes } = await api(path + "/code", { json: {}, headers: studio });
+          output.textContent = `Library → Connect voice inbox · ${code} · ${minutes} min`;
+          output.hidden = false;
+          setTimeout(() => { if (output.textContent.includes(code)) output.replaceChildren(); }, minutes * 60000);
+        } catch (e) { report(e, "Could not create a pairing code"); }
+      };
+      const revoke = box.querySelector("[data-revoke]");
+      if (revoke) revoke.onclick = () => action("/unpair", {});
+      box.querySelector("[data-connect]").onclick = () => {
+        const input = box.querySelector("input[type=password]");
+        const token = input.value.trim();
+        input.value = "";
+        action("/connect", { token });
+      };
+    }
     if (!notes.length) return;
     const list = box.querySelector("[data-notes]"), all = box.querySelector("[data-all]");
     const search = box.querySelector("input[type=search]");
@@ -8891,6 +9010,10 @@ async function voiceInbox(box) {
         <audio controls preload="none" src="${path}/${n.id}"></audio><div class="row">
         ${approved ? "" : '<button type="button" data-approve disabled>Approve for broadcast</button>'}
         <button type="button" data-reject>${approved ? "Withdraw" : "Reject"}</button></div>`;
+      card.querySelector("audio").onerror = () => {
+        console.error("[radio] voice preview unavailable", { note: n.id });
+        toast("Preview unavailable. Refresh the inbox or reconnect this phone.", "err");
+      };
       if (!approved) {
         const approve = card.querySelector("[data-approve]");
         card.querySelector("audio").onended = () => { approve.disabled = false; };
@@ -8918,7 +9041,42 @@ function matchesVoice(text, query) {
 }
 
 // ---------- settings ----------
-async function viewSettings() {
+function settingsMatch(text, query) {
+  const terms = wordsOf(query);
+  const words = wordsOf(text);
+  return terms.every(term => words.some(word =>
+    word.includes(term) || (term.length >= 4 && matchesVoice(word, term))));
+}
+
+function settingsFilter(form, schema, input) {
+  const labels = new Map(schema.map(f => [f.key, [f.group, f.key, f.label, f.help,
+    ...(f.choices || [])].join(" ")]));
+  const groups = [...form.querySelectorAll("[data-settings-group]")].map(section => {
+    const items = [...section.querySelectorAll(".field, [data-settings-card]")].map(item => ({
+      item, text: item.dataset.settingsCard || labels.get(item.dataset.field),
+    }));
+    return { section, items };
+  });
+  const none = document.getElementById("noSettings");
+  function filter() {
+    let any = false;
+    for (const { section, items } of groups) {
+      let visible = false;
+      for (const { item, text } of items) {
+        item.hidden = !settingsMatch(text, input.value);
+        if (!item.hidden) visible = true;
+      }
+      section.hidden = !visible;
+      if (visible) any = true;
+    }
+    none.hidden = any;
+    form.querySelector("[type=submit]").hidden = !any;
+  }
+  input.oninput = filter;
+  filter();
+}
+
+async function viewSettings(query = "") {
   const [{ values, schema, warnings }, backs] = await Promise.all([getSettings(true), api("/api/backgrounds")]);
   const groups = [...new Set(schema.map((f) => f.group))];
   const input = (f) => {
@@ -8936,11 +9094,13 @@ async function viewSettings() {
       ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} value="${esc(v)}">`;
   };
   $app.innerHTML = `<h1>Settings</h1>
+    <div class="finder">${icon("search", "find-ic")}<input id="settingsFind" type="search" placeholder="Search settings…" aria-label="Search settings" autocomplete="off"></div>
+    <p class="muted" id="noSettings" hidden>No matching settings</p>
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
-    <form id="form">${groups.map((g) => `<h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox"></div>` : g === "Web player" ? `<div id="webBox"></div>` : g === "Radio" ? `<div id="radioBox"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
-      <div class="field"><label for="f_${f.key}">${esc(f.label)}</label>${input(f)}
+    <form id="form">${groups.map((g) => `<section data-settings-group><h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox" data-settings-card="AI components models download"></div>` : g === "Web player" ? `<div id="webBox" data-settings-card="Web player publish"></div>` : g === "Radio" ? `<div id="radioBox" data-settings-card="Radio presenter news Georgia اخبار رادیو"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
+      <div class="field" data-field="${f.key}"><label for="f_${f.key}">${esc(f.label)}</label>${input(f)}
       <div class="help">${esc(f.help)} <span class="muted">Default: ${esc(String(f.default))}</span></div>
-      <div class="ferr" id="e_${f.key}"></div></div>`).join("")).join("")}
+      <div class="ferr" id="e_${f.key}"></div></div>`).join("") + "</section>").join("")}
     <div class="row" style="margin:16px 0"><button class="primary" type="submit">Save settings</button></div></form>`;
   const aiBox = document.getElementById("aiBox");
   let aiTimer = null, alive = true;
@@ -8979,9 +9139,13 @@ async function viewSettings() {
   if (radioBox && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
     const studio = document.createElement("div");
     studio.id = "studio";
+    studio.dataset.settingsCard = "Radio voice inbox listener messages approval Telegram pair phone پیام صوتی شنونده رادیو";
     radioBox.after(studio);
     voiceInbox(studio);
   }
+  const find = document.getElementById("settingsFind");
+  find.value = new URLSearchParams(query).get("find") || "";
+  settingsFilter(document.getElementById("form"), schema, find);
   let radioPoll = null;
   async function radioRefresh() {
     try {
@@ -9020,6 +9184,7 @@ async function viewSettings() {
       settingsCache = null;
       toast("Settings saved", "ok");
     } catch (e) {
+      if (e.fields) { find.value = ""; find.oninput(); }
       for (const [k, msg] of Object.entries(e.fields || {})) {
         const el = document.getElementById(`e_${k}`); if (el) el.textContent = msg;
       }

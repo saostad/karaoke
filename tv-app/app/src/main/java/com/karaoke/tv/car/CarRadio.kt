@@ -54,6 +54,12 @@ class CarRadio(
         var checkingWeather = false
         var ready = false
         var sounds: List<Sound> = emptyList()
+        var times = emptyMap<String, String>()
+        val voices = mutableMapOf<String, Sound>()
+        fun clock(at: Long): String? {
+            val c = Calendar.getInstance().apply { timeInMillis = at }
+            return times[RadioPlan.timeClip(c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), times)]
+        }
     }
 
     private class Talk(val plan: Plan, val mix: RadioMix)
@@ -340,7 +346,7 @@ class CarRadio(
     private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
         val special = p.special?.takeIf { it.first.eligible(System.currentTimeMillis() / 1000, segmentHistory()) }
-        val sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" }
+        var sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" }
         else if (p.forecast.isNotEmpty()) {
             val index = p.sounds.indexOfFirst { it.what == "message" || it.what == "next" }
             p.sounds.toMutableList().apply { addAll(if (index < 0) size else index, p.forecast) }
@@ -348,6 +354,19 @@ class CarRadio(
         if (special == null && p.checkingWeather) {
             Log.w(LOG, "Weather delayed, presenter continues without it (fallback=true)")
             tell("Weather delayed. Skipping the forecast.")
+        }
+        val clockIndex = sounds.indexOfFirst { it.what == "time" }
+        if (clockIndex >= 0) {
+            val delay = RadioMix(rules, sounds.map { it.what to it.ms }).startMs(clockIndex)
+            val current = p.clock(System.currentTimeMillis() + delay)?.let(p.voices::get)
+            sounds = sounds.toMutableList().apply {
+                if (current != null) set(clockIndex, current)
+                else {
+                    removeAt(clockIndex)
+                    Log.w(LOG, "Clock changed after preload, skipping time (fallback=true)")
+                    tell("Time announcement skipped after the clock changed.")
+                }
+            }
         }
         if (sounds.isEmpty() || next == null) return false
         val v = voice ?: ExoPlayer.Builder(context)
@@ -431,6 +450,7 @@ class CarRadio(
 
     // ---------- what is said: loaded ahead, off the car's thread ----------
     private fun planBreak(remainingMs: Long = 0): Plan {
+        val breakAt = System.currentTimeMillis() + remainingMs
         // The phone or the car may have synced a new catalog during this song.
         schedule = store.radioSchedule()
         updateSlot()
@@ -488,7 +508,7 @@ class CarRadio(
                     }
                 }
                 val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
-                now.timeInMillis += remainingMs
+                now.timeInMillis = breakAt
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
                     now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
                     heard = alreadyHeard, opened = playedOpening, occasion = iranianOccasion(now),
@@ -513,10 +533,28 @@ class CarRadio(
                         main.post { if (plan === p) tell("Radio segment unavailable. Regular presenter break.") }
                     }
                 }
-                said.map {
+                val loaded = said.map {
                     val file = clip(site, it.clip)
                     Sound(it.what, file, length(file))
                 }
+                val index = said.indexOfFirst { it.what == "time" }
+                if (index >= 0) {
+                    p.times = (radio.langs[info?.lang] ?: radio.langs.values.first()).time
+                    p.voices[said[index].clip] = loaded[index]
+                    val at = breakAt + RadioMix(rules, loaded.map { it.what to it.ms }).startMs(index)
+                    for (t in listOf(at, at - 60_000L, at + 60_000L)) {
+                        val name = p.clock(t) ?: continue
+                        if (name in p.voices) continue
+                        try {
+                            val file = clip(site, name)
+                            p.voices[name] = Sound("time", file, length(file))
+                        } catch (e: Exception) {
+                            Log.w(LOG, "Clock preload failed, may skip time (fallback=true)", e)
+                            main.post { if (plan === p) tell("Clock audio unavailable. May skip the time.") }
+                        }
+                    }
+                }
+                loaded
             } catch (e: Exception) {
                 Log.w(LOG, "fallback: the radio goes on without its presenter (song=$song, fallback=true): ${e.message}")
                 main.post { if (plan === p) tell("No presenter now: ${(e as? CarError)?.message ?: "the web player can't be reached"}.") }
