@@ -592,6 +592,49 @@ def test_music_pauses_swell_between_sentences_and_fade_after_the_last():
     assert positions == [42.5, 6.5, 0, 42.5]
 
 
+def test_radio_edit_waits_for_a_vocal_gap_after_the_skipped_intro(quick):
+    from karaoke import visuals
+
+    add(quick, "a", "Song", "Artist", "en")
+    quick.settings.update({"radio_skip_intro": True, "skip_intro_seconds": 17})
+    quick.db.save_lyrics("a", {"lines": [{"words": [{"start": 27, "end": 28, "text": "Hi"}]}]},
+                         "human", None, None, None)
+    quick.db.update_song("a", duration=240, offset_ms=500)
+    d = quick.song_dir("a")
+    d.mkdir(exist_ok=True, parents=True)
+    # 10.5 s skipped. Ignore the early gap and a short breath. The music
+    # stays loud underneath the vocal pause even after 3 minutes of airplay.
+    voice = bytearray([200] * 480)
+    for i, j in [(360, 370), (382, 383), (388, 404)]:
+        voice[i:j] = bytes(j - i)
+    (d / "levels.bin").write_bytes(visuals.HEADER.pack(visuals.MAGIC, 2, 1, len(voice)) +
+                                   bytes([220] * len(voice)) + voice)
+
+    def cue():
+        return radio.manifest(quick)["fades"].get("a")
+
+    assert cue() == [194000, 198000]
+    quick.settings.update({"radio_skip_intro": False})
+    assert cue() == [180000, 184000]
+    quick.settings.update({"radio_song_seconds": 211})
+    assert cue() is None  # sustained vocals through the ending
+    quick.settings.update({"radio_song_seconds": 0})
+    assert cue() is None
+
+
+def test_fade_needs_music_and_detects_a_single_sustained_vocal_band():
+    from karaoke import visuals
+
+    levels = np.zeros((2, 20, 4), np.uint8)
+    levels[0] = 180
+    levels[0, 4:8] = 0
+    levels[1, 8:12, 0] = 220
+    data = visuals.HEADER.pack(visuals.MAGIC, 1, 4, 20) + levels.tobytes()
+    assert radio.song_fade(data, 4, 4, 8, 55, 70) == [12000, 16000]
+    assert radio.song_fade(data, 4, 4, 7, 55, 70) is None
+    assert radio.song_fade(data, 16, 4, 0, 55, 70) is None
+
+
 def test_a_quiet_tail_and_gaps_in_the_instrumental_do_not_count_as_music(quick):
     from karaoke import visuals
 

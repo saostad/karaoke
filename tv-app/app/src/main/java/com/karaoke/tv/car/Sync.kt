@@ -50,6 +50,13 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
                 it.getJSONArray("songs")
                 // Validate the station before replacing the playable offline catalog.
                 RadioSlot.read(it.optJSONObject("radio")?.optJSONArray("schedule"))
+                it.optJSONObject("radio")?.optJSONObject("fades")?.let { fades ->
+                    for (id in fades.keys()) {
+                        val cue = fades.getJSONArray(id)
+                        if (cue.length() != 2 || cue.getLong(0) < 0 || cue.getLong(1) <= cue.getLong(0))
+                            throw JSONException("Invalid radio fade")
+                    }
+                }
             }
         } catch (e: JSONException) {
             throw CarError("${host(site)} is not a Karaoke web player.", e)
@@ -62,7 +69,8 @@ class Sync(private val store: Store, private val web: Web, private val cached: C
             if (forPhone && store.site != site) return false
             store.setSite(site, catalog.optJSONObject("settings"), ordered)
             store.setListed(site, got.etag, listed, out.toByteArray(),
-                catalog.optJSONObject("radio")?.optJSONArray("schedule"))
+                catalog.optJSONObject("radio")?.optJSONArray("schedule"),
+                catalog.optJSONObject("radio")?.optJSONObject("fades"))
             val there = ordered.toSet()
             store.markGone(store.songs().map { it.id }.filter { it !in there }.toSet())
         }

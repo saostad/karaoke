@@ -8,6 +8,14 @@ import kotlin.random.Random
  *  "chime") and its file on the website (radio/<clip>). */
 data class RadioClip(val what: String, val clip: String)
 
+/** Times on the original audio clock. Same smoothstep as fadeSong in static/radio.js. */
+data class SongFade(val startMs: Long, val endMs: Long) {
+    fun gain(atMs: Long): Float {
+        val t = ((atMs - startMs).toDouble() / (endMs - startMs)).coerceIn(0.0, 1.0)
+        return (1 - t * t * (3 - 2 * t)).toFloat()
+    }
+}
+
 /** What the presenter can say in a language (catalog.json "radio" → "langs"): file names. */
 data class RadioSays(
     val ident: List<String> = emptyList(),

@@ -371,8 +371,8 @@ starts with a song you haven't sung lately, **Shuffle all** mixes everything, an
 **Pick a singer** lists every singer. The first three follow the chip you chose and turn
 Autoplay on. Settings → Display sets how freely DJ Mix picks and how far apart it keeps a singer.
 
-**Dorna Radio** plays a continuous mix. Each song plays to the end, including the instrumental
-outro. The next announcement loads in advance and starts only after the song finishes. The
+**Dorna Radio** plays a continuous mix. The next announcement loads in advance and starts
+only after the song finishes or its radio fade reaches silence. The
 presenter names the station, introduces the next song and occasionally shares a story,
 the time, the weather where you are and your own messages: Persian after a Persian song, English
 after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
@@ -386,8 +386,14 @@ library in each period. The station ranks songs by energy, beat strength and tem
 offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per session.
 
 **Next** skips straight to the next song. The presenter returns when that song finishes.
-**Shorten long song intros on radio** uses the lead time set in Display and leaves the entire
-ending intact.
+**Shorten long song intros on radio** uses the lead time set in Display.
+
+After three minutes of music, measured from the end of any intro skip, the station looks
+for a four-second pause in the isolated vocals. It fades both tracks together during the
+first suitable pause in the next 30 seconds. If none fits, the song plays to its natural end.
+The same timing is published automatically for all players. In **Settings → Radio**, set
+**Radio song target (s)** to zero for full songs, or adjust the target, fade length, search
+window and vocal threshold. Ordinary playback, recordings and source files stay intact.
 
 The voice is made on the computer by [Smart Voices](https://github.com/saostad/smart-voices),
 which has to run there with its Persian (Pocket) and English voices installed; that Persian

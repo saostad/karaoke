@@ -24,6 +24,35 @@ export function radioPool(slot, songs) {
   return songs.filter(s => ids.has(s.id));
 }
 
+// Both stems follow one smoothstep envelope. The audio clock finishes the
+// edit even if this tab's animation frames and timers are throttled.
+export function fadeSong(ctx, output, cue, startedAt, done, playingAt = ctx.currentTime) {
+  const [begin, end] = cue.map(ms => startedAt + ms / 1000);
+  if (!(end > begin && end > playingAt)) return null;
+  const gain = output.gain;
+  const clock = ctx.createConstantSource();
+  clock.offset.value = 0;
+  clock.connect(output);
+  const at = Math.max(begin, playingAt);
+  const progress = (at - begin) / (end - begin);
+  const curve = t => 1 - t * t * (3 - 2 * t);
+  gain.setValueAtTime(curve(progress), at);
+  // Linear segments permit cancelling or seeking in the middle of the envelope.
+  for (const t of [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]) {
+    if (t > progress) gain.linearRampToValueAtTime(curve(t), begin + (end - begin) * t);
+  }
+  clock.onended = () => { clock.disconnect(); done(); };
+  clock.start(at);
+  clock.stop(end);
+  return () => {
+    clock.onended = null;
+    clock.stop();
+    clock.disconnect();
+    gain.cancelScheduledValues(at);
+    gain.setValueAtTime(1, ctx.currentTime);
+  };
+}
+
 // The clip for the time `at`, to the nearest five minutes.
 export function timeClip(at) {
   const five = Math.round((at.getHours() * 60 + at.getMinutes()) / 5) * 5 % 1440;

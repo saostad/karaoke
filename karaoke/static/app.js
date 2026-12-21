@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { bedStart, breakClips, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -1452,7 +1452,7 @@ const mixesHtml = () => `<div class="home-mixes" role="group" aria-label="Quick 
   ["dj", "DJ Mix", "Songs in the mood of the one playing"], ["surprise", "Surprise me", "Songs you haven't sung lately"],
   ["shuffle", "Shuffle all", "All the songs, shuffled"], ["singers", "Pick a singer", "All the singers"],
 ].map(([id, name, hint]) => `<button class="mix-tile ${id}" data-mix="${id}" title="${hint}"><i>${icon({ surprise: "sparkle", singers: "mic" }[id] || id)}</i><span>${name}</span></button>`).join("")}</div>`;
-let mixing = false, radioSchedule = null;
+let mixing = false, radioSchedule = null, radioFades = null;
 function scheduledSongs(slot, songs) {
   if (!slot) return songs;
   const pool = radioPool(slot, songs);
@@ -1466,6 +1466,7 @@ function scheduledSongs(slot, songs) {
 // the listener's filters, and decide the queue before announcing the next song.
 async function tuneRadio(id, radio, cfg) {
   radioSchedule = radio.schedule;
+  if (radio.fades) radioFades = radio.fades;
   const slot = radioSlot(radio);
   if (!slot) return;
   const members = slot.ids.join(",");
@@ -1502,6 +1503,7 @@ async function playMix(kind, songs, all) {
     const onAir = (fresh) => {
       if (kind !== "radio") return;
       radioSchedule = station.schedule;
+      radioFades = station.fades || {};
       sessionSet("radio", "0");
       sessionSet("radioOpening", fresh ? "pending" : "joining");
       sessionSet("radioQuiet", null);
@@ -2899,6 +2901,24 @@ class StemPlayer {
     g.setValueAtTime(this.fadeIn > 0 ? 0 : 1, at);
     if (this.fadeIn > 0) g.linearRampToValueAtTime(1, at + this.fadeIn);
     this.fadeIn = 0;
+    this.scheduleFade(at - this.offset, at);
+  }
+  setRadioFade(cue) {
+    this.cancelFade?.();
+    this.cancelFade = null;
+    // Joining mid-song or seeking past the edit must never cut immediately.
+    this.radioCue = cue && this.time < cue[0] / 1000 && !this.taking ? cue : null;
+    if (this.playing) this.scheduleFade(this.startedAt);
+  }
+  scheduleFade(startedAt, playingAt) {
+    if (!this.radioCue) return;
+    this.cancelFade = fadeSong(this.ctx, this.gainAll, this.radioCue, startedAt, () => {
+      this.cancelFade = null;
+      if (!this.playing) return;
+      this.pause({ keepBridge: true });
+      this.offset = 0;
+      this.onended?.();
+    }, playingAt);
   }
   async play() {
     if (this.playing) return;
@@ -2974,7 +2994,12 @@ class StemPlayer {
     }
     this.sources = [...this.tracksAt(at, at - this.startedAt, FADE), ...rest];
   }
-  stopSources() { clearTimeout(this.headTimer); this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop(); for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} } this.sources = []; }
+  stopSources() {
+    this.cancelFade?.(); this.cancelFade = null;
+    clearTimeout(this.headTimer); this.taking?.stopped(this.ctx.currentTime); this.headphones?.stop();
+    for (const s of this.sources) { s.onended = null; try { s.stop(); } catch {} }
+    this.sources = [];
+  }
   pause({ keepBridge = false } = {}) {
     this.waiting++;
     if (!this.playing) return;
@@ -5537,6 +5562,7 @@ function recordPanel(player, button, panel, badge, meterEl, song, cfg, ctl) {
       speakerCapture = !headphones;
       micGain.current = micGain.target;
       recording = true; keep = false;
+      player.setRadioFade(null);
       player.taking = take;
       hearing(); panel.hidden = true; show();
       if (nativeRec && usedMic) toast(`Recording with ${usedMic}.${bluetoothMic ? " Music may sound thinner until you stop." : ""}`, "ok");
@@ -7198,8 +7224,11 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
   }
   const openSeq = routeSeq;
   if (TV || !startMin) document.body.classList.add("stage-mode");
-  const [song, { values: cfg }] = await Promise.all([api(`/api/songs/${id}?play=1`), getSettings()]);
+  const [song, { values: cfg }, station] = await Promise.all([
+    api(`/api/songs/${id}?play=1`), getSettings(), radioOn() && !radioFades ? api("/api/radio") : null,
+  ]);
   if (!startMin && openSeq !== routeSeq) return;
+  if (station) radioFades = station.fades || {};
   for (const k in RADIO_DEFAULTS) cfg[k] ??= RADIO_DEFAULTS[k];
   if (!song.stems.instrumental || !song.lyrics) throw new Error("This song is not processed yet.");
   if (!TV && activePlayer) closeActivePlayer({ handoff: true });
@@ -7772,7 +7801,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     autoNext = !autoNext;
     localStorageSet("autoplay", autoNext ? "1" : "0");
     showAuto();
-    if (!autoNext) { stopUpNext(); radioOff(); }
+    if (!autoNext) { stopUpNext(); radioOff(); if (TV) showRadio(); }
     if (!TV) toast(autoNext ? "Autoplay on: the next song plays when this one ends." : "Autoplay off.");
   }
   showAuto();
@@ -7937,8 +7966,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     sendState(true);
     if (TV) showBar("[data-tv=restart]");
   }
-  // ---------- radio: the presenter between complete songs ----------
+  // ---------- radio: the presenter between songs ----------
   function showRadio() {
+    player.setRadioFade(radioOn() && autoNext && radioFades?.[id]);
     const chip = $("radioChip");
     if (!chip) return;
     chip.hidden = !radioOn();
@@ -8078,11 +8108,11 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (plan.opening) showPlaying();
     return true;
   }
-  // Preloading can finish early. Only the audio end event starts the break, even
-  // if the lyrics or the estimated duration end before the final note.
+  // Preload for the radio edit or the full song. Only audio completion starts the break.
   radioTimer = setInterval(() => {
     if (radioBreak || !radioOn() || talking || !player.playing || !autoNext || recorder?.recording()) return;
-    if (player.time >= player.duration - cfg.radio_preload_seconds) radioBreak = planBreak();
+    const end = player.cancelFade ? player.radioCue[1] / 1000 : player.duration;
+    if (player.time >= end - cfg.radio_preload_seconds) radioBreak = planBreak();
   }, 250);
   player.onended = async () => {
     if (talking) return;

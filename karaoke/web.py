@@ -420,6 +420,8 @@ def publish(svc: Service, site: Website,
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
 SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_occasions", "radio_schedule",
+                 "radio_song_seconds", "radio_song_fade_seconds", "radio_fade_search_seconds",
+                 "radio_vocal_quiet_percent",
                  "radio_pool_percent", "web_background", "web_requests",
                  "web_requests_max", "web_request_text_max", "web_request_check_seconds",
                  "web_all_singer_pictures", "web_music_kbps", "web_voice_kbps")

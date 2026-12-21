@@ -228,9 +228,14 @@ class Store(private val root: File) {
     /** The ETag of the song list last seen on [site], to ask whether it changed. */
     fun listedEtag(site: String): String? =
         library.takeIf { it.optString("site") == site && it.optInt("version") == 4 && it.has("songs") &&
-            it.has("schedule") }?.optString("etag")?.takeIf { it.isNotEmpty() }
+            it.has("schedule") && it.has("fades") }?.optString("etag")?.takeIf { it.isNotEmpty() }
 
     fun radioSchedule(): List<RadioSlot> = RadioSlot.read(library.optJSONArray("schedule"))
+
+    fun radioFade(id: String): SongFade? {
+        val cue = library.optJSONObject("fades")?.optJSONArray(id) ?: return null
+        return SongFade(cue.getLong(0), cue.getLong(1))
+    }
 
     // Keep the original search index and artwork references for the phone player.
     // The car still parses just the small list. A site change invalidates both.
@@ -243,10 +248,11 @@ class Store(private val root: File) {
 
     /** The website's song list, as just seen. */
     @Synchronized fun setListed(site: String, etag: String?, songs: List<Listed>, raw: ByteArray? = null,
-                                schedule: JSONArray? = null) {
+                                schedule: JSONArray? = null, fades: JSONObject? = null) {
         root.mkdirs()
         val next = JSONObject().put("version", 4).put("site", site).put("etag", etag ?: "")
             .put("schedule", schedule ?: JSONArray())
+            .put("fades", fades ?: JSONObject())
             .put("songs", JSONArray().apply { songs.forEach { put(it.toJson()) } })
         val previous = library.optString("catalog")
         if (raw != null) {

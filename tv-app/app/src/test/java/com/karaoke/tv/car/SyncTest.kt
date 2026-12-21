@@ -92,12 +92,17 @@ class SyncTest {
         }
         val radio = org.json.JSONObject("""{"on":true,"langs":{"fa":{"openings":$greetings,"hello":$greetings}}}""")
             .put("schedule", slots)
+            .put("fades", org.json.JSONObject("""{"1":[183000,187000]}"""))
         val listed = (0 until 12).map { org.json.JSONObject().put("id", it.toString()) }
         site.files["/catalog.json"] = org.json.JSONObject().put("songs", org.json.JSONArray(listed))
             .put("radio", radio).toString()
         assertTrue(sync.refresh(SITE))
         val saved = Store(root)
         val schedule = saved.radioSchedule()
+        val fade = saved.radioFade("1")!!
+        assertNull(saved.radioFade("2"))
+        assertEquals(listOf(1f, 1f, .84375f, .5f, .15625f, 0f, 0f),
+            (182L..188L).map { fade.gain(it * 1000) })
         val station = RadioManifest.from(radio)
         val hours = fixture.getJSONArray("hours")
         for (i in 0 until hours.length()) {

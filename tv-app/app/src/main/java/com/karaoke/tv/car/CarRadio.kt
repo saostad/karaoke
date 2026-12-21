@@ -29,8 +29,8 @@ import org.json.JSONObject
 
 /**
  * Dorna Radio in the car, as on the other screens (static/app.js, static/radio.js): songs one
- * after another. Load announcements ahead, but wait for Media3 to finish the song before
- * playing the station music and speech. [RadioPlan] chooses what is said.
+ * after another. Load announcements ahead and play them after the radio fade or
+ * Media3's natural end. [RadioPlan] chooses what is said.
  */
 @OptIn(UnstableApi::class)
 class CarRadio(
@@ -78,6 +78,8 @@ class CarRadio(
     private var schedule = emptyList<RadioSlot>()
     private var slot: RadioSlot? = null
     private var greeted: String? = null
+    private var fade: SongFade? = null
+    private var beforeFade: Float? = null
 
     val rules: RadioRules get() = RadioRules.from(store.playerSettings)
 
@@ -85,7 +87,8 @@ class CarRadio(
         override fun run() {
             if (!on) return
             check()
-            main.postDelayed(this, if (talking != null) rampMs else checkMs)
+            val fading = fade?.let { exo.currentPosition >= it.startMs - checkMs } == true
+            main.postDelayed(this, if (talking != null || fading) rampMs else checkMs)
         }
     }
     private val clearNotice = Runnable { if (talking == null) screen.showOnAir(null) }
@@ -96,6 +99,8 @@ class CarRadio(
                 // Next has already moved the queue. During a break only the song player
                 // was paused, so carry the listener's Play intent over to the new song.
                 val carryPlay = on && reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK && sounding()
+                restoreVolume()
+                fade = if (on && mediaItem != null) store.radioFade(mediaItem.mediaId) else null
                 if (talking != null) stopTalk()
                 plan = null; resume = null; endedWaiting = false
                 if (on) {
@@ -112,6 +117,16 @@ class CarRadio(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (on && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) ended()
+            }
+
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
+                                                newPosition: Player.PositionInfo, reason: Int) {
+                if (!on || reason != Player.DISCONTINUITY_REASON_SEEK ||
+                    oldPosition.mediaItemIndex != newPosition.mediaItemIndex) return
+                restoreVolume()
+                // A deliberate seek beyond the edit plays the rest of the song.
+                fade = newPosition.mediaItem?.mediaId?.let(store::radioFade)
+                    ?.takeIf { newPosition.positionMs < it.endMs }
             }
         })
     }
@@ -171,6 +186,8 @@ class CarRadio(
     fun stop() {
         if (!on) return
         on = false
+        fade = null
+        restoreVolume()
         main.removeCallbacks(tick)
         main.removeCallbacks(clearNotice)
         if (talking != null) stopTalk()
@@ -215,6 +232,11 @@ class CarRadio(
     }
 
     // ---------- when the presenter speaks ----------
+    private fun restoreVolume() {
+        beforeFade?.let { exo.volume = it }
+        beforeFade = null
+    }
+
     private fun check() {
         val t = talking
         if (t != null) {
@@ -225,12 +247,21 @@ class CarRadio(
         if (!exo.isPlaying || exo.currentMediaItem == null ||
             exo.currentMediaItem?.mediaId == OPENING_ID) return
         updateSlot()
-        if (plan != null) return
         val duration = exo.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: return
-        if (exo.currentPosition >= duration - rules.preloadMs) plan = planBreak()
+        val cue = fade?.takeIf { it.endMs < duration && exo.hasNextMediaItem() }
+        val position = exo.currentPosition
+        if (plan == null && position >= (cue?.endMs ?: duration) - rules.preloadMs) plan = planBreak()
+        if (cue != null && position >= cue.startMs) {
+            val level = beforeFade ?: exo.volume.also { beforeFade = it }
+            exo.volume = level * cue.gain(position)
+            if (position >= cue.endMs) {
+                exo.pause()
+                ended()
+            }
+        } else restoreVolume()
     }
 
-    /** Only Media3's end-of-item event allows a prepared break to play. */
+    /** Preparing a break is never a reason to start it early. */
     private fun ended() {
         if (sounding()) return
         updateSlot()

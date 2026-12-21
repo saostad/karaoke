@@ -154,6 +154,18 @@ def test_songs_start_a_few_seconds_before_the_singing():
     assert run("intro", songs=songs) == [32.0, 32.5, 0, 0, 0, 42.0]
 
 
+def test_the_radio_ends_at_silence_and_cancels_the_fade_when_switched_off():
+    song = dict(seconds=240, decode={}, radio=[183000, 187000])
+    out = run("song", **song, until=190, restarts=[])
+    assert out["ended"] and 187 <= out["endAt"] < 187.3
+    plan = out["volume"][0]
+    assert [(round(t - plan["sound"], 2), v) for _, v, t in plan["plan"][-9::2]] == [
+        (183, 1), (184, .84375), (185, .5), (186, .15625), (187, 0)]
+    for change in ({"off": 185}, {"seeks": [[10, 190]]}):
+        full = run("song", **song, **change)
+        assert full["ended"] and full["endAt"] >= 240
+
+
 def test_the_music_fades_in_when_a_song_starts_and_starts_over():
     assert FIELDS_BY_KEY["fade_in_seconds"].default == 3.0
     out = run("song", seconds=20, decode={}, fadeIn=3, restarts=[[8, 3], [12, None]], until=14)

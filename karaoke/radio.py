@@ -1,6 +1,6 @@
 """The radio's presenter: what is said between two songs, spoken beforehand.
 
-Radio (static/radio.js) plays each song to the end. Between songs the presenter
+Radio can fade long songs in a vocal pause. Between songs the presenter
 introduces the next track and shares stories, the time, weather and messages.
 Every sentence is a short sound file, made once here by a
 text-to-speech service on this computer (Smart Voices, https://github.com/saostad/smart-voices)
@@ -455,9 +455,42 @@ def music_spans(data: bytes, percent: int) -> list[list[int]]:
     return np.flatnonzero(np.diff(np.r_[False, above, False])).reshape(-1, 2).tolist()
 
 
+def song_fade(data: bytes, target: float, length: float, window: int,
+              quiet: int, music_percent: int) -> list[int] | None:
+    """First clean fade after the target. All players use the same file times in ms."""
+    from .visuals import HEADER, MAGIC
+
+    if len(data) < HEADER.size:
+        raise ValueError("Incomplete vocal levels")
+    magic, fps, bands, frames = HEADER.unpack_from(data)
+    if magic != MAGIC or not fps or not bands or len(data) < HEADER.size + 2 * frames * bands:
+        raise ValueError("Invalid vocal levels")
+    first = int(np.ceil(target * fps))
+    size = int(np.ceil(length * fps))
+    if first + size >= frames:
+        return None
+    # Check the strongest vocal band so a sustained note isn't lost in an average.
+    # Require music throughout: dead air also looks like a long vocal pause.
+    raw = np.frombuffer(data, np.uint8, 2 * frames * bands, HEADER.size)
+    music, vocals = raw.reshape(2, frames, bands)
+    level = vocals.max(axis=1)
+    backing = music.mean(axis=1)
+    stop = first + window * fps + size
+    pause = ((level[first:stop] <= float(level.max()) * quiet / 100) &
+             (backing[first:stop] > np.median(backing) * music_percent / 100))
+    for begin, end in np.flatnonzero(np.diff(np.r_[False, pause, False])).reshape(-1, 2):
+        if end - begin >= size and first + begin + size < frames:
+            start = round((first + int(begin)) * 1000 / fps)
+            return [start, start + round(length * 1000)]
+    return None
+
+
 @cache
-def _spans(path: Path, stamp: tuple[int, int, int], percent: int) -> list[list[int]]:
-    return music_spans(path.read_bytes(), percent)
+def _spans(path: Path, stamp: tuple[int, int, int], percent: int, target: float,
+           length: float, window: int, quiet: int) -> tuple[list[list[int]], list[int] | None]:
+    data = path.read_bytes()
+    music = music_spans(data, percent)
+    return music, song_fade(data, target, length, window, quiet, percent) if target else None
 
 
 def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
@@ -499,6 +532,13 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
     p, have = plan(svc, mix=active_mix(svc)), made(svc)
     if moods is None:
         moods = {k: v for k, v in svc.moods().items() if ids is None or k in ids}
+    s = svc.settings
+    fades: dict[str, list[int]] = {}
+    starts = {}
+    if s["radio_song_seconds"] and s["radio_skip_intro"]:
+        starts = {row["id"]: max(0, svc.first_word(row) + row["offset_ms"] / 1000 -
+                                 s["skip_intro_seconds"])
+                  for row in svc.db.songs() if row["id"] in p.songs}
 
     def there(v: Any) -> Any:
         if isinstance(v, dict):
@@ -514,20 +554,27 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
             try:
                 stat = levels.stat()
                 stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                info["music"] = _spans(levels, stamp, svc.settings["radio_music_threshold"])
+                info["music"], fade = _spans(
+                    levels, stamp, s["radio_music_threshold"], s["radio_song_seconds"] +
+                    starts.get(sid, 0), s["radio_song_fade_seconds"],
+                    s["radio_fade_search_seconds"], s["radio_vocal_quiet_percent"])
+                if fade:
+                    fades[sid] = fade
             except (OSError, ValueError) as exc:
                 log.error("Radio music levels unavailable, using song duration",
                           extra={"fallback": True, "song_id": sid, "cause": type(exc).__name__})
                 info["musicError"] = True
         return info
 
+    songs = {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids}
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
         "schedule": schedule(svc.settings, moods),
+        "fades": fades,
         "beds": there(station_music().keys()) if svc.settings["radio_station_music"] else [],
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
-        "songs": {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids},
+        "songs": songs,
     }
 
 

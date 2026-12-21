@@ -1,6 +1,8 @@
 // Runs the player code of karaoke/static/app.js for test_tv_player.py, on simulated time:
 //   node tv_player_sim.js <app.js> frames|song|video|grid|typing <JSON input>
 const fs = require("fs");
+const path = require("path");
+const { pathToFileURL } = require("url");
 const src = fs.readFileSync(process.argv[2], "utf8").replace(/\r\n/g, "\n");
 const grab = (start, end) => {
   const at = src.indexOf(start);
@@ -34,6 +36,11 @@ async function song() {
     close() {}
     createGain() { return { gain: param(), connect() {}, disconnect() {} }; }
     createDelay() { return { delayTime: param(), connect() {}, disconnect() {} }; }
+    createConstantSource() {
+      const s = { offset: param(), connect() {}, disconnect() {},
+        start: () => this.live.push(s), stop: (at) => { s.end = at ?? this.currentTime; } };
+      return s;
+    }
     createBufferSource() {
       const s = { connect() {}, stop() { s.end = -1; }, start: (when, offset, length) => {
         if (when < this.currentTime) log.late++;
@@ -49,15 +56,18 @@ async function song() {
       return new Promise((r) => later(() => r({ first: a, frames: b - a }), (input.decode[n] ?? 0.2) * 1000, true));
     }
   }
-  const Player = new Function("window", "setTimeout", "clearTimeout", "console",
+  const { fadeSong } = await import(pathToFileURL(path.join(path.dirname(process.argv[2]), "radio.js")).href);
+  const Player = new Function("window", "setTimeout", "clearTimeout", "console", "fadeSong",
     grab("class StemPlayer {", "\n}\n") + mp3 + grab("const STEM_RATE", ";") + grab("const PIECE", ";") + grab("class TvStemPlayer", "\n}\n") + "return TvStemPlayer;")(
-    { AudioContext: Ctx }, later, (id) => timers.delete(id), { warn() {} });
+    { AudioContext: Ctx }, later, (id) => timers.delete(id), { warn() {} }, fadeSong);
   const p = new Player();
   const count = Math.ceil((SAMPLES + 1920) / 1152);
   const track = () => ({ at: Array.from({ length: count + 1 }, (_, i) => i), frames: count, ready: async () => {}, skip: SKIP, samples: SAMPLES, bytes: { slice: (a, b) => ({ buffer: { a, b } }) }, stop: { abort() {} } });
   p.tracks = { instrumental: track(), vocals: track() };
   p.samples = SAMPLES; p.duration = SAMPLES / 44100;
-  p.onended = () => { log.ended = true; }; p.onerror = (e) => log.errors.push(e.message);
+  p.onended = () => { log.ended = true; log.endAt = p.ctx.currentTime - p.startedAt; };
+  p.onerror = (e) => log.errors.push(e.message);
+  if (input.radio) p.setRadioFade(input.radio);
   p.fadeIn = input.fadeIn ?? 0;
   const settle = () => new Promise((r) => setImmediate(r));
   // input.throttle = [from, to, every]: meanwhile the page's timers run only every `every`
@@ -76,6 +86,7 @@ async function song() {
     }
   };
   p.play();
+  if (input.off) { await until(input.off); p.setRadioFade(null); }
   for (const [at, to] of input.seeks || []) { await until(at); p.seek(to); p.seek(to); log.plays = []; }
   // The plan for the whole song's volume once each start has begun, and when the sound starts.
   const volume = [];

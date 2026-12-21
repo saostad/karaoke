@@ -64,6 +64,7 @@ class Service:
         self.exporter = None  # set by export.Exporter
         self._moods: dict[str, tuple[int, dict[str, int] | None]] = {}
         self._searchable: dict[str, tuple[int, list[search.LyricsLine]]] = {}
+        self._first_words: dict[str, tuple[int, float]] = {}
         self._written_in: dict[str, tuple[int, str | None]] = {}  # song: (lyrics version, language)
         self._random_backgrounds: dict[str, str] = {}  # audio-only song: last auto-picked id
         self._last_random_background: str | None = None
@@ -709,6 +710,17 @@ class Service:
                           extra={"song_id": song_id, "error": str(exc)})
                 raise ServiceError("The song's sound could not be read", 502) from exc
         return out
+
+    def first_word(self, song: dict[str, Any]) -> float:
+        """First timed word before sync adjustment. Re-read only after a lyrics edit."""
+        sid, version = song["id"], song["lyrics_version"]
+        cached = self._first_words.get(sid)
+        if cached is None or cached[0] != version:
+            lyrics = self.db.lyrics(sid, version) if version else None
+            lines = lyrics["data"]["lines"] if lyrics else []
+            first = next((ln["words"][0].get("start") for ln in lines if ln["words"]), None)
+            cached = self._first_words[sid] = (version, float(first or 0))
+        return cached[1]
 
     def moods(self) -> dict[str, dict[str, int]]:
         """Each ready song's mood (visuals.mood), for DJ Mix. Songs not measured yet are left

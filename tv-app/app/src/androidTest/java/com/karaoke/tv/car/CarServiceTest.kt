@@ -148,11 +148,13 @@ class CarServiceTest {
         assertEquals("bb22", on { browser.currentMediaItem?.mediaId })
     }
 
-    private fun startRadio(shorten: Boolean = false, scheduled: Boolean = false) {
-        val store = Store(root)
+    private fun startRadio(shorten: Boolean = false, scheduled: Boolean = false, fade: Boolean = false,
+                           preload: Int? = null) {
+        val store = carStore(context)
         val site = "https://karaoke.example.com"
         store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio")
-            .put("radio_talk_after", 0.2).put("radio_skip_intro", shorten).put("skip_intro_seconds", 1.0))
+            .put("radio_talk_after", 0.2).put("radio_skip_intro", shorten).put("skip_intro_seconds", 1.0)
+            .putOpt("radio_preload_seconds", preload))
         if (shorten) for (song in store.songs()) {
             File(song.dir, "song.json").writeText(lyrics(Triple(4.0, 5.0, "First word")).toString())
         }
@@ -168,8 +170,10 @@ class CarServiceTest {
             radio.getJSONObject("langs").getJSONObject("en").put("openings", JSONObject().put("night", radioFile.name))
             listed.add(Listed("cc33", "Outside this time slot", "Prueba", 6.0))
         }
+        if (fade) radio.put("fades", JSONObject("""{"aa11":[1000,3500],"bb22":[1000,3500]}"""))
         val raw = JSONObject().put("songs", org.json.JSONArray(listed.map { it.toJson() })).put("radio", radio)
-        store.setListed(site, "\"1\"", listed, raw.toString().toByteArray(), radio.optJSONArray("schedule"))
+        store.setListed(site, "\"1\"", listed, raw.toString().toByteArray(),
+            radio.optJSONArray("schedule"), radio.optJSONObject("fades"))
 
         val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
         val tile = home.single { it.mediaId == CarBrowse.ACTION_RADIO }
@@ -196,8 +200,10 @@ class CarServiceTest {
     }
 
     @Test fun runningRadioPicksUpNewSongsFromTheNextSync() {
-        startRadio(shorten = true, scheduled = true)
-        val store = Store(root)
+        // Keep the six-second fixture outside the advance preparation window:
+        // the new song must first enter the queue on Next, not before the press.
+        startRadio(shorten = true, scheduled = true, preload = 0)
+        val store = carStore(context)
         val catalog = JSONObject(store.catalog()!!.readText())
         val station = catalog.getJSONObject("radio")
         val slots = station.getJSONArray("schedule")
@@ -243,6 +249,24 @@ class CarServiceTest {
         on { browser.seekToNext() }
         awaitSong(4)
         awaitPresenter(4)
+    }
+
+    @Test fun fadesBothStemsThenSpeaksAndRestoresTheNextSong() {
+        startRadio(fade = true)
+        val first = on { browser.currentMediaItemIndex }
+        awaitPlayer("no gradual fade") { isPlaying && volume in 0.25f..0.75f }
+        awaitPlayer("presenter did not follow the edit") {
+            mediaMetadata.title.toString() == "● Dorna Radio" && playWhenReady
+        }
+        assertTrue(on { browser.currentPosition in 3450L..4000L && browser.volume == 0f })
+        on { browser.seekToNext() }
+        awaitPlayer("Next kept the previous volume") {
+            currentMediaItemIndex == first + 1 && isPlaying && volume == 1f
+        }
+        awaitPlayer("no fade on the next song") { isPlaying && volume in 0.25f..0.75f }
+        val result = on { browser.sendCustomCommand(SessionCommand("car.dj", Bundle.EMPTY), Bundle.EMPTY) }
+        assertEquals(SessionResult.RESULT_SUCCESS, result.get(10, TimeUnit.SECONDS).resultCode)
+        awaitPlayer("leaving radio must cancel the fade") { isPlaying && volume == 1f }
     }
 
     /** Even with an early last lyric and a legacy delay, wait for all six seconds. */
