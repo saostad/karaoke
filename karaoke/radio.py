@@ -167,7 +167,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
     times = [(h, m) for h in range(1, 13) for m in range(60)]
     if lang == "fa":
         return {
-            "ident": [f"شما به {st} گوش می‌دهید.",
+            "ident": [f"شما دارین به {st} گوش می‌دین.",
                       f"اینجا {st} است. موسیقی، در تمام ساعت‌های شب و روز.",
                       f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
                       f"همراه ما باشید، با موسیقی، در {st}."],
@@ -492,6 +492,10 @@ def plan(svc: Service, revision: str | None = None, *,
             key = f"{name} studio1 {mix.noise} {mix.floor} {mix.presence} {bitrate}"
             name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
         if mix.echo and dorna_name(line):
+            # The separate name for the effect needs its own source. All positive
+            # echo levels share it, including the opening over the station theme.
+            if not source and (text := presenter_text(line, s, mix.echo)) != line.text:
+                take = clip_name(replace(line, text=text, opening=False), s, revision)
             key = f"{name} {echo_id()} {mix.echo} {mix.match}"
             name = hashlib.sha256(key.encode()).hexdigest()[:16] + ".mp3"
         out.takes[name] = take
@@ -723,10 +727,18 @@ def pronunciation(settings: Any) -> tuple[str, str]:
                          "The previous radio clips are still in use.") from exc
 
 
+def presenter_text(line: Line, settings: Any, echo: int) -> str:
+    """Only the optional word echo needs Pocket's isolated recording of Dorna."""
+    if echo and line.lang == "fa" and settings["radio_voice_fa"] == "pocket-v2":
+        return re.sub(r"(?<!\w)رادیو\s+(?=دُ?و?رْ?نا(?!\w))", "رادیو، ", line.text)
+    return line.text
+
+
 def speak(line: Line, settings: Any) -> bytes:
     """The sentence as a WAV file, from Smart Voices (its README: HTTP API)."""
     url = settings["radio_voice_url"].rstrip("/")
-    ask = {"text": line.text, "language": line.lang, "format": "wav", "input": "plain",
+    text = presenter_text(line, settings, settings["radio_dorna_echo"])
+    ask = {"text": text, "language": line.lang, "format": "wav", "input": "plain",
            "speed": line.speed or settings["radio_speed"], **voice_of(line.lang, settings)}
     if line.lang == "fa":
         ask.update(persianProfile="radio", persianArtist=line.artist)

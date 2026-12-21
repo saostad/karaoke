@@ -536,6 +536,29 @@ def test_smart_voices_gets_radio_context_only_for_persian(service, monkeypatch):
     assert "persianArtist" not in requests[1] and "persianProfile" not in requests[1]
 
 
+def test_continuous_station_phrase_by_default_and_separate_name_for_echo(service, monkeypatch):
+    spoken = []
+
+    def request(req, timeout):
+        spoken.append(json.loads(req.data)["text"])
+        return io.BytesIO(b"audio")
+
+    monkeypatch.setattr(radio.urllib.request, "urlopen", request)
+    s = service.settings
+    assert radio.presenter_mix(s).echo == 0
+    ident = radio.general("fa", s)["ident"][0]
+    assert ident == "شما دارین به رادیو دورنا گوش می‌دین."
+    line = radio.Line("fa", ident)
+    radio.speak(line, s)
+    s.update({"radio_dorna_echo": 100})
+    radio.speak(line, s)
+    radio.speak(radio.Line("fa", "با رادیو دُرنا."), s)
+    radio.speak(radio.Line("fa", "رادیو درناها."), s)
+    radio.speak(radio.Line("en", "Radio Dorna."), s)
+    assert spoken == [ident, "شما دارین به رادیو، دورنا گوش می‌دین.",
+                      "با رادیو، دُرنا.", "رادیو درناها.", "Radio Dorna."]
+
+
 def test_tv_share_qr_uses_configured_public_url_only(service):
     add(service, "a1", "آهنگ", "Ebi")
     client = TestClient(server.create_app(service, start_pipeline=False))
@@ -1099,6 +1122,7 @@ def test_yalda_keeps_a_comma_pause_on_both_sides_of_grandmas_stories(service):
 
 
 def test_dorna_repeats_only_the_recorded_word_and_ducks_for_following_speech(service):
+    service.settings.update({"radio_dorna_echo": 100})
     ref, middle, end, hz = radio.echo_tracks()
     p = radio.Presenter(service, Voice())
     mix = radio.presenter_mix(service.settings)._replace(presence=0, noise=0)
@@ -1125,14 +1149,18 @@ def test_dorna_repeats_only_the_recorded_word_and_ducks_for_following_speech(ser
     assert p.echo_warning
 
 
-def test_dorna_echo_remixes_only_station_announcements_from_original_takes(service):
+def test_dorna_echo_uses_a_separate_take_and_reuses_it_at_other_levels(service):
     settings = service.settings
     settings.update({"radio_dorna_echo": 0})
     before = radio.plan(service)
     settings.update({"radio_dorna_echo": 100})
     after = radio.plan(service)
+    settings.update({"radio_dorna_echo": 50})
+    quieter = radio.plan(service)
     for key in ("ident", "opening"):
         old, new = before.langs["fa"][key][0], after.langs["fa"][key][0]
-        assert old != new and before.takes[old] == after.takes[new]
+        quiet = quieter.langs["fa"][key][0]
+        assert old != new and before.takes[old] != after.takes[new]
+        assert quiet != new and quieter.takes[quiet] == after.takes[new]
     assert before.langs["fa"]["time"] == after.langs["fa"]["time"]
     assert before.langs["en"] == after.langs["en"]

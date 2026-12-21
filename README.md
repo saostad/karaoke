@@ -378,6 +378,9 @@ the time, the weather where you are and your own messages: Persian after a Persi
 after the others. Tap **Dorna Radio** in the player to turn the presenter off. The station's
 name, the messages (one a line) and how often each thing is said are in Settings → Radio.
 
+Pocket reads «رادیو دُرنا» in one continuous phrase by default. Raising **Dorna ping-pong
+echo** switches to the separate recorded name. Changing the echo level reuses that recording.
+
 The presenter uses the original voice takes for each mix. **Settings → Radio** controls
 noise reduction, consonant clarity, peak correction and MP3 quality. Set noise reduction
 and clarity to zero for the untreated voice. The same processing runs on the spoken parts
