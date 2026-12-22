@@ -26,7 +26,7 @@ HOME = Path.home() / "Library/Application Support"
 ROOT = HOME / "Dorna Updates"
 APP = Path("/Applications/Smart Voices.app")
 EXEC = Path("Contents/MacOS/smart-voices")
-MODELS = {"pocket-farsi-v2": "pocket-farsi-v2.onnx", "tiny-ava": "tiny-ava-parisa.onnx"}
+MODELS = {"pocket-farsi-v2": "pocket-farsi-v2.onnx", "tiny-ava-v2": "tiny-ava-v2.onnx"}
 
 
 class Waiting(Exception):
@@ -150,7 +150,7 @@ def build(source, out, sha):
         "--pocket",
         model("pocket-farsi-v2", models["pocket-farsi-v2"]),
         "--ava",
-        model("tiny-ava", models["tiny-ava"]),
+        model("tiny-ava-v2", models["tiny-ava-v2"]),
         cwd=source,
     )
 
