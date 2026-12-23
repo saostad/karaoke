@@ -598,6 +598,12 @@ FIELDS: tuple[Field, ...] = (
           min=1, max=6, group="Radio"),
     Field("radio_music_level", "Music under the presenter (%)", 22, "int", min=0, max=100,
           group="Radio"),
+    Field("radio_dialogue_every", "Persian duet every (songs)", 0, "int",
+          "0 turns off presenter conversations.", min=0, max=50, group="Radio"),
+    Field("radio_cohost_fa", "Persian co-host", "tiny-ava-v2-parisa", "str",
+          "Smart Voices voice ID for the second presenter.", group="Radio"),
+    Field("radio_dialogue_pause", "Pause between presenters (s)", 0.12, "float",
+          min=0, max=2, group="Radio"),
     Field("radio_story_chance", "Artist or song stories (%)", 50, "int",
           "Chance of a researched story instead of the usual recap, when one is available.",
           min=0, max=100, group="Radio"),
@@ -980,6 +986,12 @@ class Settings:
                 coerced[key] = _coerce(field, value)
             except SettingsError as exc:
                 errors[key] = str(exc)
+        if coerced.keys() & {"radio_dialogue_every", "radio_cohost_fa", "radio_voice_fa"}:
+            proposed = self.all() | coerced
+            other = proposed["radio_cohost_fa"].strip()
+            same = other == proposed["radio_voice_fa"].strip()
+            if proposed["radio_dialogue_every"] and (not other or same):
+                errors["radio_cohost_fa"] = "Choose a different voice for the second presenter."
         if set(coerced).intersection({"radio_news_minimum", "radio_news_target",
                                       "radio_news_ceiling"}):
             proposed = self.all() | coerced

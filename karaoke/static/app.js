@@ -8126,7 +8126,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       const at = new Date(Date.now() + (player.playing ? Math.max(0, end - player.time) * 1000 : 0));
       const clips = breakClips({ n, song: id, next: next.id, radio, cfg, now: at, heard, occasion, newSlot,
         opened: intro === "done", joining: intro === "joining" });
-      const feature = clips.find(c => c.what === "story" || c.what === "occasion");
+      const feature = clips.find(c => c.what === "story" || c.what === "occasion" || c.what === "dialogue");
       if (feature) plan.heard = [...heard, feature.clip].join(",");
       if (!clips.length && radio.on) throw new Error("the presenter's voice isn't ready yet");
       const normal = Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));

@@ -397,7 +397,7 @@ class CarRadio(
         val t = Talk(p, mix)
         talking = t
         if (special == null) greeted = p.part
-        sounds.firstOrNull { it.what == "story" || it.what == "occasion" }?.let { heard.add(it.file.name) }
+        sounds.firstOrNull { it.what == "story" || it.what == "occasion" || it.what == "dialogue" }?.let { heard.add(it.file.name) }
         main.removeCallbacks(clearNotice)
         val label = when (special?.first?.what) {
             "news" -> "خبرهای جورجیا"

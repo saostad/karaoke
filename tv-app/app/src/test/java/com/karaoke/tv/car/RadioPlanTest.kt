@@ -18,6 +18,23 @@ class RadioPlanTest {
                      rules: RadioRules = RadioRules()) =
         RadioPlan.clips(n, song, next, from, rules, 9, 1, RadioWeather("rain", -3)).map { it.clip }
 
+    @Test fun dialogueIsOneSlotAndNeverReplacesAnOccasionOrTheNextSong() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
+            "langs":{"fa":{"dialogues":["duet"],"occasions":{"yalda":"greeting"}},"en":{}},
+            "songs":{"a":{"lang":"fa","out":"out","stories":[{"clip":"story"}]},
+                     "b":{"lang":"en","out":"english","next":"intro"}}}"""))
+        val rules = RadioRules.from(JSONObject("""{"radio_dialogue_every":2,"radio_story_chance":100}"""))
+        fun clips(song: String = "a", heard: Set<String> = emptySet(), occasion: String? = null,
+                  settings: RadioRules = rules) =
+            RadioPlan.clips(1, song, "b", station, settings, 9, 0, heard = heard, occasion = occasion)
+                .map { it.clip }
+        assertEquals(listOf("duet", "intro", "end"), clips())
+        assertEquals(listOf("story", "intro", "end"), clips(heard = setOf("duet")))
+        assertEquals(listOf("story", "intro", "end"), clips(settings = rules.copy(dialogueEvery = 0)))
+        assertEquals(listOf("greeting", "intro", "end"), clips(occasion = "yalda"))
+        assertEquals(listOf("english", "intro", "end"), clips("b"))
+    }
+
     @Test fun stationClosingIsSeparateFromMusicAndFollowsTheFinalVoice() {
         val station = radio.copy(beds = listOf("bed"), endings = mapOf("bed" to "end"))
         assertEquals(listOf("a-out", "b-next", "end"), said(1, from = station))

@@ -27,6 +27,7 @@ data class RadioSays(
     val opening: String? = null,
     val occasions: Map<String, String> = emptyMap(),
     val openings: Map<String, String> = emptyMap(),
+    val dialogues: List<String> = emptyList(),
 )
 
 /** The same five local start hours and pools as the browser, computed by radio.schedule. */
@@ -100,7 +101,7 @@ data class RadioManifest(
                         map(s.optJSONObject("time")), map(s.optJSONObject("sky")),
                         map(s.optJSONObject("temp")), list(s.optJSONArray("next")),
                         list(s.optJSONArray("opening")).firstOrNull(), map(s.optJSONObject("occasions")),
-                        map(s.optJSONObject("openings")))
+                        map(s.optJSONObject("openings")), list(s.optJSONArray("dialogues")))
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
@@ -152,6 +153,7 @@ data class RadioRules(
     val duckMs: Long = 700,
     val fadeMs: Long = 2400,
     val skipIntro: Boolean = false,
+    val dialogueEvery: Int = 0,
 ) {
     companion object {
         fun from(settings: JSONObject?): RadioRules {
@@ -175,6 +177,7 @@ data class RadioRules(
                 ms("radio_duck_seconds", d.duckMs).coerceAtLeast(1),
                 ms("radio_fade_seconds", d.fadeMs).coerceAtLeast(1),
                 settings.optBoolean("radio_skip_intro", d.skipIntro),
+                settings.optInt("radio_dialogue_every", d.dialogueEvery),
             )
         }
     }
@@ -225,11 +228,15 @@ object RadioPlan {
         val before = mutableListOf<RadioClip>()
         val after = mutableListOf<RadioClip>()
         val stories = of.stories.filterNot(heard::contains)
+        val dialogues = if (of.lang == "fa" && due(rules.dialogueEvery, n + 1))
+            says.dialogues.filterNot(heard::contains) else emptyList()
         val greeting = occasion?.let { key ->
             says.occasions[key]?.takeUnless { radio.langs.values.any { it.occasions[key] in heard } }
         }
         if (greeting != null) {
             before += RadioClip("occasion", greeting)
+        } else if (dialogues.isNotEmpty()) {
+            before += RadioClip("dialogue", dialogues.random(random))
         } else if (stories.isNotEmpty() && random.nextInt(100) < rules.storyChance) {
             before += RadioClip("story", stories.random(random))
         } else if (of.out.isNotEmpty()) before += RadioClip("out", of.out)

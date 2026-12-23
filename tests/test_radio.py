@@ -616,6 +616,58 @@ def test_stories_are_sourced_matched_to_the_recording_and_only_published_when_re
     assert exact[0]["clip"] not in set(radio.named(radio.manifest(quick, {"c"})))
 
 
+def test_dialogues_render_both_presenters_in_one_clip_and_refresh_on_voice_change(quick):
+    assert "dialogues" not in radio.plan(quick).langs["fa"]
+    quick.settings.update({"radio_dialogue_every": 5})
+    with pytest.raises(SettingsValidationError):
+        quick.settings.update({"radio_cohost_fa": quick.settings["radio_voice_fa"]})
+    mix = radio.active_mix(quick)
+    plan = radio.plan(quick, mix=mix)
+    names = plan.langs["fa"]["dialogues"]
+    assert len(set(names)) == len(radio.DIALOGUES)
+    assert "dialogues" not in plan.langs["en"]
+    assert not radio.manifest(quick)["langs"]["fa"]["dialogues"]
+    calls = []
+    sound = Voice()
+
+    def record(line, settings):
+        calls.append(line.voice or settings["radio_voice_fa"])
+        return sound(line, settings)
+
+    name = names[0]
+    line = plan.clips[name]
+    presenter = radio.Presenter(quick, record)
+    quick.radio_dir.mkdir(exist_ok=True)
+    presenter.make(name, line, plan.takes[name], mix)
+    assert calls == [quick.settings["radio_cohost_fa"], quick.settings["radio_voice_fa"],
+                     quick.settings["radio_cohost_fa"]]
+    assert sound.said == [text for _, text in line.turns]
+    assert radio.manifest(quick)["langs"]["fa"]["dialogues"] == [name]
+    quick.settings.update({"radio_cohost_fa": "another"})
+    renamed = radio.plan(quick, mix=mix).langs["fa"]["dialogues"]
+    assert set(names).isdisjoint(renamed)
+    quick.settings.update({"radio_dialogue_pause": 0.4})
+    assert set(renamed).isdisjoint(radio.plan(quick, mix=mix).langs["fa"]["dialogues"])
+
+
+def test_dialogue_slots_respect_language_occasions_history_and_the_station_ending():
+    assert js("""
+    const cfg = {...radio.DEFAULTS, radio_dialogue_every: 2, radio_story_chance: 100};
+    data.langs.fa.dialogues = ["duet1", "duet2"];
+    data.langs.fa.occasions = {yalda:"yalda"};
+    data.songs.a.stories = [{clip:"story"}];
+    data.beds = ["bed"];
+    data.endings = {bed:"end"};
+    const pick = (heard=[], song="a", occasion=null) => radio.breakClips({
+      n:1, song, next:"b", radio:data, cfg, occasion, heard, random:()=>0}).map(x=>x.clip);
+    const result = [pick(), pick(["duet1"]), pick(["duet1","duet2"]),
+                    pick([], "a", "yalda"), pick([], "b")];
+    cfg.radio_dialogue_every = 0;
+    return [...result, pick()];
+    """, **RADIO) == [[x, "b-next", "end"] for x in
+                      ("duet1", "duet2", "story", "yalda", "b-out", "story")]
+
+
 def test_radio_stories_take_the_place_of_the_back_announcement_and_do_not_repeat():
     assert js("""
     const cfg = {...radio.DEFAULTS, radio_story_chance: 100};

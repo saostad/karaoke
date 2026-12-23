@@ -5,7 +5,7 @@
 export const DEFAULTS = {
   radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
   radio_weather_every: 6, radio_singer_volume: 100, radio_preload_seconds: 90, radio_music_level: 22, radio_chime: true,
-  radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 2.4,
+  radio_dialogue_every: 0, radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 2.4,
   radio_skip_intro: false,
 };
 
@@ -111,10 +111,13 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const part = radioSlot(radio, hour)?.part || partOfDay(hour);
   const welcome = joining && !n && openingClip(radio, song, hour);
   const greeting = says.occasions?.[occasion];
+  const dialogues = of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1)
+    ? says.dialogues?.filter(clip => !heard.includes(clip)) : null;
   if (welcome) before.push({ what: "opening", clip: welcome });
   else if (greeting && !Object.values(radio.langs).some(s => heard.includes(s.occasions?.[occasion]))) {
     before.push({ what: "occasion", clip: greeting });
   }
+  else if (dialogues?.length) before.push({ what: "dialogue", clip: one(dialogues) });
   else if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
   else if (of.out) before.push({ what: "out", clip: of.out });
   const add = (what, clip) => { if (clip) after.push({ what, clip }); };

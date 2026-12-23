@@ -141,6 +141,40 @@ class Line:
     artist: str = ""
     speed: float | None = None
     opening: bool = False
+    # Each turn is (co-host, text). One mixed clip keeps the bed continuous.
+    turns: tuple[tuple[bool, str], ...] = ()
+    voice: str = ""
+
+
+# Short original exchanges, independent of the preceding song or time of day.
+DIALOGUES = (
+    ((True, "داریوش، شده برسی خونه، ولی از ماشین پیاده نشی؟"),
+     (False, "آره، وقتی هنوز یه بند از آهنگ مونده."),
+     (True, "مخصوصاً اگه بهترین جاش، همون بند آخر باشه.")),
+    ((False, "پریسا، از کجا می‌شه فهمید یه آهنگ حسابی توی دلت نشسته؟"),
+     (True, "وقتی آهنگ تموم می‌شه، ولی تو هنوز داری ادامه‌ش رو می‌خونی.")),
+    ((True, "اگه بخوای یه آهنگ برای کسی بفرستی، کنارش چی می‌نویسی؟"),
+     (False, "فقط می‌نویسم، دقیقهٔ دو رو خوب گوش کن."),
+     (True, "پس حرف اصلی رو گذاشتی خواننده بگه.")),
+    ((False, "پریسا، آهنگ بعدی رو برای کی می‌فرستی؟"),
+     (True, "برای اون دوستی که همیشه می‌گه، رسیدی خونه خبر بده.")),
+    ((True, "می‌دونی کدوم آهنگ رو هیچ‌وقت نمی‌شه آروم خوند؟"),
+     (False, "کدوم رو؟"),
+     (True, "همونی که توی ماشین، همه با هم بلدیم!")),
+    ((False, "وقتی یه ترانهٔ قدیمی می‌شنوی، اول یاد چی می‌افتی؟"),
+     (True, "گاهی حتی یادم نمیاد اسم آهنگ چی بود، ولی دقیق یادمه کجا شنیدمش.")),
+    ((True, "توی سفر، کی باید آهنگ انتخاب کنه؟"),
+     (False, "هر کسی که کنار راننده نشسته."),
+     (True, "پس من صندلیِ جلو رو از الان رزرو می‌کنم!")),
+    ((False, "بعضی آهنگ‌ها رو باید دو بار شنید."),
+     (True, "چرا دو بار؟"),
+     (False, "بار اول خودم باهاش می‌خونم. بار دوم، نوبتِ خواننده‌ست!")),
+    ((True, "تا حالا شده سال‌ها یه قسمت از ترانه رو اشتباه بخونی؟"),
+     (False, "آره، بدترش اینه که وقتی درستش رو می‌فهمم، دیگه به دلم نمی‌شینه.")),
+    ((True, "داریوش، دلت می‌خواد الان کجا باشی؟"),
+     (False, "کنارِ دریا، با یه فنجون چای و یه آهنگ خوب."),
+     (True, "چای و دریا با خودت، آهنگ با من!")),
+)
 
 
 # Give the narrator explicit clause boundaries here. A single long synthesis can
@@ -377,6 +411,8 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
 def clip_name(line: Line, settings: Any, revision: str = "", *, bed: int | None = None) -> str:
     what = [MADE, line.lang, line.text, voice_of(line.lang, settings),
             line.speed or settings["radio_speed"]]
+    if line.turns:
+        what.extend([line.turns, settings["radio_cohost_fa"], settings["radio_dialogue_pause"]])
     if line.lang == "fa" and line.text == " ".join(YALDA):
         what.append(settings["radio_yalda_pause"])
     if revision and line.lang == "fa":
@@ -508,6 +544,10 @@ def plan(svc: Service, revision: str | None = None, *,
             k: [add(Line(lang, t)) for t in v] if isinstance(v, list)
             else {at: add(Line(lang, t)) for at, t in v.items()}
             for k, v in lines.items()}
+        if lang == "fa" and s["radio_dialogue_every"]:
+            out.langs[lang]["dialogues"] = [
+                add(Line(lang, " ".join(text for _, text in turns), turns=turns))
+                for turns in DIALOGUES]
         if s["radio_opening"]:
             out.langs[lang]["opening"] = [add(opening(lang, s))]
             # The station theme and the transition use the exact same reading.
@@ -771,6 +811,8 @@ def speak(line: Line, settings: Any) -> bytes:
            "speed": line.speed or settings["radio_speed"], **voice_of(line.lang, settings)}
     if line.lang == "fa":
         ask.update(persianProfile="radio", persianArtist=line.artist)
+        if line.voice:
+            ask["voice"] = line.voice
     req = urllib.request.Request(f"{url}/v1/speak", json.dumps(ask).encode(),
                                  {"Content-Type": "application/json"})
     try:
@@ -1037,17 +1079,20 @@ class Presenter:
             sound, rate = sf.read(folder / take, dtype="float32")
         else:
             greeting = line.lang == "fa" and line.text == " ".join(YALDA)
-            phrases = YALDA if greeting else (line.text,)
+            turns = line.turns or tuple((False, t) for t in (YALDA if greeting else (line.text,)))
+            pause = "radio_dialogue_pause" if line.turns else "radio_yalda_pause"
             parts = []
             rate = None
-            for text in phrases:
-                audio = self.voice(replace(line, text=text), self.svc.settings)
+            for cohost, text in turns:
+                voice = self.svc.settings["radio_cohost_fa"].strip() if cohost else ""
+                part = replace(line, text=text, turns=(), voice=voice)
+                audio = self.voice(part, self.svc.settings)
                 raw, hz = sf.read(io.BytesIO(audio), dtype="float32")
                 if rate is not None and hz != rate:
-                    raise VoiceError("Voice changed during the greeting. Check Smart Voices.")
+                    raise VoiceError("Different sample rates. Check both voices in Smart Voices.")
                 rate = hz
                 if parts:
-                    gap = round(rate * self.svc.settings["radio_yalda_pause"])
+                    gap = round(rate * self.svc.settings[pause])
                     parts.append(np.zeros(gap, dtype="float32"))
                 parts.append(levelled(raw, rate))
             sound = np.concatenate(parts) if len(parts) > 1 else parts[0]
@@ -1098,7 +1143,12 @@ class Presenter:
         model = of.get("model") or of["voice"]
         if line.lang == "fa" and self.model:
             model += "+" + self.model
-        self.svc.db.add_radio_clip(name, line.lang, line.text, of["voice"], model)
+        speaker = of["voice"]
+        if line.turns:
+            cohost = s["radio_cohost_fa"].strip()
+            speaker = f"{speaker} + {cohost}"
+            model += "+" + cohost
+        self.svc.db.add_radio_clip(name, line.lang, line.text, speaker, model)
 
     def tick(self) -> int:
         """Speak what is missing; how many sentences it spoke."""
