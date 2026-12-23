@@ -29,6 +29,8 @@ data class RadioSays(
     val openings: Map<String, String> = emptyMap(),
     val dialogues: List<String> = emptyList(),
     val duets: List<String> = emptyList(),
+    val birthdays: Map<String, String> = emptyMap(),
+    val fahrenheit: Map<String, String> = emptyMap(),
 )
 
 /** The same five local start hours and pools as the browser, computed by radio.schedule. */
@@ -103,9 +105,16 @@ data class RadioManifest(
             available.firstOrNull { it.what == "listener" && listenerEvery > 0 && (n + 1) % listenerEvery == 0 }
     }
 
-    fun opening(song: String, part: String? = null): String? {
+    fun birthday(song: String?, month: Int): String? {
+        val track = songs[song] ?: return null
+        val wishes = langs[track.lang]?.birthdays ?: return null
+        if (wishes["any"] != track.next) return null
+        return wishes[month.toString()] ?: track.next
+    }
+
+    fun opening(song: String, part: String? = null, month: Int = 0): String? {
         val says = langs[songs[song]?.lang] ?: langs.values.firstOrNull() ?: return null
-        return says.openings[part] ?: says.opening
+        return birthday(song, month) ?: says.openings[part] ?: says.opening
     }
 
     fun bed(n: Int): String? = if (beds.isEmpty()) null else beds[n % beds.size]
@@ -130,7 +139,8 @@ data class RadioManifest(
                         map(s.optJSONObject("temp")), list(s.optJSONArray("next")),
                         list(s.optJSONArray("opening")).firstOrNull(), map(s.optJSONObject("occasions")),
                         map(s.optJSONObject("openings")), list(s.optJSONArray("dialogues")),
-                        list(s.optJSONArray("duets")))
+                        list(s.optJSONArray("duets")), map(s.optJSONObject("birthdays")),
+                        map(s.optJSONObject("fahrenheit")))
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
@@ -220,7 +230,7 @@ data class RadioRules(
 }
 
 /** The weather where the phone is (the website's /weather). */
-data class RadioWeather(val sky: String, val temp: Int)
+data class RadioWeather(val sky: String, val temp: Int, val unit: String = "")
 
 /** What is said between two songs: static/radio.js breakClips, the same rules. */
 object RadioPlan {
@@ -247,7 +257,9 @@ object RadioPlan {
 
     fun weatherClips(radio: RadioManifest, song: String, weather: RadioWeather): List<RadioClip> {
         val says = radio.langs[radio.songs[song]?.lang] ?: radio.langs.values.firstOrNull() ?: return emptyList()
-        return listOfNotNull(says.sky[weather.sky], says.temp[weather.temp.toString()])
+        val key = weather.temp.toString()
+        val local = if (weather.unit == "fahrenheit") says.fahrenheit[key] else null
+        return listOfNotNull(says.sky[weather.sky], local ?: says.temp[key])
             .filter { it.isNotBlank() }.map { RadioClip("weather", it) }
     }
 
@@ -255,7 +267,7 @@ object RadioPlan {
     fun clips(n: Int, song: String, next: String?, radio: RadioManifest, rules: RadioRules,
               hour: Int, minute: Int, weather: RadioWeather? = null, random: Random = Random.Default,
               heard: Set<String> = emptySet(), opened: Boolean = false, occasion: String? = null,
-              part: String? = null, newSlot: Boolean = false): List<RadioClip> {
+              part: String? = null, newSlot: Boolean = false, month: Int = 0): List<RadioClip> {
         val of = radio.songs[song] ?: RadioSong()
         val to = next?.let { radio.songs[it] } ?: RadioSong()
         val says = radio.langs[of.lang] ?: radio.langs.values.firstOrNull()
@@ -264,7 +276,8 @@ object RadioPlan {
         val before = mutableListOf<RadioClip>()
         val after = mutableListOf<RadioClip>()
         val stories = of.stories.filterNot(heard::contains)
-        val slot = of.lang == "fa" && due(rules.dialogueEvery, n + 1)
+        val wish = radio.birthday(next, month)
+        val slot = wish == null && of.lang == "fa" && due(rules.dialogueEvery, n + 1)
         val duet = if (slot && !newSlot) one(says.duets.filterNot(heard::contains)) else null
         val dialogues = if (slot) says.dialogues.filterNot(heard::contains) else emptyList()
         val greeting = occasion?.let { key ->
@@ -293,7 +306,7 @@ object RadioPlan {
             add("message", radio.messages[i % radio.messages.size])
         }
         if (before.isEmpty() && after.isEmpty() && !(opened && n == 0)) add("ident", one(says.ident))
-        if (to.next.isNotEmpty()) add("next", to.next)
+        if (to.next.isNotEmpty()) add("next", wish ?: to.next)
         else if (next != null) add("next", one(radio.langs[to.lang]?.next ?: says.next))
         val all = (before + after).toMutableList()
         val ident = all.indexOfFirst { it.what == "ident" }

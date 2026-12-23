@@ -1428,3 +1428,55 @@ def test_premixed_duet_is_the_whole_break_and_yields_to_news():
             plan.starts, plan.gains, plan.duration, radio.insertSegment(duet, {what:"news"})];
     """, **RADIO) == [[{"what": "duet", "clip": "guess"}], "cassette", "a-out",
                       "b-out", "yalda", "a-out", [0], [], 22, [{"what": "news"}]]
+
+
+def test_birthday_dedications_follow_metadata_and_current_lyrics(quick):
+    add(quick, "11", "HappyBirthdays Bozorgsal ~ UpMusic", "")
+    add(quick, "12", "Tavalodet Mobarak", "Andy")
+    add(quick, "13", "تولدت مبارک", "")
+    add(quick, "14", "Happy Birthday", "", "en")
+    add(quick, "15", "میلاد", "معین")
+    add(quick, "16", "عجب حالی داری", "")
+    add(quick, "17", "تولّد دوباره", "")
+    add(quick, "18", "Birthday_Song", "", "en")
+
+    def verse(wish):
+        data = {"lines": [{"words": [{"text": w} for w in wish.split()]}]}
+        quick.db.save_lyrics("16", data, "file", None, None, None)
+
+    verse("تولدت مبارک تولدت مبارک")
+    p = radio.plan(quick)
+    fa = p.langs["fa"]["birthdays"]
+    assert {s for s, v in p.songs.items() if v.get("next") == fa["any"]} == {"11", "12", "13", "16"}
+    assert "دسامبر" in p.clips[fa["12"]].text and "ژانویه" in p.clips[fa["1"]].text
+    assert "December" in p.clips[p.langs["en"]["birthdays"]["12"]].text
+    assert p.songs["14"]["next"] == p.songs["18"]["next"] == p.langs["en"]["birthdays"]["any"]
+    verse("فقط یک بار تولدت مبارک")
+    assert radio.plan(quick).songs["16"].get("next") != fa["any"]
+    quick.settings.update({"radio_birthdays": False})
+    assert "birthdays" not in radio.plan(quick).langs["fa"]
+
+
+def test_birthday_survives_news_and_duet_and_uses_upcoming_language():
+    assert js("""
+      data.langs.en.birthdays = {any:"wish", 12:"dec", 1:"jan"};
+      data.songs.b.next = "wish";
+      data.langs.fa.duets = ["full-duet"];
+      const play = month => radio.breakClips({radio:data,n:1,song:"a",next:"b",
+        now:new Date(2026,month-1,1),cfg:{radio_dialogue_every:1}});
+      return [radio.openingClip(data, "b", 10, 12),
+        ...radio.insertSegment(play(12), {clip:"news"}).map(s=>s.clip),
+        ...play(1).map(s=>s.clip), ...play(5).map(s=>s.clip)];
+    """, **RADIO) == ["dec", "news", "dec", "a-out", "jan", "a-out", "wish"]
+
+
+def test_fahrenheit_forecast_matches_unit_and_keeps_other_regions(service):
+    assert "صد و چهار درجهٔ فارنهایت" in radio.general("fa", service.settings)["fahrenheit"]["104"]
+    spoken = radio.general("en", service.settings)["fahrenheit"]
+    assert "minus three degrees Fahrenheit" in spoken["-3"]
+    assert js("""
+      data.langs.fa.fahrenheit = {"-3":"fahrenheit"};
+      return ["fahrenheit", "celsius"].map(unit => radio.breakClips({
+        radio:data,n:1,song:"a",next:"b",cfg:{radio_weather_every:1},
+        weather:{sky:"rain", temp:-3, unit}}).filter(c=>c.what==="weather").map(c=>c.clip));
+    """, **RADIO) == [["fa-rain", "fahrenheit"], ["fa-rain", "fa-cold"]]

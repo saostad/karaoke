@@ -443,7 +443,8 @@ def _publish(svc: Service, site: Website,
 
 
 # What the website shows besides the songs: publishing again is needed when one of these changes.
-SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_occasions", "radio_schedule",
+SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_birthdays",
+                 "radio_occasions", "radio_schedule",
                  "radio_interludes", "radio_interlude_every", "radio_station_music",
                  "radio_recorded_duets",
                  "radio_interlude_seconds", "radio_interlude_fade",

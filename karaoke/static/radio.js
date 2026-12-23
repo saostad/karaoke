@@ -73,10 +73,16 @@ export function clockAt(sounds, cfg, start) {
   return start + 1000 * talkPlan(sounds, cfg).starts[index];
 }
 
-export function openingClip(radio, song, hour = new Date().getHours()) {
+// Undated dedications double as ordinary "next" clips for older players.
+function birthday(radio, song, month) {
+  const track = radio.songs[song], wishes = radio.langs[track?.lang]?.birthdays;
+  return wishes?.any && track?.next === wishes.any ? wishes[month] || wishes.any : null;
+}
+
+export function openingClip(radio, song, hour = new Date().getHours(), month = new Date().getMonth() + 1) {
   const lang = radio.songs[song]?.lang || Object.keys(radio.langs)[0];
   const says = radio.langs[lang];
-  return radio.on && (says?.openings?.[radioSlot(radio, hour)?.part] || says?.opening?.[0]);
+  return radio.on && ((month && birthday(radio, song, month)) || says?.openings?.[radioSlot(radio, hour)?.part] || says?.opening?.[0]);
 }
 
 export const stationBed = (radio, n) => radio.beds?.length ? radio.beds[n % radio.beds.length] : null;
@@ -115,9 +121,11 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const stories = of.stories?.filter((s) => !heard.includes(s.clip));
   const hour = now.getHours();
   const part = radioSlot(radio, hour)?.part || partOfDay(hour);
-  const welcome = joining && !n && openingClip(radio, song, hour);
+  const wish = birthday(radio, next, now.getMonth() + 1);
+  // Joining mid-song must never dedicate the song that just ended.
+  const welcome = joining && !n && openingClip(radio, song, hour, null);
   const greeting = says.occasions?.[occasion];
-  const slot = of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1);
+  const slot = !wish && of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1);
   const duet = slot && one(says.duets?.filter(clip => !heard.includes(clip)));
   const dialogues = slot && says.dialogues?.filter(clip => !heard.includes(clip));
   if (welcome) before.push({ what: "opening", clip: welcome });
@@ -137,13 +145,15 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   if (due(cfg.radio_time_every, n + 1)) add("time", says.time?.[timeClip(now, says.time)]);
   if (weather && due(cfg.radio_weather_every, n + 1)) {
     add("weather", says.sky?.[weather.sky]);
-    add("weather", says.temp?.[String(weather.temp)]);
+    const degrees = String(weather.temp);
+    const local = weather.unit === "fahrenheit" ? says.fahrenheit?.[degrees] : null;
+    add("weather", local || says.temp?.[degrees]);
   }
   if (radio.messages.length && due(cfg.radio_message_every, n + 1)) {
     add("message", radio.messages[(Math.round((n + 1) / cfg.radio_message_every) - 1) % radio.messages.length]);
   }
   if (!before.length && !after.length && !(opened && n === 0)) add("ident", one(says.ident));
-  if (to.next) add("next", to.next);
+  if (to.next) add("next", wish || to.next);
   else if (next) add("next", one(radio.langs[to.lang]?.next || says.next));
   const all = [...before, ...after];
   const ident = all.findIndex((x) => x.what === "ident");

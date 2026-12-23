@@ -160,7 +160,7 @@ class CarRadio(
         val part = slot?.part
         io.execute {
             val item = try {
-                manifestNow().opening(song, part)?.let { key ->
+                manifestNow().opening(song, part, gregorianMonth(System.currentTimeMillis()))?.let { key ->
                     val file = clip(site, key)
                     require(length(file) > 0)
                     MediaItem.Builder().setMediaId(OPENING_ID).setUri(Uri.fromFile(file))
@@ -516,7 +516,7 @@ class CarRadio(
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
                     now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
                     heard = alreadyHeard, opened = playedOpening, occasion = iranianOccasion(now),
-                    part = p.part, newSlot = newSlot)
+                    part = p.part, newSlot = newSlot, month = gregorianMonth(breakAt))
                 if (said.isEmpty()) throw CarError("the presenter's voice isn't ready yet")
                 radio.bed(p.n)?.let { key ->
                     try {
@@ -623,10 +623,15 @@ class CarRadio(
         val got = web.get("$site/weather", null) { it.copyTo(out) }
         if (got.status != 200) throw CarError("the weather answered with error ${got.status}")
         val o = JSONObject(out.toString("UTF-8"))
-        return RadioWeather(o.getString("sky"), o.getDouble("temp").roundToInt())
+        return RadioWeather(o.getString("sky"), o.getDouble("temp").roundToInt(), o.optString("unit"))
     }
 
     companion object {
+        // Birthday dedications use Gregorian months even when the holiday calendar is Persian.
+        private fun gregorianMonth(at: Long) = android.icu.util.GregorianCalendar().apply {
+            timeInMillis = at
+        }.get(Calendar.MONTH) + 1
+
         /** Local Solar Hijri date, matching static/radio.js. Suri is the eve of
          * the last Wednesday in Esfand, including years when Nowruz is a Wednesday. */
         internal fun iranianOccasion(date: Calendar): String? {

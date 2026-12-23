@@ -32,7 +32,11 @@ def current(row: Any, s: Any) -> bool:
     detail = json.loads(row["detail"])
     if row["state"] == "ready" and detail.get("calendar") != calendar_rules(s):
         return False
-    return not any(x["source"] in RETIRED_SOURCES for x in detail.get("items", []))
+    return not any(
+        x["source"] in RETIRED_SOURCES or
+        (x["source"] == "NWS" and "سانتی" in x.get("text", ""))
+        for x in detail.get("items", [])
+    )
 
 
 def schedule(s: Any, now: int) -> Iterator[tuple[int, int, int]]:

@@ -295,16 +295,15 @@ def weather(raw: str, at: datetime, expires: datetime, hours: int) -> Iterator[S
         if not datetime.fromisoformat(p["startTime"]) <= at:
             break
         temp = p["temperature"]
-        if p["temperatureUnit"] != "F" or not isinstance(temp, int):
+        # Atlanta forecasts already use Fahrenheit. Keep the NWS number, including
+        # three-digit summer highs, and reject unexpected units.
+        if p["temperatureUnit"] != "F" or type(temp) is not int or abs(temp) >= 200:
             break
-        degrees = round((temp - 32) * 5 / 9)
-        if abs(degrees) not in range(100):
-            break
-        number = ("منفی " if degrees < 0 else "") + fa_number(abs(degrees))
+        number = ("منفی " if temp < 0 else "") + fa_number(abs(temp))
         label = "بیشینهٔ دمای امروز" if p["isDaytime"] else "کمینهٔ دمای امشب"
         if p.get("name") == "Overnight" and not p["isDaytime"]:
             label = "کمینهٔ دمای بامداد"
-        line = f"طبق پیش‌بینی هواشناسی آمریکا، {label} در آتلانتا حدود {number} درجهٔ سانتی‌گراد است."
+        line = f"طبق پیش‌بینی هواشناسی آمریکا، {label} در آتلانتا حدود {number} درجهٔ فارنهایت است."
         rain = p["probabilityOfPrecipitation"]["value"]
         if isinstance(rain, int) and 0 < rain <= 100:
             line += f" احتمال بارش هم {fa_number(rain)} درصد است."

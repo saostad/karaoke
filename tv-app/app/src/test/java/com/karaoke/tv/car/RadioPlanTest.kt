@@ -18,6 +18,22 @@ class RadioPlanTest {
                      rules: RadioRules = RadioRules()) =
         RadioPlan.clips(n, song, next, from, rules, 9, 1, RadioWeather("rain", -3)).map { it.clip }
 
+    @Test fun birthdayPrecedesSongEvenOnDuetSlotAndUsesGregorianMonth() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,
+            "langs":{"fa":{"duets":["duet"],"fahrenheit":{"59":"us"},"temp":{"59":"other"}},
+                "en":{"birthdays":{"any":"wish","12":"dec","1":"jan"}}},
+            "songs":{"a":{"lang":"fa","out":"out"},"b":{"lang":"en","next":"wish"}}}"""))
+        fun play(month: Int) = RadioPlan.clips(1, "a", "b", station, RadioRules(dialogueEvery=1),
+            9, 1, month=month).last()
+        assertEquals("dec", station.opening("b", month=12))
+        assertEquals(RadioClip("next", "dec"), play(12))
+        assertEquals(RadioClip("next", "jan"), play(1))
+        assertEquals(RadioClip("next", "wish"), play(5))
+        fun forecast(unit: String) = RadioPlan.weatherClips(station, "a", RadioWeather("sun", 59, unit)).single().clip
+        assertEquals("us", forecast("fahrenheit"))
+        assertEquals("other", forecast("celsius"))
+    }
+
     @Test fun interludesAlternateOutsideTheSpeechBed() {
         val station = RadioManifest.from(JSONObject("""{"on":true,"interludeEvery":4,
             "interludes":[{"song":"x","clip":"i1"},{"song":"y","clip":"i2"}],

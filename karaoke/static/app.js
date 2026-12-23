@@ -8268,7 +8268,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const said = sounds.some((s) => s.what === "weather") && plan.weather;
     mine.el.className = "on-air";
     mine.el.innerHTML = `<div class="on-air-head"><i></i>${segment ? segment.what === "news" ? "خبرهای جورجیا" : "صدای شنونده" : "On air"}<b dir="auto">${esc(cfg.radio_name || "Radio")}</b></div>
-      <div class="muted small">${new Date().toLocaleTimeString([], { timeStyle: "short" })}${said ? ` · ${sky[said.sky] || ""} ${said.temp}° <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>` : ""}</div>
+      <div class="muted small">${new Date().toLocaleTimeString([], { timeStyle: "short" })}${said ? ` · ${sky[said.sky] || ""} ${said.temp}°${said.unit === "fahrenheit" ? "F" : said.unit === "celsius" ? "C" : ""} <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a>` : ""}</div>
       <div class="muted small">Next</div><div class="up-title" dir="auto">${esc(plan.next.title)}</div>
       ${plan.next.artist ? `<div class="muted small" dir="auto">${esc(plan.next.artist)}</div>` : ""}
       <button data-skip>${icon("next")} Skip</button>`;

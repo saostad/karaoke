@@ -15,6 +15,7 @@ alphabets in it. A song with nothing sure to say gets none of its own sentences.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import io
 import json
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 
 from .config import FIELDS_BY_KEY
+from .lyrics import normalize_for_alignment
 
 if TYPE_CHECKING:
     from .service import Service
@@ -195,6 +197,54 @@ def opening(lang: str, settings: Any) -> Line:
     return Line(lang, text, opening=True)
 
 
+# Use the listener's Gregorian month at playback. The same files work offline
+# through the next year. Older players use the undated dedication as "next".
+_FA_MONTHS = "ژانویه فوریه مارس آوریل مِی ژوئن ژوئیه آگوست سِپتَمبر اکتبر نوامبر دسامبر".split()
+_BIRTHDAY = re.compile(
+    r"\b(?:تولد(?:ت|تون|تان|م)?|tavall?oo?d(?:et|am)?|happy[ -]*birthdays?|birthday)\b"
+    r"(?!\s+(?:دوباره|dobare)\b)", re.I)
+_WISH = re.compile(r"\b(?:تولد(?:ت|تون|تان)?\s+مبارک|happy\s+birthday)\b", re.I)
+
+
+def birthday_song(svc: Service, song: dict[str, Any]) -> bool:
+    if _BIRTHDAY.search(normalize_for_alignment(song["title"]).replace("_", " ")):
+        return True
+    sid, version = song["id"], song.get("lyrics_version")
+    if not version:
+        return False
+    saved = svc.birthday_lyrics.get(sid)
+    if saved and saved[0] == version:
+        return saved[1]
+    lyrics = svc.db.lyrics(sid, version)
+    if not lyrics:
+        return False
+    text = " ".join(word["text"] for line in lyrics["data"]["lines"] for word in line["words"])
+    text = normalize_for_alignment(text)
+    # A repeated wish distinguishes a refrain from a passing reference.
+    found = _WISH.finditer(text)
+    birthday = next(found, None) is not None and next(found, None) is not None
+    svc.birthday_lyrics[sid] = (version, birthday)
+    return birthday
+
+
+def birthday_lines(lang: str) -> dict[str, str]:
+    if lang == "fa":
+        # Some month names sound clearer when followed by a pause and a short wish.
+        wishes = {"any": "اگه امروز تولدتونه، تولدتون مبارک! این آهنگ تقدیم به شما."}
+        for i, month in enumerate(_FA_MONTHS, 1):
+            if month in {"مِی", "ژوئیه", "سِپتَمبر", "اکتبر"}:
+                wishes[str(i)] = (f"مُتولّدهای ماهِ {month}، تولدتون مبارک! "
+                                  "این آهنگ تقدیم به شما، با آرزوی یک سالِ پُر از شادی.")
+            else:
+                wishes[str(i)] = (f"این آهنگ تقدیم به شما که توی ماهِ {month} به دنیا اومدین. "
+                                  "تولدتون مبارک! سالِ تازهٔ زندگیتون پُر از شادی باشه.")
+        return wishes
+    return {"any": "If today is your birthday, happy birthday! This one's for you."} | {
+        str(i): f"To everyone celebrating a birthday in {month}, happy birthday! "
+                "This song is for you."
+        for i, month in enumerate(calendar.month_name) if i}
+
+
 def general(lang: str, settings: Any) -> dict[str, Any]:
     """The sentences for any song: {what: [text] or {when: text}}."""
     st = station(lang, settings)
@@ -231,6 +281,8 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
                     "fog": "هوا مه‌آلود است.", "rain": "هوا بارانی است.",
                     "snow": "هوا برفی است.", "thunder": "هوا توفانی است، با رعد و برق."},
+            "fahrenheit": {str(n): f"دما حدود {('منفی ' if n < 0 else '')}{fa_number(abs(n))} "
+                                  "درجهٔ فارنهایت است." for n in TEMPERATURES},
             "temp": {str(n): f"دما حدود {fa_number(abs(n))} درجه{' زیر صفر' if n < 0 else ''} است."
                      for n in TEMPERATURES},
         }
@@ -261,6 +313,9 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                 "partly": "It's partly cloudy outside.", "cloudy": "It's cloudy outside.",
                 "fog": "It's foggy out there.", "rain": "It's raining outside.",
                 "snow": "It's snowing outside.", "thunder": "There are thunderstorms around."},
+        "fahrenheit": {str(n): f"It's about {('minus ' if n < 0 else '')}{en_number(abs(n))} "
+                               f"degree{'s' if abs(n) != 1 else ''} Fahrenheit."
+                       for n in TEMPERATURES},
         "temp": {str(n): f"It's about {en_number(abs(n))} degrees"
                          f"{' below zero' if n < 0 else ''}." for n in TEMPERATURES},
     }
@@ -570,8 +625,15 @@ def plan(svc: Service, revision: str | None = None, *,
             continue
         sung_in = svc.language_of(song)
         lang = language_for(sung_in, s)
-        info = out.songs[song["id"]] = {"lang": lang} | {
-            k: add(line) for k, line in song_lines(song, sung_in, s, names).items()}
+        spoken = song_lines(song, sung_in, s, names)
+        info = out.songs[song["id"]] = {"lang": lang}
+        if s["radio_birthdays"] and birthday_song(svc, song):
+            if "birthdays" not in out.langs[lang]:
+                out.langs[lang]["birthdays"] = {
+                    key: add(Line(lang, text)) for key, text in birthday_lines(lang).items()}
+            info["next"] = out.langs[lang]["birthdays"]["any"]
+            spoken.pop("next", None)
+        info.update({k: add(line) for k, line in spoken.items()})
         if s["radio_story_chance"] and (items := stories(song, lang, names)):
             info["stories"] = [{"clip": add(line), "source": url} for line, url in items]
     if s["radio_station_music"] and s["radio_interlude_every"]:

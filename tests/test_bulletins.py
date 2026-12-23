@@ -145,7 +145,12 @@ def test_weather_must_cover_the_entire_air_window():
         }
     )
     line = next(g.weather(nws, at, end, 1))
-    assert "پانزده" in line.text and "بیست درصد" in line.text
+    assert "پنجاه و نه درجهٔ فارنهایت" in line.text and "بیست درصد" in line.text
+    for temp, spoken in [(104, "صد و چهار"), (-3, "منفی سه"), (0, "صفر")]:
+        data = json.loads(nws)
+        data["properties"]["periods"][0]["temperature"] = temp
+        assert spoken + " درجهٔ فارنهایت" in next(g.weather(json.dumps(data), at, end, 1)).text
+    assert not list(g.weather(nws.replace('"F"', '"C"'), at, end, 1))
     assert not list(g.weather(nws, at, end + timedelta(seconds=1), 1))
     with pytest.raises(ValueError):
         list(g.weather(nws, at + timedelta(hours=2), end, 1))
@@ -532,3 +537,13 @@ def test_calendar_limit_survives_skipped_audio_and_replaces_cached_news(service,
     assert run(at + 7200, outings + [sky]) == [park]
     with pytest.raises(SettingsValidationError):
         service.settings.update({"radio_news_events": 3})
+
+
+def test_rebuild_cached_celsius_bulletin_only(service):
+    def usable(text):
+        detail = {"calendar": b.calendar_rules(service.settings),
+                  "items": [{"source": "NWS", "text": text}]}
+        return b.current({"state": "ready", "detail": json.dumps(detail)}, service.settings)
+
+    assert not usable("دما پانزده درجهٔ سانتی‌گراد است.")
+    assert usable("دما پنجاه و نه درجهٔ فارنهایت است.")

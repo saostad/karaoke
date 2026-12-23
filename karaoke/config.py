@@ -490,6 +490,8 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_opening", "Play the station intro", True, "bool", group="Radio"),
     Field("radio_yalda_pause", "Yalda greeting comma pause (s)", 0.14, "float",
           min=0, max=1, group="Radio"),
+    Field("radio_birthdays", "Birthday dedications", True, "bool",
+          "Introduce birthday songs with a greeting for listeners born this month.", group="Radio"),
     Field("radio_occasions", "Iranian holiday greetings", True, "bool",
           "Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri, once per radio session "
           "on the listener’s local date.", group="Radio"),
