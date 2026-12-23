@@ -28,6 +28,7 @@ data class RadioSays(
     val occasions: Map<String, String> = emptyMap(),
     val openings: Map<String, String> = emptyMap(),
     val dialogues: List<String> = emptyList(),
+    val duets: List<String> = emptyList(),
 )
 
 /** The same five local start hours and pools as the browser, computed by radio.schedule. */
@@ -128,7 +129,8 @@ data class RadioManifest(
                         map(s.optJSONObject("time")), map(s.optJSONObject("sky")),
                         map(s.optJSONObject("temp")), list(s.optJSONArray("next")),
                         list(s.optJSONArray("opening")).firstOrNull(), map(s.optJSONObject("occasions")),
-                        map(s.optJSONObject("openings")), list(s.optJSONArray("dialogues")))
+                        map(s.optJSONObject("openings")), list(s.optJSONArray("dialogues")),
+                        list(s.optJSONArray("duets")))
                 }.orEmpty(),
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
@@ -262,13 +264,16 @@ object RadioPlan {
         val before = mutableListOf<RadioClip>()
         val after = mutableListOf<RadioClip>()
         val stories = of.stories.filterNot(heard::contains)
-        val dialogues = if (of.lang == "fa" && due(rules.dialogueEvery, n + 1))
-            says.dialogues.filterNot(heard::contains) else emptyList()
+        val slot = of.lang == "fa" && due(rules.dialogueEvery, n + 1)
+        val duet = if (slot && !newSlot) one(says.duets.filterNot(heard::contains)) else null
+        val dialogues = if (slot) says.dialogues.filterNot(heard::contains) else emptyList()
         val greeting = occasion?.let { key ->
             says.occasions[key]?.takeUnless { radio.langs.values.any { it.occasions[key] in heard } }
         }
         if (greeting != null) {
             before += RadioClip("occasion", greeting)
+        } else if (duet != null) {
+            return listOf(RadioClip("duet", duet))
         } else if (dialogues.isNotEmpty()) {
             before += RadioClip("dialogue", dialogues.random(random))
         } else if (stories.isNotEmpty() && random.nextInt(100) < rules.storyChance) {
@@ -315,7 +320,12 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
     private val excerpt = sounds.indexOfFirst { it.first == "interlude" }
     private val lastSpeech = sounds.indexOfLast { it.first != "interlude" }
     private val duck = if (excerpt == 0) 1 else 0
+    val premixed = sounds.singleOrNull()?.first == "duet"
     val parts = buildList {
+        if (premixed) {
+            add(RadioPart(0, sounds.single().second))
+            return@buildList
+        }
         if (excerpt == 0) add(RadioPart(0, sounds.first().second))
         add(RadioPart(null, rules.duckMs))
         sounds.forEachIndexed { i, (what, ms) ->
@@ -347,7 +357,7 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
 
     fun gain(index: Int, position: Long): Float {
         val part = parts.getOrNull(index) ?: return 0f
-        if (part.sound == excerpt) return 0f
+        if (premixed || part.sound == excerpt) return 0f
         val low = rules.musicLevel / 100f
         val p = (position.toFloat() / part.ms).coerceIn(0f, 1f)
         if (part.sound == closing) return low * (1 - p)

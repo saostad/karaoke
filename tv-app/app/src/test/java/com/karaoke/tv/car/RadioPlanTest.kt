@@ -40,6 +40,22 @@ class RadioPlanTest {
         assertEquals(0f, before.gain(1, 0), 0f)
     }
 
+    @Test fun recordedDuetIncludesItsOwnMusicAndEnding() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
+            "langs":{"fa":{"duets":["guess","cassette"],"occasions":{"yalda":"greeting"}}},
+            "songs":{"a":{"lang":"fa","out":"out"},"b":{"lang":"fa","next":"intro"}}}"""))
+        val rules = RadioRules(dialogueEvery = 5)
+        fun clips(heard: Set<String>, occasion: String? = null) =
+            RadioPlan.clips(4, "a", "b", station, rules, 9, 0, heard = heard, occasion = occasion)
+        assertEquals(listOf(RadioClip("duet", "cassette")), clips(setOf("guess")))
+        assertEquals("out", clips(setOf("guess", "cassette")).first().clip)
+        assertEquals("greeting", clips(emptySet(), "yalda").first().clip)
+        val mix = RadioMix(rules, listOf("duet" to 22000L))
+        assertEquals(22000L, mix.duration)
+        assertEquals(0L, mix.startMs(0))
+        assertEquals(0f, mix.gain(0, 500), 0f)
+    }
+
     @Test fun dialogueIsOneSlotAndNeverReplacesAnOccasionOrTheNextSong() {
         val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
             "langs":{"fa":{"dialogues":["duet"],"occasions":{"yalda":"greeting"}},"en":{}},

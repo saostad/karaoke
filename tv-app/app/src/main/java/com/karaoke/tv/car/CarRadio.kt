@@ -349,12 +349,13 @@ class CarRadio(
     private fun startTalk(p: Plan): Boolean {
         val next = p.next?.let { store.find(it) }
         val special = p.special?.takeIf { it.first.eligible(System.currentTimeMillis() / 1000, segmentHistory()) }
+        val duet = p.sounds.singleOrNull()?.what == "duet"
         var sounds = if (special != null) listOf(special.second) + p.sounds.filter { it.what == "next" || it.what == "closing" }
-        else if (p.forecast.isNotEmpty()) {
+        else if (!duet && p.forecast.isNotEmpty()) {
             val index = p.sounds.indexOfFirst { it.what == "message" || it.what == "next" }
             p.sounds.toMutableList().apply { addAll(if (index < 0) size else index, p.forecast) }
         } else p.sounds
-        if (special == null && p.checkingWeather) {
+        if (special == null && !duet && p.checkingWeather) {
             Log.w(LOG, "Weather delayed, presenter continues without it (fallback=true)")
             tell("Weather delayed. Skipping the forecast.")
         }
@@ -400,7 +401,7 @@ class CarRadio(
         val t = Talk(p, mix)
         talking = t
         if (special == null) greeted = p.part
-        sounds.firstOrNull { it.what == "story" || it.what == "occasion" || it.what == "dialogue" }?.let { heard.add(it.file.name) }
+        sounds.firstOrNull { it.what == "story" || it.what == "occasion" || it.what == "dialogue" || it.what == "duet" }?.let { heard.add(it.file.name) }
         main.removeCallbacks(clearNotice)
         val label = when (special?.first?.what) {
             "news" -> "خبرهای جورجیا"
@@ -411,7 +412,7 @@ class CarRadio(
         screen.changed()
         v.setMediaSources(sources)
         v.prepare()
-        startBed(t)
+        if (!mix.premixed) startBed(t)
         v.play()
         if (special != null) {
             val keys = p.segments.map { it.key }.toSet()

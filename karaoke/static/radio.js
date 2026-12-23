@@ -117,12 +117,14 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const part = radioSlot(radio, hour)?.part || partOfDay(hour);
   const welcome = joining && !n && openingClip(radio, song, hour);
   const greeting = says.occasions?.[occasion];
-  const dialogues = of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1)
-    ? says.dialogues?.filter(clip => !heard.includes(clip)) : null;
+  const slot = of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1);
+  const duet = slot && one(says.duets?.filter(clip => !heard.includes(clip)));
+  const dialogues = slot && says.dialogues?.filter(clip => !heard.includes(clip));
   if (welcome) before.push({ what: "opening", clip: welcome });
   else if (greeting && !Object.values(radio.langs).some(s => heard.includes(s.occasions?.[occasion]))) {
     before.push({ what: "occasion", clip: greeting });
   }
+  else if (duet && !newSlot) return [{ what: "duet", clip: duet }];
   else if (dialogues?.length) before.push({ what: "dialogue", clip: one(dialogues) });
   else if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
   else if (of.out) before.push({ what: "out", clip: of.out });
@@ -164,7 +166,7 @@ export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
 // Bring up the background music between sentences. The ending plays only on the speech timeline.
 // Times are relative to the start of the break. The last rise trails into the next song.
 export function talkPlan(sounds, cfg) {
-  if (sounds[0]?.what === "opening" || sounds[0]?.what === "interlude") {
+  if (["opening", "interlude", "duet"].includes(sounds[0]?.what)) {
     const bedAt = sounds[0].buffer.duration;
     if (sounds.length === 1) return { starts: [0], gains: [], duration: bedAt };
     // The opener already has music. Start the next bed after its closing chord.

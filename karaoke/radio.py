@@ -546,9 +546,14 @@ def plan(svc: Service, revision: str | None = None, *,
             else {at: add(Line(lang, t)) for at, t in v.items()}
             for k, v in lines.items()}
         if lang == "fa" and s["radio_dialogue_every"]:
-            out.langs[lang]["dialogues"] = [
-                add(Line(lang, " ".join(text for _, text in turns), turns=turns))
-                for turns in DIALOGUES]
+            if recordings := s["radio_recorded_duets"].splitlines():
+                # These are complete breaks, including the music and final sting.
+                out.langs[lang]["duets"] = recordings
+                out.clips.update(dict.fromkeys(recordings))
+            else:
+                out.langs[lang]["dialogues"] = [
+                    add(Line(lang, " ".join(text for _, text in turns), turns=turns))
+                    for turns in DIALOGUES]
         if s["radio_opening"]:
             out.langs[lang]["opening"] = [add(opening(lang, s))]
             # The station theme and the transition use the exact same reading.
@@ -1229,7 +1234,25 @@ class Presenter:
         s, out = self.svc.settings, self.svc.radio_dir / name
         if line is None and name != CHIME:
             tmp = out.with_suffix(".part")
-            shutil.copyfile((station_music() | station_endings())[name], tmp)
+            if name in s["radio_recorded_duets"].splitlines():
+                master = self.svc.radio_dir / "duets" / name
+                if not master.is_file() or master.is_symlink():
+                    raise VoiceError(f"Restore the approved duet in radio/duets/{name}.")
+                data = master.read_bytes()
+                if hashlib.sha256(data).hexdigest()[:16] != out.stem:
+                    raise VoiceError(f"Recording changed. Check radio/duets/{name}.")
+                try:
+                    info = sf.info(io.BytesIO(data))
+                except sf.LibsndfileError as exc:
+                    raise VoiceError(f"Could not read radio/duets/{name}.") from exc
+                if info.format != "MP3" or not info.frames:
+                    raise VoiceError(f"Provide a playable MP3 in radio/duets/{name}.")
+                tmp.write_bytes(data)
+            else:
+                source = (station_music() | station_endings()).get(name)
+                if source is None:
+                    raise VoiceError("Radio recordings changed. Refresh the presenter.")
+                shutil.copyfile(source, tmp)
             tmp.replace(out)
             return
         if line is None:

@@ -646,6 +646,9 @@ FIELDS: tuple[Field, ...] = (
           group="Radio"),
     Field("radio_dialogue_every", "Persian duet every (songs)", 0, "int",
           "0 turns off presenter conversations.", min=0, max=50, group="Radio"),
+    Field("radio_recorded_duets", "Recorded Persian duets", "", "text",
+          "One approved MP3 filename per line from radio/duets. Replaces generated conversations.",
+          group="Radio"),
     Field("radio_cohost_fa", "Persian co-host", "tiny-ava-v2-parisa", "str",
           "Smart Voices voice ID for the second presenter.", group="Radio"),
     Field("radio_dialogue_pause", "Pause between presenters (s)", 0.12, "float",
@@ -904,6 +907,11 @@ def data_dir() -> Path:
 
 def _coerce(field: Field, value: Any) -> Any:
     try:
+        if field.key == "radio_recorded_duets":
+            names = [line.strip() for line in str(value).splitlines() if line.strip()]
+            if not all(re.fullmatch(r"[a-f0-9]{16}\.mp3", name) for name in names):
+                raise SettingsError("Use the first 16 lowercase SHA-256 digits followed by .mp3.")
+            return "\n".join(dict.fromkeys(names))
         if field.key == "radio_interludes":
             rows = [row.strip() for row in str(value).splitlines() if row.strip()]
             if not all(re.fullmatch(r"[a-f0-9]{10}\s+\d+(?:\.\d+)?", row)
@@ -1043,11 +1051,13 @@ class Settings:
                 coerced[key] = _coerce(field, value)
             except SettingsError as exc:
                 errors[key] = str(exc)
-        if coerced.keys() & {"radio_dialogue_every", "radio_cohost_fa", "radio_voice_fa"}:
+        if coerced.keys() & {"radio_dialogue_every", "radio_cohost_fa", "radio_voice_fa",
+                             "radio_recorded_duets"}:
             proposed = self.all() | coerced
             other = proposed["radio_cohost_fa"].strip()
             same = other == proposed["radio_voice_fa"].strip()
-            if proposed["radio_dialogue_every"] and (not other or same):
+            if (proposed["radio_dialogue_every"] and not proposed["radio_recorded_duets"]
+                    and (not other or same)):
                 errors["radio_cohost_fa"] = "Choose a different voice for the second presenter."
         if set(coerced).intersection({"radio_news_minimum", "radio_news_target",
                                       "radio_news_ceiling"}):

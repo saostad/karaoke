@@ -1,5 +1,6 @@
 """Radio: the presenter's sentences (karaoke/radio.py), and when they are said (static/radio.js)."""
 
+import hashlib
 import io
 import json
 import os
@@ -1384,3 +1385,46 @@ return [b.starts[0], b.bedAt, b.starts[1] - a.starts[0], c.starts[2] - a.duratio
         c.duration - a.duration, c.bedEnd - a.duration];
 """)
     assert result == pytest.approx([0, 3, 3, 0, 3, 0])
+
+
+def test_recorded_duets_only_publish_approved_mixes(quick):
+    master = quick.radio_dir / "duets"
+    master.mkdir(parents=True)
+    audio = (radio.MUSIC / "opening.mp3").read_bytes()
+    name = hashlib.sha256(audio).hexdigest()[:16] + ".mp3"
+    (master / name).write_bytes(audio)
+    with pytest.raises(SettingsValidationError):
+        quick.settings.update({"radio_recorded_duets": "../bad.mp3"})
+    quick.settings.update({"radio_dialogue_every": 5, "radio_recorded_duets": name})
+    p = radio.plan(quick)
+    assert p.langs["fa"]["duets"] == [name] and "dialogues" not in p.langs["fa"]
+    assert "duets" not in p.langs["en"]
+    assert not radio.manifest(quick)["langs"]["fa"]["duets"]
+    speaker = radio.Presenter(quick, voice=Voice())
+    speaker.make(name, p.clips[name], None, radio.presenter_mix(quick.settings))
+    assert (quick.radio_dir / name).read_bytes() == audio
+    assert radio.manifest(quick)["langs"]["fa"]["duets"] == [name]
+    (master / name).write_bytes(b"changed")
+    with pytest.raises(radio.VoiceError):
+        speaker.make(name, None, None, radio.presenter_mix(quick.settings))
+    assert (quick.radio_dir / name).read_bytes() == audio
+    quick.settings.update({"radio_dialogue_every": 0})
+    assert name not in radio.plan(quick).clips
+
+
+def test_premixed_duet_is_the_whole_break_and_yields_to_news():
+    assert js("""
+    const cfg = {...radio.DEFAULTS, radio_dialogue_every: 5};
+    data.langs.fa.duets = ["guess", "cassette"];
+    data.langs.fa.occasions = {yalda:"yalda"};
+    data.beds = ["bed"];
+    data.endings = {bed:"end"};
+    const pick = (heard=[], song="a", occasion=null, n=4) => radio.breakClips({
+      n, song, next:"b", radio:data, cfg, occasion, heard, random:()=>0});
+    const duet = pick();
+    const plan = radio.talkPlan([{...duet[0],buffer:{duration:22}}], cfg);
+    return [duet, pick(["guess"])[0].clip, pick(["guess","cassette"])[0].clip,
+            pick([], "b")[0].clip, pick([], "a", "yalda")[0].clip, pick([], "a", null, 1)[0].clip,
+            plan.starts, plan.gains, plan.duration, radio.insertSegment(duet, {what:"news"})];
+    """, **RADIO) == [[{"what": "duet", "clip": "guess"}], "cassette", "a-out",
+                      "b-out", "yalda", "a-out", [0], [], 22, [{"what": "news"}]]

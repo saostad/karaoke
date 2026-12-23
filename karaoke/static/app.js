@@ -8151,7 +8151,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       const at = new Date(Date.now() + (player.playing ? Math.max(0, end - player.time) * 1000 : 0));
       const clips = breakClips({ n, song: id, next: next.id, radio, cfg, now: at, heard, occasion, newSlot,
         opened: intro === "done", joining: intro === "joining" });
-      const feature = clips.find(c => c.what === "story" || c.what === "occasion" || c.what === "dialogue");
+      const feature = clips.find(c => c.what === "story" || c.what === "occasion" || c.what === "dialogue" || c.what === "duet");
       if (feature) plan.heard = [...heard, feature.clip].join(",");
       if (!clips.length && radio.on) throw new Error("the presenter's voice isn't ready yet");
       const normal = Promise.all(clips.map(async ({ what, clip }) => ({ what, buffer: await loadClip(clip) })));
@@ -8164,7 +8164,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
         if (alive) toast("Radio segment unavailable. Continuing with the presenter.", "err");
       });
       // Optional weather never holds up the presenter. Insert it only if fully decoded in time.
-      if (weather) {
+      if (weather && clips[0]?.what !== "duet") {
         plan.checkingWeather = true;
         weather.then(async forecast => {
           if (!forecast || plan.started) return;
@@ -8252,9 +8252,9 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     const timing = talkPlan(sounds, cfg);
     let bed;
     const length = (timing.bedEnd ?? timing.duration) - (timing.bedAt || 0);
-    const from = plan.opening || plan.theme ? null
+    const from = !timing.gains.length || plan.theme ? null
       : bedStart(player.duration, length, plan.music);
-    if (plan.theme) {
+    if (plan.theme && timing.gains.length) {
       bed = { buffer: plan.theme, offset: stationOffset(plan.theme.duration, length) };
     } else if (from !== null) {
       try { bed = await player.radioBed(from, length); }
