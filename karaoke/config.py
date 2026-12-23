@@ -513,6 +513,16 @@ FIELDS: tuple[Field, ...] = (
           min=1, max=100, group="Radio"),
     Field("radio_station_music", "Use station music between songs", True, "bool",
           "Turn off to use the previous song’s instrumental and optional chime.", group="Radio"),
+    Field("radio_interludes", "Instrumental excerpts", "", "text",
+          "One per line. Enter the song ID from its player link and the start in seconds, "
+          "separated by a space.", group="Radio"),
+    Field("radio_interlude_every", "Songs between excerpts", 4, "int",
+          "Alternate before and after the presenter. Set to 0 to turn off.",
+          min=0, max=50, group="Radio"),
+    Field("radio_interlude_seconds", "Excerpt length (s)", 6.5, "float",
+          min=2, max=15, group="Radio"),
+    Field("radio_interlude_fade", "Excerpt fade (s)", 0.9, "float",
+          min=0.1, max=3, group="Radio"),
     Field("radio_skip_intro", "Shorten long song intros on radio", False, "bool",
           "Uses the time before singing set in Display.", group="Radio"),
     Field("radio_song_seconds", "Radio song target (s)", 180, "int",
@@ -559,7 +569,12 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_minimum", "Shortest bulletin (s)", 10, "int", min=10, max=60, group="Radio"),
     Field("radio_news_target", "News length (s)", 42, "int", min=30, max=60, group="Radio"),
     Field("radio_news_ceiling", "Longest bulletin (s)", 60, "int", min=30, max=90, group="Radio"),
-    Field("radio_news_days", "Event outlook (days)", 6, "int", min=1, max=6, group="Radio"),
+    Field("radio_news_tomorrow", "Include tomorrow’s events", True, "bool",
+          "When off, include only today’s events in Atlanta time.", group="Radio"),
+    Field("radio_news_events", "Events per bulletin", 2, "int",
+          "Maximum across all calendars. Separate events with other news.",
+          min=0, max=2, group="Radio"),
+    Field("radio_news_days", "Oldest local news (days)", 6, "int", min=1, max=6, group="Radio"),
     Field("radio_news_history", "News history (days)", 14, "int", min=1, max=90, group="Radio"),
     Field("radio_news_community", "Iranian community share (%)", 20, "int", min=0, max=40,
           group="Radio"),
@@ -889,6 +904,12 @@ def data_dir() -> Path:
 
 def _coerce(field: Field, value: Any) -> Any:
     try:
+        if field.key == "radio_interludes":
+            rows = [row.strip() for row in str(value).splitlines() if row.strip()]
+            if not all(re.fullmatch(r"[a-f0-9]{10}\s+\d+(?:\.\d+)?", row)
+                       and float(row.split()[1]) < float("inf") for row in rows):
+                raise SettingsError("Enter a song ID and start time in seconds on each line.")
+            return "\n".join(dict.fromkeys(rows))
         if field.key == "radio_listener_intro" and not str(value).strip():
             raise SettingsError("Enter a short Persian introduction for listener notes.")
         if field.key == "radio_news_times":

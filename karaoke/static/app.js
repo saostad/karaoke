@@ -8251,7 +8251,7 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
     if (!sounds.length) { go(); return true; }
     const timing = talkPlan(sounds, cfg);
     let bed;
-    const length = timing.duration - (timing.bedAt || 0);
+    const length = (timing.bedEnd ?? timing.duration) - (timing.bedAt || 0);
     const from = plan.opening || plan.theme ? null
       : bedStart(player.duration, length, plan.music);
     if (plan.theme) {
@@ -8972,7 +8972,7 @@ async function voiceInbox(box, mobileCount = null) {
   try {
     const { notes, errors, contact, paired } = await api(path);
     if (!box.isConnected) return;
-    const pending = notes.filter(n => n.status === "pending").length;
+    const pending = notes.filter(n => n.status === "pending" || n.status === "producer").length;
     mobileCount?.(pending);
     box.innerHTML = `<div class="card ai-card voice-inbox">
       <div class="row"><strong>${mobileCount ? "Review" : "Voice inbox"} · ${pending} waiting</strong>
@@ -9026,20 +9026,20 @@ async function voiceInbox(box, mobileCount = null) {
       }
     }
     for (const n of notes) {
-      const approved = n.status === "approved";
+      const approved = n.status === "approved", canApprove = n.status === "pending";
       const card = document.createElement("article");
-      const label = `#${n.id} · ${new Date(n.received * 1000).toLocaleString()}`;
+      const label = `#${n.id} · ${new Date(n.received * 1000).toLocaleString()}${n.status === "producer" ? " · Producer only" : ""}`;
       card.dataset.approved = String(approved);
       card.dataset.label = label.toLowerCase();
       card.innerHTML = `<div>${esc(label)} · ${Math.ceil(n.duration)}s ${approved ? n.ready ? "· Approved · Smart Voices · " + esc(n.model) : "· Preparing" : ""}</div>
         <audio controls preload="none" src="${path}/${n.id}"></audio><div class="row">
-        ${approved ? "" : '<button type="button" data-approve disabled>Approve for broadcast</button>'}
-        <button type="button" data-reject>${approved ? "Withdraw" : "Reject"}</button></div>`;
+        ${canApprove ? '<button type="button" data-approve disabled>Approve for broadcast</button>' : ""}
+        <button type="button" data-reject>${approved ? "Withdraw" : canApprove ? "Reject" : "Delete"}</button></div>`;
       card.querySelector("audio").onerror = () => {
         console.error("[radio] voice preview unavailable", { note: n.id });
         toast("Preview unavailable. Refresh the inbox or reconnect this phone.", "err");
       };
-      if (!approved) {
+      if (canApprove) {
         const approve = card.querySelector("[data-approve]");
         card.querySelector("audio").onended = () => { approve.disabled = false; };
         approve.onclick = () => action(`/${n.id}/approve`, {});

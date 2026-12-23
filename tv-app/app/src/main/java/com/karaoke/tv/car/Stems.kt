@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
@@ -119,6 +120,29 @@ private class StemsTracks : TrackSelector() {
     override fun onSelectionActivated(info: Any?) {}
 }
 
+/** A call can suppress playback without changing playWhenReady. Arm once per
+ * interruption, and only if both renderers were already playing this window. */
+internal class StemResume {
+    private var started: Any? = null
+    private var pending = false
+
+    fun update(window: Any?, playing: Boolean, interrupted: Boolean, position: Long): Long? {
+        if (window == null || window != started) {
+            started = null
+            pending = false
+        }
+        if (window == null) return null
+        if (interrupted && started != null) pending = true
+        if (!playing || interrupted) return null
+        started = window
+        val align = pending
+        pending = false
+        // Media3 skips a seek to the current millisecond. The preceding millisecond
+        // forces both sinks to flush against one timestamp without skipping audio.
+        return if (align && position > 0) position - 1 else null
+    }
+}
+
 /** The player for the car: [player] plays a song's music and voice together. */
 @OptIn(UnstableApi::class)
 class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?, streamed: DataSource.Factory) {
@@ -135,6 +159,24 @@ class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?,
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
         .setHandleAudioBecomingNoisy(true) // headphones or the car unplugged: pause
         .build()
+
+    init {
+        player.addListener(object : Player.Listener {
+            private val sync = StemResume()
+            private val window = Timeline.Window()
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                val active = player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING
+                val merged = active &&
+                    player.isCurrentMediaItemSeekable &&
+                    player.currentTracks.groups.count { it.type == C.TRACK_TYPE_AUDIO && it.isSelected } == 2
+                val uid = if (merged) player.currentTimeline.getWindow(player.currentMediaItemIndex, window).uid else null
+                val interrupted = !player.playWhenReady ||
+                    player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+                sync.update(uid, player.isPlaying, interrupted, player.currentPosition)?.let { player.seekTo(it) }
+            }
+        })
+    }
 
     val singer: Float get() = voiceSink.level
 

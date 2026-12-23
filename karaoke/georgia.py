@@ -115,6 +115,7 @@ class Story:
     text: str
     community: bool = False
     activity: str = ""
+    event_at: int | None = None
 
 
 def fetch(url: str, settings: Any) -> str:
@@ -155,9 +156,12 @@ def local(date: str, clock: str, fmt: str = "%b %d, %Y") -> datetime:
     return datetime.strptime(f"{date} {clock}", f"{fmt} %I:%M %p").replace(tzinfo=ATL)
 
 
-def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]:
+def events(source: str, raw: str, after: datetime, days: int, *,
+           edition: datetime | None = None) -> Iterator[Story]:
+    last = (edition or after).astimezone(ATL).date() + timedelta(days=days)
+
     def upcoming(at: datetime) -> bool:
-        return at > after and (at.date() - after.date()).days <= days
+        return at.timestamp() > after.timestamp() and at.date() <= last
 
     if source == "Georgia State Parks":
         blocks = raw.split("class='eventTitle'")
@@ -185,6 +189,7 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                     "https://explore.gastateparks.org" + path,
                     f"{time_of(at)}، پارک ایالتی {VENUES[venue]} میزبان برنامهٔ {kind} است.",
                     activity="پیاده‌روی" if kind.startswith("پیاده‌روی") else kind,
+                    event_at=int(at.timestamp()),
                 )
     elif source == "UGA":
         if "BEGIN:VCALENDAR" not in raw:
@@ -254,6 +259,7 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                 link if link.startswith("https://calendar.uga.edu/") else UGA,
                 line,
                 activity=kind,
+                event_at=int(at.timestamp()),
             )
     elif source == "Atlanta PCC":
         if "wpem-event" not in raw:
@@ -275,6 +281,7 @@ def events(source: str, raw: str, after: datetime, days: int) -> Iterator[Story]
                     f"مرکز فرهنگی ایرانیان آتلانتا، {time_of(at)}، برنامهٔ {kind} برگزار می‌کند.",
                     community=True,
                     activity=kind,
+                    event_at=int(at.timestamp()),
                 )
 
 
@@ -425,7 +432,10 @@ def collect(
             if url == NWS:
                 stories = weather(read(url), at, expires, s["radio_news_fresh"])
             elif url in (UGA, PARKS, PCC):
-                stories = events(name, read(url), expires, s["radio_news_days"])
+                if not s["radio_news_events"]:
+                    continue
+                stories = events(name, read(url), expires,
+                                 int(s["radio_news_tomorrow"]), edition=at)
             else:
                 stories = features(name, read(url), now, s["radio_news_days"])
             pool.extend(list(stories))
@@ -435,4 +445,5 @@ def collect(
                 extra={"fallback": True, "source": name, "cause": type(exc).__name__},
             )
             skipped.append(name)
+    pool.sort(key=lambda story: story.event_at or 0)
     return pool, skipped

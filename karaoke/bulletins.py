@@ -24,8 +24,15 @@ log = logging.getLogger(__name__)
 RETIRED_SOURCES = {"GDOT", "MARTA"}
 
 
-def has_transport(detail: str) -> bool:
-    return any(x["source"] in RETIRED_SOURCES for x in json.loads(detail).get("items", []))
+def calendar_rules(s: Any) -> dict:
+    return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"]}
+
+
+def current(row: Any, s: Any) -> bool:
+    detail = json.loads(row["detail"])
+    if row["state"] == "ready" and detail.get("calendar") != calendar_rules(s):
+        return False
+    return not any(x["source"] in RETIRED_SOURCES for x in detail.get("items", []))
 
 
 def schedule(s: Any, now: int) -> Iterator[tuple[int, int, int]]:
@@ -73,7 +80,7 @@ def available(svc: Service, now: int) -> list[dict[str, Any]]:
         for r in rows
         if r["start"] in windows
         and news_quality.usable(r, svc.settings)
-        and not has_transport(r["detail"])
+        and current(r, svc.settings)
         and (svc.radio_dir / r["clip"]).is_file()
     ]
 
@@ -85,7 +92,7 @@ def status(svc: Service, *, include_review: bool = False) -> dict[str, Any] | No
     start, _, _ = next(schedule(svc.settings, now))
     row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
     result = {"start": start, "state": "scheduled"}
-    if row and not has_transport(row["detail"]):
+    if row and current(row, svc.settings):
         if row["state"] != "ready" or news_quality.usable(row, svc.settings):
             result.update(json.loads(row["detail"]), state=row["state"])
     result["withheld"] = len(result.get("review", []))
@@ -201,6 +208,7 @@ def produce(
     details: dict[str, Any] = {
         "model": p.model or s["radio_voice_fa"],
         "provider": "Smart Voices",
+        "calendar": calendar_rules(s),
         "items": [],
         "skipped": [],
     }
@@ -253,8 +261,16 @@ def produce(
         seconds = (len(lead) + len(tail)) / rate + s["radio_news_pause"]
         parts = [lead]
         community_used = False
-        for story in items:
+        # Give the first outing its usual position. Offer a second only after
+        # the other headlines, and count only audio that actually made the cut.
+        outings = [x for x in items if x.activity]
+        other = [x for x in items if not x.activity]
+        events_used = 0
+        for story in outings[:1] + other + outings[1:]:
             if community_used and story.community:
+                continue
+            if story.activity and (events_used >= details["calendar"]["limit"] or
+                                   (details["items"] and details["items"][-1]["activity"])):
                 continue
             details["draft"] = asdict(story)
             update("speaking")
@@ -274,6 +290,7 @@ def produce(
             seconds = total
             parts.append(chunk)
             details["items"].append(asdict(story))
+            events_used += bool(story.activity)
             community_used |= story.community
             if seconds >= s["radio_news_target"]:
                 break
@@ -317,7 +334,7 @@ def tick(
         if start - now > lead * 60:
             continue
         row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
-        if row and not has_transport(row["detail"]):
+        if row and current(row, s):
             if (row["state"] == "ready" and news_quality.usable(row, s)
                     and (svc.radio_dir / row["clip"]).is_file()):
                 continue

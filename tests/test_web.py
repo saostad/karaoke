@@ -936,3 +936,38 @@ def test_web_voice_note_requires_consent_and_only_the_studio_can_read_it():
     assert key not in responses[5]["body"] and key not in got["keys"]
     assert len(json.loads(responses[6]["body"])["keys"]) == 2
     assert base64.b64decode(json.loads(responses[7]["body"])["audio"]) == b"private"
+
+
+def test_producer_notes_have_distinct_private_keys_and_share_the_limit():
+    import base64
+    import io
+    import wave
+
+    payload = io.BytesIO()
+    with wave.open(payload, "wb") as audio:
+        audio.setparams((1, 2, 24000, 0, "NONE", ""))
+        audio.writeframes(b"\x01\x02" * 240)
+    raw = payload.getvalue()
+
+    def send(choice):
+        return {"path": "/voice-note", "binary": base64.b64encode(raw).decode(), "method": "POST",
+                "headers": {"Content-Length": str(len(raw)), "Content-Type": "audio/wav",
+                            "X-Voice-Consent": choice}}
+
+    private = {"Authorization": "Bearer test-key"}
+    catalog = json.dumps({"radio": {"contact": {"seconds": 20, "capacity": 1}}})
+    got = worker(key="test-key", objects={"catalog.json": catalog}, requests=[
+        send("unknown"), send("producer"), send("broadcast"),
+        {"path": "/_publish/voice", "headers": private},
+        {"path": "/_publish", "headers": private}])
+    responses = got["out"]
+    assert [x["status"] for x in responses] == [400, 201, 503, 200, 200]
+    (key,) = json.loads(responses[3]["body"])["keys"]
+    assert re.fullmatch(r"voice/producer-[a-f0-9-]+", key)
+    assert key not in responses[4]["body"]
+    result = worker(key="test-key", objects={key: "private"}, requests=[
+        {"path": "/" + key}, {"path": "/_publish/" + key, "headers": private},
+        {"path": "/_publish/voice/delete", "headers": private, "method": "POST",
+         "body": json.dumps({"key": key})}])
+    assert [x["status"] for x in result["out"]] == [404, 200, 200]
+    assert key not in result["keys"]

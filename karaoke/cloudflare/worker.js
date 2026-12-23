@@ -181,15 +181,16 @@ async function publish(request, env, url) {
 
 // The private spool is separate from PUBLISHED and the website sync inventory.
 const VOICE = "voice/";
-const VOICE_KEY = /^voice\/[a-f0-9-]+$/;
+const VOICE_KEY = /^voice\/(?:producer-)?[a-f0-9-]+$/;
 async function voiceNote(request, env) {
   if (!["GET", "POST"].includes(request.method)) return problem(405, "Use GET or POST.");
   const catalog = await env.BUCKET.get("catalog.json");
   const rules = catalog && (await catalog.json()).radio?.contact;
   if (!rules?.seconds || !rules.capacity) return problem(403, "Voice notes are off.");
   if (request.method === "GET") return Response.json({ seconds: rules.seconds }, { headers: { "Cache-Control": "no-store" } });
-  if (request.headers.get("X-Voice-Consent") !== "broadcast" || request.headers.get("Content-Type") !== "audio/wav") {
-    return problem(400, "Confirm permission to broadcast this recording.");
+  const audience = request.headers.get("X-Voice-Consent");
+  if (!["producer", "broadcast"].includes(audience) || request.headers.get("Content-Type") !== "audio/wav") {
+    return problem(400, "Choose who may hear this recording and send WAV audio.");
   }
   const size = Number(request.headers.get("Content-Length"));
   if (size <= 44 || size > 44 + rules.seconds * 48000) return problem(413, "Recording length is invalid.");
@@ -199,7 +200,8 @@ async function voiceNote(request, env) {
       wav.getUint32(12) !== 0x666d7420 || wav.getUint32(16, true) !== 16 || wav.getUint16(20, true) !== 1 ||
       wav.getUint16(22, true) !== 1 || wav.getUint32(24, true) !== 24000 || wav.getUint16(34, true) !== 16 ||
       wav.getUint32(36) !== 0x64617461 || wav.getUint32(40, true) !== size - 44) return problem(400, "Invalid recording.");
-  const key = VOICE + crypto.randomUUID();
+  // Older studios reject producer keys before import. Existing broadcast keys stay valid.
+  const key = VOICE + (audience === "producer" ? "producer-" : "") + crypto.randomUUID();
   await env.BUCKET.put(key, data, { httpMetadata: { contentType: "audio/wav" } });
   return Response.json({ received: true }, { status: 201 });
 }

@@ -1,6 +1,7 @@
 // A separate HTTPS page, so a listener's microphone never enters the karaoke player's mix.
 const el = id => document.getElementById(id);
-const record = el("record"), send = el("send"), consent = el("consent"), preview = el("preview");
+const record = el("record"), send = el("send"), permission = el("permission"), preview = el("preview");
+const audience = () => permission.querySelector("input:checked")?.value;
 let limit, recorder, stream, timer, recording;
 const rate = 24000;
 
@@ -20,8 +21,9 @@ function reset() {
   preview.pause();
   if (preview.src) URL.revokeObjectURL(preview.src);
   preview.removeAttribute("src");
-  preview.hidden = send.hidden = el("permission").hidden = true;
-  consent.checked = false;
+  preview.hidden = send.hidden = permission.hidden = true;
+  for (const option of permission.elements) option.checked = false;
+  send.textContent = "ارسال پیام";
   send.disabled = true;
   recording = null;
   time(0);
@@ -50,7 +52,7 @@ async function finish(blob) {
   try {
     recording = await toWave(blob);
     preview.src = URL.createObjectURL(recording);
-    preview.hidden = send.hidden = el("permission").hidden = false;
+    preview.hidden = send.hidden = permission.hidden = false;
     record.textContent = "ضبط دوباره";
   } catch (e) {
     record.textContent = "ضبط پیام";
@@ -87,20 +89,26 @@ record.onclick = async () => {
     error(e, "دسترسی به میکروفون را در مرورگر فعال کنید و دوباره تلاش کنید.");
   } finally { record.disabled = false; }
 };
-consent.onchange = () => { send.disabled = !consent.checked; };
+permission.onchange = () => {
+  send.disabled = !audience();
+  send.textContent = audience() === "producer" ? "ارسال فقط برای تهیه‌کننده" : "ارسال برای بررسی و پخش";
+};
 send.onclick = async () => {
-  if (!recording || !consent.checked || send.disabled) return;
-  record.disabled = consent.disabled = send.disabled = true;
+  const choice = audience();
+  if (!recording || !choice || send.disabled) return;
+  record.disabled = permission.disabled = send.disabled = true;
   el("notice").textContent = "در حال ارسال…";
   try {
-    const res = await fetch("/voice-note", { method: "POST", body: recording, headers: { "X-Voice-Consent": "broadcast" } });
+    const res = await fetch("/voice-note", { method: "POST", body: recording, headers: { "X-Voice-Consent": choice } });
     if (!res.ok || !(await res.json()).received) throw new Error("Upload");
     reset();
     el("notice").textContent = "";
-    el("guide").textContent = "سپاس! پیام شما برای بررسی به رادیو دورنا رسید.";
+    el("guide").textContent = choice === "producer"
+      ? "پیام شما برای تهیه‌کننده ارسال شد و پخش نمی‌شه."
+      : "پیام شما برای بررسی و پخش احتمالی به رادیو دورنا رسید.";
     record.closest("section").hidden = true;
   } catch (e) {
-    record.disabled = consent.disabled = send.disabled = false;
+    record.disabled = permission.disabled = send.disabled = false;
     error(e, "پیام ارسال نشد. صدای ضبط‌شده هنوز اینجاست. دوباره تلاش کنید.");
   }
 };

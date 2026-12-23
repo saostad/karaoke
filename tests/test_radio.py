@@ -1339,3 +1339,48 @@ def test_radio_defers_recent_recordings_even_on_a_slot_change_or_filtered_restar
       return [first,next,fallback.map(x=>x.id).sort()];
     """, home=(STATIC / "home.js").as_uri())
     assert result == [[["c", "d"], ["b", "a"]], ["other", ["c", "d"], ["b"]], list("abcd")]
+
+
+def test_interludes_use_only_the_selected_instrumental_and_fade_both_edges(quick):
+    sid = "0123456789"
+    add(quick, sid, "Song", "Artist")
+    path = quick.song_dir(sid)
+    path.mkdir(exist_ok=True, parents=True)
+    # A strong tone starts two seconds in. No vocal file should be required.
+    tone = .2 * np.sin(2 * np.pi * 440 * np.arange(24000 * 6) / 24000)
+    sf.write(path / "instrumental.mp3", np.r_[np.zeros(48000), tone], 24000, format="WAV")
+    with pytest.raises(SettingsValidationError):
+        quick.settings.update({"radio_interludes": "../bad -1"})
+    quick.settings.update({"radio_station_music": True, "radio_interludes": sid + " 2",
+                           "radio_interlude_seconds": 6, "radio_interlude_every": 4})
+    radio.Presenter(quick, Voice()).tick()
+    manifest = radio.manifest(quick)
+    (clip,) = manifest["interludes"]
+    assert clip["song"] == sid and manifest["interludeEvery"] == 4
+    signal, rate = sf.read(quick.radio_dir / clip["clip"])
+    assert len(signal) / rate == pytest.approx(6, abs=.05)
+    assert np.std(signal[rate:2*rate]) > .05
+    assert max(np.std(signal[:rate//20]), np.std(signal[-rate//20:])) < .02
+    assert clip["clip"] in set(radio.named(manifest))
+    quick.db.delete_song(sid)
+    assert not radio.manifest(quick)["interludes"]
+
+
+def test_instrumental_turns_alternate_and_keep_the_bed_out_of_the_excerpt():
+    station = RADIO | {"interludeEvery": 4, "interludes": [
+        {"song": "x", "clip": "i1"}, {"song": "y", "clip": "i2"}]}
+    assert said(3, radio=station)[0] == "i1"
+    assert said(7, radio=station)[-1] == "i2"
+    assert "i1" not in said(3, song="x", radio=station)
+    assert "i1" not in said(3, next="x", radio=station)
+    assert "i1" not in said(2, radio=station)
+    result = js("""
+const sound = what => ({what, buffer: {duration: 3}});
+const plan = words => radio.talkPlan(words.map(sound), radio.DEFAULTS);
+const a = plan(["next", "closing"]);
+const b = plan(["interlude", "next", "closing"]);
+const c = plan(["next", "closing", "interlude"]);
+return [b.starts[0], b.bedAt, b.starts[1] - a.starts[0], c.starts[2] - a.duration,
+        c.duration - a.duration, c.bedEnd - a.duration];
+""")
+    assert result == pytest.approx([0, 3, 3, 0, 3, 0])

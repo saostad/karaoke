@@ -18,6 +18,28 @@ class RadioPlanTest {
                      rules: RadioRules = RadioRules()) =
         RadioPlan.clips(n, song, next, from, rules, 9, 1, RadioWeather("rain", -3)).map { it.clip }
 
+    @Test fun interludesAlternateOutsideTheSpeechBed() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,"interludeEvery":4,
+            "interludes":[{"song":"x","clip":"i1"},{"song":"y","clip":"i2"}],
+            "langs":{"fa":{"ident":["id"]}},"songs":{"a":{"out":"out"},"b":{"next":"next"}}}"""))
+        assertEquals(listOf("i1", "out", "next"), said(3, from = station))
+        assertEquals(listOf("out", "next", "i2"), said(7, from = station))
+        assertEquals(listOf("id", "next"), said(3, song = "x", from = station))
+        val speech = listOf("next" to 2500L, "closing" to 1400L)
+        val cut = "interlude" to 6500L
+        val normal = RadioMix(RadioRules(), speech)
+        val before = RadioMix(RadioRules(), listOf(cut) + speech)
+        val after = RadioMix(RadioRules(), speech + cut)
+        assertEquals(0L, before.startMs(0))
+        assertEquals(normal.startMs(0) + cut.second, before.startMs(1))
+        assertEquals(normal.duration, after.startMs(2))
+        assertEquals(normal.duration + cut.second, after.duration)
+        assertEquals(normal.stationOffset(60000), after.stationOffset(60000))
+        assertEquals(0f, before.gain(0, 500), 0f)
+        assertEquals(0f, after.gain(after.parts.lastIndex, 500), 0f)
+        assertEquals(0f, before.gain(1, 0), 0f)
+    }
+
     @Test fun dialogueIsOneSlotAndNeverReplacesAnOccasionOrTheNextSong() {
         val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
             "langs":{"fa":{"dialogues":["duet"],"occasions":{"yalda":"greeting"}},"en":{}},

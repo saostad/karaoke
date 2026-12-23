@@ -454,6 +454,7 @@ class Plan:
     messages: list[str]
     songs: dict[str, dict[str, Any]]
     takes: dict[str, str] = field(default_factory=dict)  # broadcast file → original speech
+    interludes: dict[str, tuple[str, float]] = field(default_factory=dict)
 
 
 class Mix(NamedTuple):
@@ -568,6 +569,18 @@ def plan(svc: Service, revision: str | None = None, *,
             k: add(line) for k, line in song_lines(song, sung_in, s, names).items()}
         if s["radio_story_chance"] and (items := stories(song, lang, names)):
             info["stories"] = [{"clip": add(line), "source": url} for line, url in items]
+    if s["radio_station_music"] and s["radio_interlude_every"]:
+        for row in s["radio_interludes"].splitlines():
+            sid, start = row.split()
+            if sid not in out.songs:
+                continue
+            path = svc.song_dir(sid) / "instrumental.mp3"
+            stamp = path.stat().st_mtime_ns if path.is_file() else None
+            key = ["interlude", sid, stamp, start, s["radio_interlude_seconds"],
+                   s["radio_interlude_fade"], mix.peak]
+            name = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16] + ".mp3"
+            out.interludes[name] = (sid, float(start))
+            out.clips[name] = None
     return out
 
 
@@ -807,6 +820,9 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         if svc.settings["radio_station_music"] else {},
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
         "messages": there(p.messages),
+        "interludeEvery": s["radio_interlude_every"],
+        "interludes": [{"clip": name, "song": sid}
+                       for name, (sid, _) in p.interludes.items() if name in have and sid in songs],
         "songs": songs,
     }
 
@@ -1183,6 +1199,29 @@ class Presenter:
                         extra={"fallback": True, "rate": rate})
         return sound
 
+    def interlude(self, name: str, sid: str, start: float, mix: Mix) -> None:
+        """Cut the stereo backing stem once, with silence at both splice points."""
+        import soundfile as sf
+
+        s = self.svc.settings
+        with sf.SoundFile(self.svc.song_dir(sid) / "instrumental.mp3") as track:
+            rate = track.samplerate
+            count = round(s["radio_interlude_seconds"] * rate)
+            if start > (len(track) - count) / rate:
+                raise VoiceError("Excerpt extends past the end of the song.")
+            track.seek(round(start * rate))
+            audio = track.read(count, dtype="float32", always_2d=True)
+        peak = np.max(np.abs(audio)) if len(audio) == count else 0
+        if not peak or not np.isfinite(peak):
+            raise VoiceError("The excerpt is silent or incomplete.")
+        audio *= min(LEVEL / np.sqrt(np.mean(audio ** 2)), mix.peak / (100 * peak))
+        fade = min(count // 2, round(rate * s["radio_interlude_fade"]))
+        ramp = np.sin(np.linspace(0, np.pi / 2, fade))[:, None] ** 2
+        audio[:fade] *= ramp
+        audio[-fade:] *= ramp[::-1]
+        save(audio, rate, self.svc.radio_dir / name, peak=mix.peak,
+             trim_db=s["radio_peak_trim_db"])
+
     def make(self, name: str, line: Line | None, take: str | None,
              mix: Mix) -> None:
         import soundfile as sf
@@ -1273,6 +1312,16 @@ class Presenter:
             self.status = {"state": "speaking", "done": len(have & clips.keys()) + spoken,
                            "total": total, "error": None, "model": self.model,
                            "updating": revision != active, "adjusting": adjusting}
+            if name in batch.interludes:
+                sid, offset = batch.interludes[name]
+                try:
+                    self.interlude(name, sid, offset, mix)
+                    spoken += 1
+                except (OSError, RuntimeError, VoiceError, MediaError) as exc:
+                    log.error("Radio excerpt unavailable", extra={
+                        "song_id": sid, "cause": type(exc).__name__, "fallback": True})
+                    note_error = f"Excerpt skipped. Check the file and start time for {sid}."
+                continue
             try:
                 self.make(name, line, batch.takes.get(name), mix)
                 spoken += 1

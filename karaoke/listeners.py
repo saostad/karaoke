@@ -109,7 +109,8 @@ def preview(svc: Service, note: int) -> Path:
     row = (
         svc.db.conn()
         .execute(
-            "SELECT origin FROM listener_notes WHERE id=? AND status IN ('pending','approved')",
+            "SELECT origin FROM listener_notes WHERE id=? "
+            "AND status IN ('pending','approved','producer')",
             (note,),
         )
         .fetchone()
@@ -121,6 +122,10 @@ def preview(svc: Service, note: int) -> Path:
 
 def decide(svc: Service, note: int, action: str) -> dict:
     if action == "approve":
+        if svc.db.conn().execute(
+            "SELECT 1 FROM listener_notes WHERE id=? AND status='producer'", (note,)
+        ).fetchone():
+            raise ServiceError("Producer-only messages cannot be broadcast.", 403)
         preview(svc, note)
         count = svc.db.write(
             "UPDATE listener_notes SET status='approved',approved=? "
@@ -131,7 +136,7 @@ def decide(svc: Service, note: int, action: str) -> dict:
         path = preview(svc, note)
         count = svc.db.write(
             "UPDATE listener_notes SET status='rejected',clip=NULL "
-            "WHERE id=? AND status IN ('pending','approved')",
+            "WHERE id=? AND status IN ('pending','approved','producer')",
             (note,),
         ).rowcount
         if count:
@@ -146,6 +151,8 @@ def decide(svc: Service, note: int, action: str) -> dict:
 def ingest(svc: Service, origin: str, data: bytes) -> None:
     """Decode only our own WAV wire format or Telegram Ogg/Opus. Never keep sender details."""
     s = svc.settings
+    # Preserve the audience before hashing the key. Only pending notes can be approved.
+    status = "producer" if origin.startswith("voice/producer-") else "pending"
     key = hashlib.sha256(origin.encode()).hexdigest()
     if svc.db.conn().execute("SELECT 1 FROM listener_notes WHERE origin=?", (key,)).fetchone():
         return
@@ -176,8 +183,8 @@ def ingest(svc: Service, origin: str, data: bytes) -> None:
     temp.replace(path)
     svc.db.write(
         "INSERT OR IGNORE INTO listener_notes(origin,received,status,duration) "
-        "VALUES(?,?,'pending',?)",
-        (key, int(time.time()), len(sound) / rate),
+        "VALUES(?,?,?,?)",
+        (key, int(time.time()), status, len(sound) / rate),
     )
 
 
@@ -307,7 +314,7 @@ class ReviewAccess:
         result = {"paired": allowed, "enabled": self.svc.settings["radio_listeners"]}
         if allowed:
             result["pending"] = self.svc.db.conn().execute(
-                "SELECT COUNT(*) FROM listener_notes WHERE status='pending'"
+                "SELECT COUNT(*) FROM listener_notes WHERE status IN ('pending','producer')"
             ).fetchone()[0]
             result["poll"] = self.svc.settings["radio_listener_poll"]
         return result
@@ -350,7 +357,7 @@ class Inbox:
         rows = self.svc.db.conn().execute(
             "SELECT id,received,status,duration,clip IS NOT NULL AS ready,model "
             "FROM listener_notes "
-            "WHERE status IN ('approved','pending') ORDER BY received DESC,id DESC"
+            "WHERE status IN ('approved','pending','producer') ORDER BY received DESC,id DESC"
         )
         return {
             "notes": [dict(row) for row in rows],
@@ -361,7 +368,10 @@ class Inbox:
     def space(self) -> int:
         count = (
             self.svc.db.conn()
-            .execute("SELECT COUNT(*) FROM listener_notes WHERE status IN ('approved','pending')")
+            .execute(
+                "SELECT COUNT(*) FROM listener_notes "
+                "WHERE status IN ('approved','pending','producer')"
+            )
             .fetchone()[0]
         )
         return self.svc.settings["radio_listener_limit"] - count
@@ -428,7 +438,7 @@ class Inbox:
         for key in keys:
             if self.space() <= 0:
                 raise ServiceError("Inbox full. Review or remove voice notes.", 409)
-            if not re.fullmatch(r"voice/[a-f0-9-]+", key):
+            if not re.fullmatch(r"voice/(?:producer-)?[a-f0-9-]+", key):
                 raise ServiceError("Invalid web voice ID.", 502)
             audio = base64.b64decode(site._call("GET", "/" + key)["audio"], validate=True)
             try:

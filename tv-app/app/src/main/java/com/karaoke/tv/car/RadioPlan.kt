@@ -93,6 +93,8 @@ data class RadioManifest(
     val segments: List<RadioSegment> = emptyList(),
     val listenerEvery: Int = 0,
     val endings: Map<String, String> = emptyMap(),
+    val interludeEvery: Int = 0,
+    val interludes: List<Pair<String, String>> = emptyList(),
 ) {
     fun dueSegment(n: Int, now: Long, heard: Set<String>, ahead: Long = 0): RadioSegment? {
         val available = segments.filter { it.eligible(now, heard, ahead) }
@@ -131,6 +133,13 @@ data class RadioManifest(
                 messages = list(o.optJSONArray("messages")),
                 beds = list(o.optJSONArray("beds")),
                 endings = map(o.optJSONObject("endings")),
+                interludeEvery = o.optInt("interludeEvery", 0),
+                interludes = o.optJSONArray("interludes")?.let { a ->
+                    (0 until a.length()).map { i ->
+                        val cut = a.getJSONObject(i)
+                        cut.getString("song") to cut.getString("clip")
+                    }
+                }.orEmpty(),
                 listenerEvery = o.optJSONObject("contact")?.optInt("every") ?: 0,
                 segments = o.optJSONArray("segments")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
@@ -286,6 +295,13 @@ object RadioPlan {
         val music = radio.bed(n)
         val closing = if (music != null) radio.endings[music] else radio.chime.takeIf { ident >= 0 }
         if (all.isNotEmpty() && rules.chime && !closing.isNullOrEmpty()) all.add(RadioClip("closing", closing))
+        if (all.isNotEmpty() && radio.interludes.isNotEmpty() && due(radio.interludeEvery, n + 1)) {
+            val turn = (n + 1) / radio.interludeEvery - 1
+            val (source, name) = radio.interludes[turn % radio.interludes.size]
+            if (source != song && source != next) {
+                all.add(if (turn % 2 == 0) 0 else all.size, RadioClip("interlude", name))
+            }
+        }
         return all
     }
 }
@@ -296,24 +312,30 @@ data class RadioPart(val sound: Int?, val ms: Long)
 /** Same envelope as radio.js. Follow the speech player's position, even across buffering. */
 class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) {
     private val closing = sounds.indexOfLast { it.first == "closing" }
+    private val excerpt = sounds.indexOfFirst { it.first == "interlude" }
+    private val lastSpeech = sounds.indexOfLast { it.first != "interlude" }
+    private val duck = if (excerpt == 0) 1 else 0
     val parts = buildList {
+        if (excerpt == 0) add(RadioPart(0, sounds.first().second))
         add(RadioPart(null, rules.duckMs))
         sounds.forEachIndexed { i, (what, ms) ->
+            if (i == 0 && i == excerpt) return@forEachIndexed
             add(RadioPart(i, ms))
-            if (i == closing) return@forEachIndexed
+            if (i == closing || i == excerpt) return@forEachIndexed
             if (i + 1 == closing) {
                 val lead = rules.fadeMs - sounds[closing].second
                 if (lead > 0) add(RadioPart(null, lead))
-            } else if (i == sounds.lastIndex) add(RadioPart(null, rules.fadeMs))
+            } else if (i == lastSpeech) add(RadioPart(null, rules.fadeMs))
             else if (what != "chime" && rules.gapMs > 0) add(RadioPart(null, rules.gapMs))
         }
     }
     val duration = parts.sumOf { it.ms }
+    private val bedEnd = duration - if (excerpt > 0) sounds[excerpt].second else 0L
 
     fun startMs(index: Int): Long = parts.takeWhile { it.sound != index }.sumOf { it.ms }
 
     // Align the musical ending with the end of the presenter’s fade, even across loops.
-    fun stationOffset(length: Long): Long = (length - duration % length) % length
+    fun stationOffset(length: Long): Long = (length - bedEnd % length) % length
 
     fun bedStart(length: Long, spans: List<LongRange>? = null): Long {
         fun covers(at: Long) = spans == null || spans.any { at >= it.first && at + duration <= it.last }
@@ -325,13 +347,14 @@ class RadioMix(private val rules: RadioRules, sounds: List<Pair<String, Long>>) 
 
     fun gain(index: Int, position: Long): Float {
         val part = parts.getOrNull(index) ?: return 0f
+        if (part.sound == excerpt) return 0f
         val low = rules.musicLevel / 100f
         val p = (position.toFloat() / part.ms).coerceIn(0f, 1f)
         if (part.sound == closing) return low * (1 - p)
         if (part.sound != null) return low
-        if (index == 0) return low * p
+        if (index == duck) return low * p
         val high = rules.peak / 100f
-        val end = if (index == parts.lastIndex) 0f else low
+        val end = if (index == parts.lastIndex || parts[index + 1].sound == excerpt) 0f else low
         return if (p < 0.5f) low + (high - low) * (p * 2) else high + (end - high) * (p * 2 - 1)
     }
 }

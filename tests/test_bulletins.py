@@ -437,3 +437,98 @@ def test_mobile_session_and_code_expire_without_dropping_notes(service, monkeypa
     assert not access.allows(None)
     now += seconds
     assert not access.allows(key)
+
+
+def test_producer_note_is_previewable_but_cannot_go_on_air(service, monkeypatch):
+    import base64
+
+    service.settings.update({"radio_listeners": True, "web_url": "https://karaoke.example"})
+    key = "voice/producer-ab12"
+    audio = base64.b64encode(recording()).decode()
+    removed = []
+
+    def spool(self, method, path, body=None, headers=None):
+        if (method, path) == ("GET", "/voice"):
+            return {"keys": [key]}
+        if (method, path) == ("GET", "/" + key):
+            return {"audio": audio}
+        assert (method, path) == ("POST", "/voice/delete")
+        assert headers == {"Content-Type": "application/json"}
+        removed.append(json.loads(body)["key"])
+
+    monkeypatch.setattr(listeners.web.Website, "_call", spool)
+    inbox = listeners.Inbox(service)
+    limit = inbox.space()
+    inbox.website()
+    assert removed == [key] and inbox.space() == limit - 1
+    (note,) = inbox.info()["notes"]
+    assert note["status"] == "producer"
+    review = listeners.ReviewAccess(service)
+    token, _ = review.pair(review.issue())
+    assert review.summary(token)["pending"] == 1
+    owner = TestClient(server.create_app(service, start_pipeline=False),
+                       base_url="http://127.0.0.1", client=("127.0.0.1", 98))
+    owner.headers.update({"X-Radio-Studio": "1"})
+    route = f"/api/radio/inbox/{note['id']}"
+    assert owner.get(route).content.startswith(b"fLaC")
+    denied = owner.post(route + "/approve")
+    assert denied.status_code == 403 and "producer" in denied.text.lower()
+    listeners.prepare(presenter(service, monkeypatch))
+    assert not radio.segments(service)
+    assert inbox.info()["notes"][0]["status"] == "producer"
+    assert owner.post(route + "/reject").is_success
+    assert owner.get(route).status_code == 404
+    assert review.summary(token)["pending"] == 0 and inbox.space() == limit
+
+
+def test_calendar_window_uses_atlanta_edition_date_including_midnight(service):
+    start = datetime(2026, 12, 31, 23, 45, tzinfo=g.ATL)
+    end = start + timedelta(minutes=30)
+    dates = ["Dec 31, 2026 11:50 PM", "Jan 1, 2027 8 AM", "Jan 2, 2027 8 AM"]
+    parks = "".join(
+        f"<a class='eventTitle' href='/info/77?c=2' aria-label='Fort Yargo State Park - "
+        f"Full Moon Hike - {day}'></a>" for day in dates
+    )
+    def get(url):
+        if url == g.PARKS:
+            return parks
+        raise OSError("unused feed")
+
+    def stories(at, until):
+        return g.collect(service.settings, start, at, until, 2, get)[0]
+
+    assert len(stories(start, end)) == 1
+    assert len(stories(end, end + timedelta(minutes=30))) == 2
+    service.settings.update({"radio_news_tomorrow": False})
+    assert not stories(start, end)
+    assert len(stories(end, end + timedelta(minutes=30))) == 1
+
+
+def test_calendar_limit_survives_skipped_audio_and_replaces_cached_news(service, monkeypatch):
+    p = presenter(service, monkeypatch)
+    service.settings.update({"radio_news": True, "radio_news_target": 60})
+    at = timestamp("2026-12-21T14:00")
+    outings = [g.Story(str(i), "Georgia State Parks", g.PARKS, f"گردش {i}", activity=str(i))
+               for i in range(5)]
+    sky = g.Story("sky", "NWS", g.NWS, "هوا")
+    news = g.Story("local", "GPB", g.GPB, "خبر")
+    def run(start, pool):
+        b.tick(p, clock=lambda: start, collect=lambda *args: (pool, []))
+        row = service.db.conn().execute(
+            "SELECT * FROM bulletins WHERE start=?", (start,)
+        ).fetchone()
+        assert row["state"] == "ready"
+        return [i["source"] for i in json.loads(row["detail"])["items"]]
+
+    park = outings[0].source
+    assert run(at, outings) == [park]
+    assert run(at + 3600, outings + [sky, news]) == [park, "NWS", "GPB", park]
+    service.settings.update({"radio_news_events": 1})
+    assert not b.available(service, at + 3600)
+    assert run(at + 3600, outings + [sky]) == [park, "NWS"]
+    service.settings.update({"radio_news_events": 2})
+    speak = b.speak
+    monkeypatch.setattr(b, "speak", lambda p, t: None if t == sky.text else speak(p, t))
+    assert run(at + 7200, outings + [sky]) == [park]
+    with pytest.raises(SettingsValidationError):
+        service.settings.update({"radio_news_events": 3})

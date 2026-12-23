@@ -148,6 +148,15 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const bed = stationBed(radio, n);
   const closing = bed ? radio.endings?.[bed] : ident >= 0 && radio.chime;
   if (all.length && cfg.radio_chime && closing) all.push({ what: "closing", clip: closing });
+  if (all.length && !welcome && radio.interludes?.length && due(radio.interludeEvery, n + 1)) {
+    const turn = (n + 1) / radio.interludeEvery - 1;
+    const pick = radio.interludes[turn % radio.interludes.length];
+    if (pick.song !== song && pick.song !== next) {
+      const music = { what: "interlude", clip: pick.clip };
+      if (turn % 2) all.push(music);
+      else all.unshift(music);
+    }
+  }
   return all;
 }
 export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
@@ -155,7 +164,7 @@ export const weatherDue = (n, cfg) => due(cfg.radio_weather_every, n + 1);
 // Bring up the background music between sentences. The ending plays only on the speech timeline.
 // Times are relative to the start of the break. The last rise trails into the next song.
 export function talkPlan(sounds, cfg) {
-  if (sounds[0]?.what === "opening") {
+  if (sounds[0]?.what === "opening" || sounds[0]?.what === "interlude") {
     const bedAt = sounds[0].buffer.duration;
     if (sounds.length === 1) return { starts: [0], gains: [], duration: bedAt };
     // The opener already has music. Start the next bed after its closing chord.
@@ -163,6 +172,11 @@ export function talkPlan(sounds, cfg) {
     return { bedAt, duration: bedAt + rest.duration,
       starts: [0, ...rest.starts.map(t => t + bedAt)],
       gains: rest.gains.map(([t,v]) => [t + bedAt, v]) };
+  }
+  if (sounds.at(-1)?.what === "interlude") {
+    const speech = talkPlan(sounds.slice(0, -1), cfg);
+    return { ...speech, bedEnd: speech.duration, starts: [...speech.starts, speech.duration],
+      duration: speech.duration + sounds.at(-1).buffer.duration };
   }
   const level = cfg.radio_music_level / 100, peak = cfg.radio_music_peak / 100;
   const fade = cfg.radio_fade_seconds, gap = cfg.radio_music_gap;
@@ -217,7 +231,7 @@ export function talk(ctx, sounds, { to, plan, bed, done }) {
     const at = start + (plan.bedAt || 0);
     layer.gain.setValueAtTime(0, at);
     for (const [time, value] of plan.gains) layer.gain.linearRampToValueAtTime(value, start + time);
-    play(bed.buffer, layer, at, bed.offset, true).stop(end);
+    play(bed.buffer, layer, at, bed.offset, true).stop(start + (plan.bedEnd ?? plan.duration));
   }
   sounds.forEach(({ buffer }, i) => play(buffer, mix, start + plan.starts[i]));
   // Use the audio clock even in the background. Wait for the music after the last word.

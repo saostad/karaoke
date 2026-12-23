@@ -19,7 +19,9 @@ output {display:block;font-size:2.4rem;font-variant-numeric:tabular-nums;margin:
 button {background:#c7acff;border:0;border-radius:3rem;color:#201233;font:inherit;font-weight:700;padding:.7rem 1.7rem;cursor:pointer}
 button:disabled{opacity:.42;cursor:default}
 button[aria-pressed=true]{background:#ff95ac}
-label {display:flex;align-items:start;gap:.55rem}
+fieldset {margin:0;border:0;padding:0;min-width:0}
+legend {color:#cdb7ff;font-weight:700}
+label {display:flex;align-items:start;gap:.55rem;padding:.35rem 0}
 input {flex:none;margin-top:.5rem;accent-color:#c7acff;width:1.1rem;height:1.1rem}
 audio {width:100%;display:block;margin:1rem 0}
 [hidden]{display:none!important}
@@ -27,16 +29,20 @@ audio {width:100%;display:block;margin:1rem 0}
 </style>
 <main>
 <header><i aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></i> رادیو دورنا</header>
-<h1>صدای شما روی آنتن</h1>
+<h1>پیام صوتی شما</h1>
 <p id="guide">در حال اتصال به رادیو…</p>
 <section>
 <output id="timer">00:00</output>
 <audio id="preview" controls hidden></audio>
 <button id="record" type="button" disabled>ضبط پیام</button>
 </section>
-<label hidden id="permission"><input type="checkbox" id="consent">اجازه می‌دهم رادیو دورنا این پیام را پس از بررسی برای عموم پخش کند.</label>
-<button type="button" hidden id="send" disabled>ارسال برای بررسی</button>
+<fieldset hidden id="permission">
+<legend>پیام برای کیه؟</legend>
+<label><input type="radio" name="audience" value="producer">فقط برای تهیه‌کننده</label>
+<label><input type="radio" name="audience" value="broadcast">اجازه می‌دم رادیو دورنا بعد از بررسی این پیام رو پخش کنه.</label>
+</fieldset>
+<button type="button" hidden id="send" disabled>ارسال پیام</button>
 <p id="notice" role="status"></p>
 </main>
-<script type="module" src="/voice.js"></script>
+<script type="module" src="/voice.js?audience"></script>
 </html>
