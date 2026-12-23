@@ -4,6 +4,7 @@
     <string name="share_label">Make karaoke</string>
     <string name="share_failed">No app on this phone can share the song.</string>
     <string name="car_songs">Songs for the car</string>
+    <string name="audio_focus_denied">Audio is busy. Try Play again after the call or other audio ends.</string>
     <string name="playing_channel">Song playing</string>
     <string name="media_play">Play</string>
     <string name="media_pause">Pause</string>

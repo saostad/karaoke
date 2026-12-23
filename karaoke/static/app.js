@@ -8358,7 +8358,22 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (player.time > 3) startOver(); else skipTrack(-1);
     },
   };
-  if (!TV) mediaActs = acts;
+  // A focus gain belongs only to the player that actually paused. Keep the
+  // same song position and allow background resumption even if Home came later.
+  let pausedForFocus = false;
+  if (!TV) mediaActs = {
+    ...acts,
+    interrupt: () => {
+      if (alive && sounding()) { pausedForFocus = true; acts.pause(); }
+    },
+    resumeFocus: () => {
+      if (!alive || !pausedForFocus) return;
+      pausedForFocus = false;
+      if (appAway()) bgPlay = true;
+      acts.play();
+    },
+    pause: () => { pausedForFocus = false; acts.pause(); },
+  };
   if (ms) {
     for (const act in acts) { try { ms.setActionHandler(act, acts[act]); } catch {} }
   }
