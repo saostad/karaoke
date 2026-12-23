@@ -131,6 +131,14 @@ object CarBrowse {
     fun selection(key: String, songId: String) = "$TRACK$key/$songId"
     fun isSelection(id: String) = id.startsWith(TRACK)
     fun songId(id: String) = if (id.startsWith(TRACK)) id.substringAfterLast('/') else id
+
+    /** Some controllers replace the item by its queue ID instead of seeking.
+     * Library selections carry a folder prefix and voice searches have a query. */
+    fun radioTarget(queue: List<String>, requested: List<String>, index: Int, search: Boolean): Int? {
+        if (search || requested.isEmpty() || requested.any { isSelection(it) || it !in queue }) return null
+        val target = requested.getOrNull(index) ?: requested.singleOrNull() ?: return null
+        return queue.indexOf(target)
+    }
     fun queue(id: String, rows: List<Discovery.Row<Kept>>): List<Kept>? {
         if (!id.startsWith(TRACK) || '/' !in id) return null
         val key = id.removePrefix(TRACK).substringBeforeLast('/')

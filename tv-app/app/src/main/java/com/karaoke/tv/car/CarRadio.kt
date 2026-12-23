@@ -177,16 +177,16 @@ class CarRadio(
     }
 
     /** Radio on: the breaks count from the first song. */
-    fun start() {
+    fun start(resuming: Boolean = false) {
         if (on) stop()
         on = true
-        opened = false
+        opened = resuming
         told = false
         heard.clear()
         schedule = store.radioSchedule()
         slot = currentSlot()
         greeted = slot?.part
-        breaks = 0
+        if (!resuming) breaks = 0
         exo.pauseAtEndOfMediaItems = true // wait between songs for the presenter
         main.removeCallbacks(tick)
         main.post(tick)
@@ -536,14 +536,24 @@ class CarRadio(
                         main.post { if (plan === p) tell("Radio segment unavailable. Regular presenter break.") }
                     }
                 }
-                val loaded = said.map {
-                    val file = clip(site, it.clip)
-                    Sound(it.what, file, length(file))
+                // A missing clip must not silence every available sentence.
+                // Use the filtered timeline for clock replacement too.
+                val loaded = said.mapNotNull { part ->
+                    try {
+                        val file = clip(site, part.clip)
+                        Sound(part.what, file, length(file).also { require(it > 0) })
+                    } catch (e: Exception) {
+                        Log.e(LOG, "Radio clip unavailable (part=${part.what}, fallback=true)", e)
+                        main.post {
+                            if (plan === p) tell("Part of the radio break is unavailable. Check the phone connection.")
+                        }
+                        null
+                    }
                 }
-                val index = said.indexOfFirst { it.what == "time" }
+                val index = loaded.indexOfFirst { it.what == "time" }
                 if (index >= 0) {
                     p.times = (radio.langs[info?.lang] ?: radio.langs.values.first()).time
-                    p.voices[said[index].clip] = loaded[index]
+                    p.voices[loaded[index].file.name] = loaded[index]
                     val at = breakAt + RadioMix(rules, loaded.map { it.what to it.ms }).startMs(index)
                     for (t in listOf(at, at - 60_000L, at + 60_000L)) {
                         val name = p.clock(t) ?: continue

@@ -310,16 +310,18 @@ class CarService : MediaLibraryService() {
     }
 
     /** Dorna Radio: the songs of DJ Mix, with the presenter between them (CarRadio). */
-    private fun radioOn() {
+    private fun radioOn(resuming: Boolean = false) {
         djMode = true
         stems.player.shuffleModeEnabled = false
-        radio.start()
+        radio.start(resuming)
+        prefs.edit().putBoolean(PREF_RADIO, true).apply()
         stems.setSinger(prefs.getInt(PREF_RADIO_SINGER, radio.rules.singerVolume) / 100f)
         session?.setMediaButtonPreferences(buttons())
     }
 
     /** Anything else picked, or the radio's button pressed: the songs go on without the presenter. */
     private fun radioOff() {
+        prefs.edit().remove(PREF_RADIO).apply()
         if (!radio.on) return
         radio.stop()
         stems.setSinger(prefs.getInt("singer", resources.getInteger(R.integer.car_singer_start)) / 100f)
@@ -664,6 +666,16 @@ class CarService : MediaLibraryService() {
             val plan = CarBrowse.resumePlan(playableSongs(),
                 prefs.getString(PREF_LAST_SONG, null), prefs.getLong(PREF_LAST_POS_MS, 0L))
                 ?: return Futures.immediateFailedFuture(UnsupportedOperationException("No songs for the car yet: open Songs for the car on the phone"))
+            // A system preview must not start radio. On actual resumption, preserve
+            // the interrupted song and rebuild its tail from the current time slot.
+            if (isForPlayback && prefs.getBoolean(PREF_RADIO, false)) {
+                if (!radio.on) radioOn(resuming = true)
+                val seed = plan.songs[plan.startIndex]
+                val queue = CarDj.djQueue(seed, radio.songs(plan.songs), recentIds(),
+                    count = djQueueSize, topK = djTopK, artistGap = djArtistGap, rotation = radio.rotation)
+                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
+                    queue.map { item(it) }, 0, plan.positionMs))
+            }
             return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
                 plan.songs.map { item(it) }, plan.startIndex, plan.positionMs))
         }
@@ -674,6 +686,16 @@ class CarService : MediaLibraryService() {
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val asked = mediaItems.singleOrNull()
             val askedId = asked?.mediaId
+            if (radio.on) {
+                val exo = stems.player
+                val queue = (0 until exo.mediaItemCount).map { exo.getMediaItemAt(it) }
+                val target = CarBrowse.radioTarget(queue.map { it.mediaId }, mediaItems.map { it.mediaId },
+                    startIndex, mediaItems.any { it.requestMetadata.searchQuery != null })
+                if (target != null) {
+                    return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
+                        queue, target, startPositionMs))
+                }
+            }
             if (askedId != CarBrowse.ACTION_RADIO) radioOff()
             if (askedId != null) {
                 resolveAction(askedId)?.let { queue ->
@@ -798,6 +820,7 @@ class CarService : MediaLibraryService() {
         const val PREF_LAST_SONG = "last_song"
         const val PREF_LAST_POS_MS = "last_pos_ms"
         const val PREF_RADIO_SINGER = "radio_singer"
+        const val PREF_RADIO = "resume_radio"
         // MediaDescriptionCompat.EXTRA_DOWNLOAD_STATUS / STATUS_DOWNLOADED: the car shows a "downloaded" mark.
         const val EXTRA_DOWNLOAD_STATUS = "android.media.extra.DOWNLOAD_STATUS"
         const val STATUS_DOWNLOADED = 2L

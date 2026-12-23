@@ -256,6 +256,24 @@ class CarServiceTest {
         awaitPresenter(4)
     }
 
+    @Test fun pausedControllerReselectsNextQueueIdAndThePresenterReturns() {
+        startRadio(shorten = true, scheduled = true)
+        val next = on { browser.getMediaItemAt(browser.nextMediaItemIndex).mediaId }
+        on {
+            browser.pause()
+            browser.setMediaItem(MediaItem.Builder().setMediaId(next).build())
+            browser.prepare()
+            browser.play()
+        }
+        awaitPlayer("controller lost the station queue") {
+            isPlaying && currentMediaItem?.mediaId == next && hasNextMediaItem() &&
+                mediaButtonPreferences.any { it.displayName == "Dorna Radio: On" }
+        }
+        awaitPlayer("presenter missing after controller reselected the next item") {
+            currentMediaItem?.mediaId == next && mediaMetadata.title.toString() == "● Dorna Radio"
+        }
+    }
+
     @Test fun playsBulletinOnceAndReturnsToNormalPresenter() {
         startRadio(fade = true, news = true)
         awaitPlayer("news missing after fade") {

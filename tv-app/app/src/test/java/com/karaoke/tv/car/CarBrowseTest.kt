@@ -78,6 +78,20 @@ class CarBrowseTest {
         assertEquals("s2,s1", CarBrowse.serializeRecents(ids))
     }
 
+    @Test fun queueNavigationKeepsRadioButExplicitSelectionsDoNot() {
+        val queue = listOf("one", "two", "three")
+        fun target(id: String, search: Boolean = false) =
+            CarBrowse.radioTarget(queue, listOf(id), 0, search)
+        assertEquals(1, target("two"))
+        assertEquals(2, CarBrowse.radioTarget(queue, queue, 2, false))
+        assertNull(target(CarBrowse.selection("picks", "two")))
+        assertNull(target("two", true))
+        assertNull(target(CarBrowse.ACTION_DJ))
+        assertNull(target("outside"))
+        assertNull(CarBrowse.radioTarget(queue, listOf("two", "outside"), 0, false))
+        assertNull(CarBrowse.radioTarget(queue, emptyList(), 0, false))
+    }
+
     @Test fun resumePlanRestoresLastSongAndResetsNearEnd() {
         val songs = listOf(
             song("s2", "Second", "A", duration = 200.0),
