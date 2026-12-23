@@ -676,6 +676,60 @@ def test_radio_edit_waits_for_a_vocal_gap_after_the_skipped_intro(quick):
     assert cue() is None
 
 
+def test_radio_closes_only_a_quiet_tail_even_without_a_song_limit(quick):
+    from karaoke import visuals
+
+    add(quick, "a", "Song", "Artist", "en")
+    quick.settings.update({"radio_song_seconds": 0})
+    path = quick.song_dir("a") / "levels.bin"
+    path.parent.mkdir(exist_ok=True, parents=True)
+    # A silent gap, a quiet last word on just one band, then four seconds of hiss.
+    levels = np.full((2, 600, 4), 8, np.uint8)
+    levels[0, :500] = 200
+    levels[1, 550:560, 2] = 60
+    path.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 10, 4, 600) + levels.tobytes())
+
+    def cue():
+        return radio.manifest(quick)["fades"].get("a")
+
+    assert cue() == [56000, 56250]
+    quick.settings.update({"radio_tail_silence_seconds": 5})
+    assert cue() is None
+    quick.settings.update({"radio_tail_silence_seconds": 1.5, "radio_tail_db": -60})
+    assert cue() is None
+    quick.settings.update({"radio_tail_db": -52, "radio_tail_fade_ms": 400})
+    assert cue() == [56000, 56400]
+    quick.settings.update({"radio_tail_silence_seconds": 0})
+    assert cue() is None
+    quick.settings.update({"radio_tail_silence_seconds": 1.5})
+    quick.db.update_song("a", duration=90)
+    assert cue() is None  # an incomplete measurement cannot establish the song's end
+
+
+def test_radio_tail_requires_both_stems_and_preserves_earlier_song_edit(quick):
+    from karaoke import visuals
+
+    add(quick, "a", "Song", "Artist", "en")
+    path = quick.song_dir("a") / "levels.bin"
+    path.parent.mkdir(exist_ok=True, parents=True)
+    levels = np.zeros((2, 600, 2), np.uint8)
+    levels[0, :580, 1] = 200
+    levels[1, :300, 0] = 200
+    path.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 10, 2, 600) + levels.tobytes())
+    assert radio.manifest(quick)["fades"]["a"] == [58000, 58250]
+    quick.settings.update({"radio_song_seconds": 30})
+    assert radio.manifest(quick)["fades"]["a"] == [30000, 34000]
+    quick.settings.update({"radio_song_seconds": 0})
+    for late in (0, 1):
+        levels[late, 595, 1] = 100
+        path.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 10, 2, 600) + levels.tobytes())
+        assert not radio.manifest(quick)["fades"]
+        levels[late, 595, 1] = 0
+    levels.fill(0)
+    path.write_bytes(visuals.HEADER.pack(visuals.MAGIC, 10, 2, 600) + levels.tobytes())
+    assert not radio.manifest(quick)["fades"]
+
+
 def test_fade_needs_music_and_detects_a_single_sustained_vocal_band():
     from karaoke import visuals
 

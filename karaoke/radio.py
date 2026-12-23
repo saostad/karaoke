@@ -580,12 +580,38 @@ def song_fade(data: bytes, target: float, length: float, window: int,
     return None
 
 
+def _quiet_tail(data: bytes, duration: float, minimum: float, db: int,
+                fade_ms: int) -> list[int] | None:
+    """Use the validated KLV1 frames. Only the trailing run can end a song early."""
+    from .visuals import FLOOR, HEADER
+
+    _, fps, bands, frames = HEADER.unpack_from(data)
+    # A stale or incomplete analysis cannot tell us what happens at the actual end.
+    if not minimum or not duration or abs(frames / fps - duration) > max(1 / fps, fade_ms / 1000):
+        return None
+    stems = np.frombuffer(data, np.uint8, 2 * frames * bands, HEADER.size).reshape(2, frames, bands)
+    # Each band already follows quiet decays. A single late note on either stem
+    # overrides even a very long pause before it.
+    threshold = round((1 - db / FLOOR) * np.iinfo(np.uint8).max)
+    audible = np.flatnonzero(stems.max(axis=(0, 2)) > threshold)
+    if not audible.size:
+        return None
+    after = int(audible[-1]) + 1
+    start = (after * 1000 + fps - 1) // fps
+    end = start + fade_ms
+    if frames - after < minimum * fps or end >= min(duration, frames / fps) * 1000:
+        return None
+    return [start, end]
+
+
 @cache
 def _spans(path: Path, stamp: tuple[int, int, int], percent: int, target: float,
-           length: float, window: int, quiet: int) -> tuple[list[list[int]], list[int] | None]:
+           length: float, window: int, quiet: int, duration: float, minimum: float,
+           db: int, fade_ms: int) -> tuple[list[list[int]], list[int] | None]:
     data = path.read_bytes()
     music = music_spans(data, percent)
-    return music, song_fade(data, target, length, window, quiet, percent) if target else None
+    edit = song_fade(data, target, length, window, quiet, percent) if target else None
+    return music, edit or _quiet_tail(data, duration, minimum, db, fade_ms)
 
 
 def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
@@ -632,10 +658,11 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
     s = svc.settings
     fades: dict[str, list[int]] = {}
     starts = {}
+    rows = {row["id"]: row for row in svc.db.songs() if row["id"] in p.songs}
     if s["radio_song_seconds"] and s["radio_skip_intro"]:
         starts = {row["id"]: max(0, svc.first_word(row) + row["offset_ms"] / 1000 -
                                  s["skip_intro_seconds"])
-                  for row in svc.db.songs() if row["id"] in p.songs}
+                  for row in rows.values()}
 
     def there(v: Any) -> Any:
         if isinstance(v, dict):
@@ -654,7 +681,9 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
                 info["music"], fade = _spans(
                     levels, stamp, s["radio_music_threshold"], s["radio_song_seconds"] +
                     starts.get(sid, 0), s["radio_song_fade_seconds"],
-                    s["radio_fade_search_seconds"], s["radio_vocal_quiet_percent"])
+                    s["radio_fade_search_seconds"], s["radio_vocal_quiet_percent"],
+                    rows.get(sid, {}).get("duration"), s["radio_tail_silence_seconds"],
+                    s["radio_tail_db"], s["radio_tail_fade_ms"])
                 if fade:
                     fades[sid] = fade
             except (OSError, ValueError) as exc:
