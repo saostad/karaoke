@@ -39,13 +39,22 @@ Its local `settings.json` contains the following required keys.
 
 | Key | Installed default or source |
 | --- | --- |
-| projects | Parent directory of the three Git checkouts |
+| projects | Parent directory of the managed Git checkouts |
 | api | Smart Voices loopback URL, http://127.0.0.1:7341 |
 | timeout | 1800 seconds per external command |
 | quit_seconds, startup_seconds | 2 and 7 seconds |
 | jdk, ndk, build_tools | Absolute paths used by the Android builds |
 | phone | Serial of the previously paired phone |
 | readly_signer | Signing certificate SHA-256 of a trusted Readly APK |
+| trainer_signer | Optional signing certificate SHA-256 of a trusted Active Trainer APK |
+| trainer_min | First release with the pronunciation command, `v2.73.0` |
+
+When Active Trainer is configured, the agent compares each Persian cue with its
+previous reading using the shipped Smart Voices dictionary. It re-records changed
+cues, runs the Android build, lint and unit tests, and publishes only generated
+files from a clean, up-to-date `active-trainer` checkout. It verifies the signed
+release against the local recordings. Only a paired phone with Active Trainer
+already installed receives a coach update. Private dictionaries stay on the device.
 
 Inspect `status.json` for the last stage, release versions and pending device state.
 Failures appear in `update.log` and trigger a Mac notification. Resolve failed CI,
@@ -76,3 +85,26 @@ introductions, and saves a private preview set. The presenter status lists
 the changed examples. The previous recordings stay available. Review the
 new set and approve its digest only after listening. The presenter rechecks
 on its next pass. No review files are part of the public catalogue.
+
+
+## Checking newly written news
+
+Enable **Settings → Radio → Check each news recording** on the Mac running the
+presenter. Use Smart Voices 2.73 or later and the local Apple AI environment with
+the selected Whisper model already downloaded. The server transcribes each
+recording before adding the music. It checks the transcript, the pronunciation
+of those words, event times, names, repetitions and long pauses. Recognition can
+miss a short vowel that Persian spelling leaves implicit. Keep known readings in
+Smart Voices’ shared Persian dictionary and the reference tests above.
+
+The presenter retries a suspect line with different punctuation or vowel marks.
+It can also say a quarter hour as fifteen minutes. After the configured attempts
+it tries another eligible story. An unverified introduction, closing, unavailable
+checker or insufficient verified material leaves the regular music break in place.
+No approval is required to publish a new bulletin. The presenter reuses verified
+readings only while the source confirms the event and the speech and check
+settings match. News history controls retention of private recordings.
+
+**Radio quality review** shows the latest withheld recordings and transcripts
+on the server or a paired phone. Previews stay under `radio/checks/news` and
+are excluded from the public catalogue.

@@ -1,0 +1,215 @@
+import json
+from datetime import datetime
+
+import numpy as np
+import pytest
+
+from karaoke import bulletins, georgia, news_quality, radio
+
+STORY = "چهارشنبه، ساعت دو بعدازظهر، پارک ایالتی سوئیت واتر کریک میزبان برنامهٔ ساخت شمع است."
+
+
+@pytest.mark.parametrize("wrong", ["ساعت سه", "ساعت دو و نیم", "ساعت دو شب", "ساعت"])
+def test_news_time_cannot_hide_in_a_good_match(service, wrong):
+    heard = STORY.replace("ساعت دو بعدازظهر", wrong)
+    assert news_quality.compare(STORY, heard, ["a"], ["a"], service.settings)["reason"] == "time"
+
+
+def test_spelling_and_digits_do_not_hide_a_missing_place_or_repetition(service):
+    def reason(heard):
+        return news_quality.compare(STORY, heard, ["a"], ["a"], service.settings)["reason"]
+
+    assert not reason(STORY.replace("دو بعدازظهر", "۲ بعد از ظهر"))
+    assert reason(STORY.replace("چهارشنبه", "پنجشنبه")) == "time"
+    assert reason(STORY.replace("سوئیت واتر کریک", "فورت یارگو")) == "name"
+    assert reason(STORY.replace("میزبان", "میزبان میزبان")) == "repeated"
+    assert news_quality.compare(
+        "بزن بریم", "بزن بریم", ["bezan", "berim"], ["bezan", "barim"], service.settings
+    )["reason"]
+
+
+def test_good_dry_take_reused_across_editions_but_not_after_revision_or_corruption(
+    service, monkeypatch
+):
+    s = service.settings
+    s.update({"radio_news_review": True})
+    attempts = []
+    p = radio.Presenter(service)
+    p.revision = lambda _: ("a" * 64, "test")
+
+    def speak(_, text):
+        attempts.append(text)
+        return np.sin(np.arange(24000) / 12) * 0.1, 24000
+
+    monkeypatch.setattr(bulletins, "speak", speak)
+    monkeypatch.setattr(
+        news_quality,
+        "inspect_audio",
+        lambda *args: {"reason": "", "score": 100, "heard": STORY, "phones": ["ok"]},
+    )
+    first = news_quality.Reviewer(p, {})
+    sound, _ = first.take(STORY)
+    second = news_quality.Reviewer(p, {})
+    cached, _ = second.take(STORY)
+    assert np.allclose(sound, cached, atol=1e-6) and len(attempts) == 1
+    path = next((service.radio_dir / "checks" / "news").glob("*.flac"))
+    path.write_bytes(b"bad")
+    with pytest.raises(radio.VoiceError):
+        news_quality.Reviewer(p, {}).take(STORY)
+    p.revision = lambda _: ("b" * 64, "test")
+    news_quality.Reviewer(p, {}).take(STORY)
+    assert len(attempts) == 2
+
+
+def test_suspect_stories_are_retried_then_replaced_without_waiting_for_approval(
+    service, monkeypatch
+):
+    s = service.settings
+    s.update({"radio_news": True, "radio_news_review": True, "radio_news_attempts": 2})
+    svc = service
+    p = radio.Presenter(svc)
+    p.revision = lambda _: ("a" * 64, "test")
+    start = int(datetime(2026, 12, 23, 10, tzinfo=georgia.ATL).timestamp())
+    called = []
+
+    def check(text, *args):
+        called.append(text)
+        return {"reason": "time" if "شمع" in text else "", "score": 90, "heard": text}
+
+    monkeypatch.setattr(news_quality, "inspect_audio", check)
+    monkeypatch.setattr(bulletins, "speak", lambda *a: (np.sin(np.arange(96000) / 12) * 0.1, 24000))
+    monkeypatch.setattr(radio, "save", lambda sound, hz, path, **kw: path.write_bytes(b"mp3"))
+    choices = [
+        georgia.Story("1", "a", georgia.PARKS, STORY),
+        georgia.Story("2", "b", georgia.UGA, "موزه باز است."),
+    ]
+    bulletins.tick(p, collect=lambda *_: (choices, []), clock=lambda: start)
+    row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
+    detail = json.loads(row["detail"])
+    assert row["state"] == "ready" and [r["key"] for r in detail["items"]] == ["2"]
+    assert len(set(t for t in called if "شمع" in t)) == 2
+    assert any(issue["reason"] == "time" for issue in detail["review"])
+    assert len(bulletins.available(svc, start)) == 1
+    assert all("شمع" not in x["text"] for x in detail["items"])
+
+
+def test_alternate_readings_preserve_edition_and_event_time():
+    text = "سلام. از رادیو دورنا، اخبار ساعت ده به وقت آتلانتا رو می‌شنوید."
+    trials = news_quality.variants(text)
+    assert len(trials) == 3 and "ساعت، دَه" in trials[1]
+    for original in (text, STORY.replace("دو", "نه و ربع"), STORY.replace("دو", "نه و نیم")):
+        trials = news_quality.variants(original)
+        assert len(trials) == 3
+        for script in trials:
+            assert news_quality.time_words(original) == news_quality.time_words(script)
+    assert "پانزده دقیقه" in news_quality.variants(STORY.replace("دو", "نه و ربع"))[-1]
+
+
+def test_wrong_minutes_rejected_even_with_close_transcript(service):
+    wrong = STORY.replace("دو", "دو و ده")
+    assert news_quality.compare(STORY, wrong, ["a"], ["a"], service.settings)["reason"] == "time"
+
+
+def test_failed_intro_and_local_checker_error_never_publish(service, monkeypatch):
+    service.settings.update({"radio_news": True, "radio_news_review": True})
+    p = radio.Presenter(service)
+    p.revision = lambda _: ("a" * 64, "test")
+    now = int(datetime(2026, 12, 23, 10, tzinfo=georgia.ATL).timestamp())
+
+    def collect(*args):
+        return [georgia.Story("1", "a", georgia.PARKS, STORY)], []
+
+    def refused(*args):
+        raise radio.Refused("test")
+
+    monkeypatch.setattr(bulletins, "speak", refused)
+    bulletins.tick(p, collect=collect, clock=lambda: now)
+    row = service.db.conn().execute("SELECT * FROM bulletins").fetchone()
+    assert row["state"] == "unverified" and not bulletins.available(service, now)
+    assert json.loads(row["detail"])["review"][0]["reason"] == "unreadable"
+
+    def unavailable(*args):
+        raise radio.VoiceError("internal")
+
+    p.revision = unavailable
+    now += service.settings["radio_news_retry"] * 60
+    bulletins.tick(p, collect=collect, clock=lambda: now)
+    row = service.db.conn().execute("SELECT * FROM bulletins").fetchone()
+    assert row["state"] == "error" and not bulletins.available(service, now)
+    issue = json.loads(row["detail"])["issue"]
+    assert "Smart Voices" in issue and "internal" not in issue
+
+
+def test_policy_or_revision_changed_during_recording(service):
+    service.settings.update({"radio_news_review": True})
+    p = radio.Presenter(service)
+    p.revision = lambda _: ("a" * 64, "test")
+    info = {}
+    checker = news_quality.Reviewer(p, info)
+    assert not news_quality.usable({"detail": "{}"}, service.settings)
+    checker.finish()
+    row = {"detail": json.dumps(info)}
+    assert news_quality.usable(row, service.settings)
+    p.revision = lambda _: ("b" * 64, "test")
+    with pytest.raises(radio.VoiceError):
+        checker.finish()
+    service.settings.update({"radio_news_match": 99})
+    assert not news_quality.usable(row, service.settings)
+
+
+def test_rejected_file_and_transcript_are_private(service, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from karaoke import server
+
+    service.settings.update({"radio_news": True, "radio_news_review": True})
+    app = server.create_app(service, start_pipeline=False)
+    guest = TestClient(app, base_url="http://localhost", client=("192.168.1.3", 98))
+    owner = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 98))
+    folder = service.radio_dir / "checks" / "news"
+    folder.mkdir(parents=True)
+    name = "a" * 64 + ".mp3"
+    (folder / name).write_bytes(b"test-mp3")
+    route = "/api/radio/quality/"
+    assert guest.get(route + name).status_code == 403
+    assert owner.get(route + name).content == b"test-mp3"
+    assert owner.get(route + "unused.mp3").status_code == 404
+    start, end, _ = next(bulletins.schedule(service.settings, int(bulletins.time.time())))
+    data = {"review": [{"preview": name, "heard": "private", "reason": "name"}]}
+    service.db.write(
+        "INSERT INTO bulletins VALUES(?,?,?,?,?,?)",
+        (start, end, "unverified", start, None, json.dumps(data)),
+    )
+    assert "private" not in guest.get("/api/radio/presenter").text
+    assert owner.get("/api/radio/presenter").json()["news"]["review"][0]["heard"] == "private"
+
+
+def test_local_inspection_handles_long_gaps_and_mismatched_revision(service, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from karaoke import media
+
+    monkeypatch.setattr(media, "ffmpeg_exe", lambda: "/test/ffmpeg")
+    p = radio.Presenter(service)
+    s = service.settings
+    monkeypatch.setattr(Path, "is_file", lambda self: True)
+    calls = []
+
+    def fake(cmd, **kwargs):
+        calls.append(cmd)
+        assert kwargs["check"] and kwargs["timeout"] == s["radio_voice_timeout"]
+        if cmd[1] == "persian-phones":
+            assert "--radio" in cmd and kwargs["input"] == f"{STORY}\n{STORY}\n"
+            out = (json.dumps({"revision": "a", "phones": ["j"]}) + "\n") * 2
+        else:
+            assert kwargs["env"]["HF_HUB_OFFLINE"] == "1" and STORY not in str(cmd)
+            out = json.dumps({"text": STORY, "gap_ms": s["radio_news_gap_ms"] + 1})
+        return subprocess.CompletedProcess(cmd, 0, stdout=out)
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    audio = np.ones(1600) * 0.1
+    assert news_quality.inspect_audio(STORY, audio, 16000, p, "a")["reason"] == "pause"
+    with pytest.raises(radio.VoiceError, match="changed"):
+        news_quality.inspect_audio(STORY, audio, 16000, p, "b")
+    assert len(calls) == 4

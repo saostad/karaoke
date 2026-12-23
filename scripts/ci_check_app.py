@@ -78,7 +78,10 @@ def tell(data: Path, code: Path, command: str) -> None:
 
 
 def running(data: Path, port: int, code: Path, expect_icon: bool) -> None:
-    for module in ("radio.py", "radio_checks.py", "config.py"):
+    for module in (
+        "radio.py", "radio_checks.py", "config.py",
+        "bulletins.py", "news_quality.py", "news_whisper.py",
+    ):
         installed = code / "karaoke" / module
         source = Path(__file__).resolve().parents[1] / "karaoke" / module
         if not installed.is_file() or installed.read_bytes() != source.read_bytes():

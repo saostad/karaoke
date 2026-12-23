@@ -515,6 +515,24 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_tail_fade_ms", "Fade into the presenter (ms)", 250, "int",
           "Starts after the last audible sound.", min=50, max=1000, group="Radio"),
     Field("radio_news", "Georgia news in Persian", False, "bool", group="Radio"),
+    Field("radio_news_review", "Check each news recording", False, "bool",
+          "Uses local Smart Voices and the installed Apple Whisper model. "
+          "Unverified stories stay off air.", group="Radio"),
+    Field("radio_news_vocabulary", "Persian news recognition vocabulary",
+          "رادیو، خبرهای محلی به وقت آتلانتا. شنبه، یکشنبه، دوشنبه، سه‌شنبه، "
+          "چهارشنبه، پنجشنبه و جمعه. "
+          "ساعت یک، دو، سه، چهار، پنج، شش، هفت، هشت، نه، ده، یازده، دوازده، "
+          "ربع، نیم، صبح، ظهر، بعدازظهر و شب.",
+          "text", "General vocabulary only. Do not include a story or its expected answer.",
+          group="Radio"),
+    Field("radio_news_match", "Minimum news reading match (%)", 85, "int",
+          min=1, max=100, group="Radio"),
+    Field("radio_news_name_match", "Minimum place name match (%)", 78, "int",
+          min=1, max=100, group="Radio"),
+    Field("radio_news_attempts", "Readings to try per news item", 3, "int",
+          min=1, max=3, group="Radio"),
+    Field("radio_news_gap_ms", "Longest pause within a news item (ms)", 1000, "int",
+          min=100, max=5000, group="Radio"),
     Field("radio_news_times", "News times in Atlanta", "hourly", "str",
           "Hourly or four times in order, e.g. 07:30, 12:30, 17:30, 20:30.", group="Radio"),
     Field("radio_news_repeats", "Reuse stories still confirmed by their sources", True, "bool",

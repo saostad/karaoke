@@ -331,7 +331,61 @@ def verify_mobile(apk, pin):
         )
 
 
-def phone(info, folder, pin):
+def trainer_files(files):
+    allowed = {"tools/voice/persian-readings.json",
+               "app/src/main/java/com/activetrainer/audio/CoachLineData.kt",
+               "app/src/main/java/com/activetrainer/audio/HandCoachLine.kt"}
+    return "tools/voice/persian-readings.json" in files and all(
+        name in allowed or re.fullmatch(r"app/src/main/assets/voice/fa/[a-zA-Z0-9_]+\.ogg", name)
+        for name in files
+    )
+
+
+def trainer(pin, folder):
+    """Refresh only changed Persian cues in the trusted local trainer checkout."""
+    project = "active-trainer"
+    repo = Path(CFG["projects"]) / project
+    if run("git", "status", "--porcelain", cwd=repo):
+        raise Waiting("Active Trainer has local edits. Retrying without changing them.")
+    require(run("git", "branch", "--show-current", cwd=repo) == "main",
+            "Check the Active Trainer branch")
+    head = run("git", "rev-parse", "HEAD", cwd=repo)
+    if api(project, "commits/main")["sha"] != head:
+        raise Waiting("Active Trainer main has moved. Sync the trusted checkout.")
+    receipt = folder / "coach.json"
+    key = {"source": head, "core": pin["core"]}
+    if not receipt.exists() or json.loads(receipt.read_bytes()) != key:
+        run(sys.executable, "tools/voice/refresh_persian.py", "--engine", APP / EXEC,
+            "--core", pin["core"], cwd=repo)
+        changes = run("git", "diff", "--name-only", cwd=repo).splitlines()
+        if changes:
+            require(trainer_files(changes), "Unexpected changes after coach synthesis")
+            run(sys.executable, "-m", "unittest", "discover", "-s", "tools/voice", cwd=repo)
+            run("./gradlew", "--no-daemon", "testDebugUnitTest", "lintDebug", "assembleRelease",
+                "-PunsignedRelease=true", cwd=repo)
+            require(run("git", "diff", "--name-only", cwd=repo).splitlines() == changes,
+                    "Active Trainer changed during verification")
+            run("git", "commit", "-m", "Refresh Persian coach readings for " + pin["tag"],
+                "--", *changes, cwd=repo)
+            run("git", "push", "origin", "HEAD:main", cwd=repo)
+            key["source"] = run("git", "rev-parse", "HEAD", cwd=repo)
+        save(receipt, key)
+    check(project, key["source"])
+    published = release(project)
+    if published["target_commitish"] != key["source"]:
+        raise Waiting("Waiting for the Active Trainer release")
+    apk = download(published, "active-trainer-" + published["tag_name"] + ".apk", folder)
+    cert = run(Path(CFG["build_tools"]) / "apksigner", "verify", "--print-certs", apk)
+    require("certificate SHA-256 digest: " + CFG["trainer_signer"] in cert,
+            "Check Active Trainer signing identity")
+    with zipfile.ZipFile(apk) as package:
+        for file in (repo / "app/src/main/assets/voice/fa").glob("*.ogg"):
+            require(package.read("assets/voice/fa/" + file.name) == file.read_bytes(),
+                    "Active Trainer contains an outdated Persian cue")
+    return apk
+
+
+def phone(info, folder, pin, coach=None):
     apk = download(info, "readly-" + info["tag_name"] + ".apk", folder)
     verify_mobile(apk, pin)
     sdk = Path(CFG["build_tools"])
@@ -349,6 +403,10 @@ def phone(info, folder, pin):
         adb = ["adb", "-s", line.split()[0]]
         if run(*adb, "shell", "getprop", "ro.serialno") != CFG["phone"]:
             continue
+        if coach and "package:com.activetrainer" in run(
+            *adb, "shell", "pm", "list", "packages", "com.activetrainer"
+        ).splitlines():
+            targets.append((coach, "com.activetrainer"))
         for package, name in targets:
             badging = run(sdk / "aapt", "dump", "badging", package).splitlines()[0]
             require(badging.startswith(f"package: name='{name}'"), "Unexpected package")
@@ -391,8 +449,13 @@ def sync(state):
                     json.loads(apk.read("assets/dorna.json"))["core"] == pin["core"],
                     "Karaoke app speech revision mismatch",
                 )
+    coach = None
+    if CFG.get("trainer_signer") and version(pin["tag"]) >= version(CFG["trainer_min"]):
+        state["step"] = "Refresh and verify Active Trainer"
+        coach = trainer(pin, folder)
+        state["trainer"] = coach.name
     state["step"] = "Verify and install phone updates"
-    phone(mobile, folder, pin)
+    phone(mobile, folder, pin, coach)
     state.update(step="Complete", status="ready")
 
 

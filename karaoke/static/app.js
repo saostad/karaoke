@@ -9160,6 +9160,8 @@ async function viewSettings(query = "") {
       const p = await api("/api/radio/presenter");
       if (!alive) return;
       const speaking = p.state === "speaking";
+      radioPoll = setTimeout(radioRefresh, speaking ? 2000 : 10000);
+      if (radioBox.querySelector("[data-news-review][open]")) return;
       radioBox.innerHTML = p.state === "error" ? `<div class="notice err ai-card">The presenter can't speak: ${esc(p.error)} ${p.done} of ${p.total} sentences are ready.</div>`
         : speaking ? `<div class="card ai-card"><strong>${p.updating ? "Updating Persian pronunciations…" : "Speaking the presenter's sentences…"}</strong><div class="ai-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></div><div class="muted small">${p.done} of ${p.total}</div></div>`
         : p.state === "ready" ? `<div class="card ai-card"><strong>The presenter is ready.</strong> <span class="muted small">${p.done} sentences${p.model ? " · " + esc(p.model) : ""}</span>${p.echo_warning ? `<div class="notice err">Dorna echo unavailable for an unmatched voice. Using the original recording. Check the Persian voice and match setting.</div>` : ""}${p.skipped ? `<div class="notice err">${p.skipped} sentences skipped. Check Smart Voices.</div>` : ""}</div>` : "";
@@ -9167,14 +9169,23 @@ async function viewSettings(query = "") {
         const a = p.news;
         const description = { scheduled: "Scheduled", checking: "Checking sources…", speaking: "Recording…",
           ready: "Ready", empty: "No new eligible stories. Regular music break.", short: "Too little verified material. Regular music break.",
-          error: "News unavailable. Check Smart Voices. Retrying automatically." }[a.state];
+          unverified: "Unverified audio withheld. Regular music break.",
+          error: a.issue || "News unavailable. Check Smart Voices. Retrying automatically." }[a.state];
         const time = new Date(a.start * 1000).toLocaleString([], { timeZone: "America/New_York", dateStyle: "short", timeStyle: "short" });
         radioBox.insertAdjacentHTML("beforeend", `<div class="card ai-card"><strong>Georgia news · ${esc(time)} ET</strong>
           <div>${esc(description)} ${a.seconds ? " · " + a.seconds + "s" : ""}${a.model ? " · Smart Voices · " + esc(a.model) : ""}</div>
+          ${a.checks?.length ? `<div class="muted small">${a.checks.length} checked · ${a.checks.filter(c => c.cached).length} reused · ${esc(a.recognition)}</div>` : ""}
+          ${a.withheld && !a.review ? `<div class="notice">${a.withheld} withheld · Review on the radio computer or a paired phone</div>` : ""}
+          ${a.review?.length ? `<details class="notice" data-news-review>
+            <summary>Radio quality review · ${a.review.length} withheld${a.review_start ? " · " + esc(new Date(a.review_start * 1000).toLocaleString()) : ""}</summary>
+            ${a.review.map(r => `<div><strong>${esc(({time: "Check date or time", name: "Check place name", speech: "Reading mismatch", pause: "Long pause", repeated: "Repeated word", unreadable: "Unclear voice"})[r.reason] || "Unverified")}</strong>
+              <div dir="rtl" lang="fa">${esc(r.text)}</div>
+              ${r.heard ? `<div class="muted small" dir="rtl" lang="fa">بازخوانی خودکار · ${esc(r.heard)}</div>` : ""}
+              ${r.preview ? `<audio aria-label="Withheld reading" style="max-width:100%" controls preload="none" src="/api/radio/quality/${encodeURIComponent(r.preview)}"></audio>` : ""}</div>`).join("")}
+          </details>` : ""}
           ${a.skipped?.length ? `<div class="notice err">Sources unavailable · ${esc(a.skipped.join(", "))}</div>` : ""}
           ${a.items?.map(i => `<div dir="rtl" lang="fa">${esc(i.text)} <a dir="ltr" href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.source)}</a></div>`).join("") || ""}</div>`);
       }
-      radioPoll = setTimeout(radioRefresh, speaking ? 2000 : 10000);
     } catch (e) { report(e, "Could not check the radio presenter"); }
   }
   if (radioBox) radioRefresh();

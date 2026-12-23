@@ -93,3 +93,28 @@ def test_stable_archive_is_append_only(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="archive"):
         agent.archive(bundle, sha)
     assert uploads == [b"android"]
+
+
+def test_trainer_changes_are_only_generated_persian_assets():
+    assert agent.trainer_files(["app/src/main/assets/voice/fa/workout_go.ogg",
+                                "tools/voice/persian-readings.json",
+                                "app/src/main/java/com/activetrainer/audio/CoachLineData.kt"])
+    for other in ("app/src/main/assets/voice/en/workout_go.ogg", "secrets.txt",
+                  "tools/voice/build_coach_voice.py", "app/src/main/assets/voice/fa/../../x.ogg"):
+        assert not agent.trainer_files(["tools/voice/persian-readings.json", other])
+
+
+def test_trainer_sync_does_not_touch_unfinished_work(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "CFG", {"projects": str(tmp_path)}, raising=False)
+    calls = []
+
+    def command(*args, **kwargs):
+        calls.append(args)
+        if args == ("git", "status", "--porcelain"):
+            return " M another-file"
+        pytest.fail(str(args))
+
+    monkeypatch.setattr(agent, "run", command)
+    with pytest.raises(agent.Waiting, match="local edits"):
+        agent.trainer({"core": "new"}, tmp_path)
+    assert len(calls) == 1

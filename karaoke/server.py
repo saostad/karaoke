@@ -9,6 +9,7 @@ import io
 import ipaddress
 import json
 import logging
+import re
 import socket
 import threading
 from contextlib import asynccontextmanager
@@ -303,13 +304,14 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         return often_asked(req, radio.manifest(svc))
 
     @app.get("/api/radio/presenter")
-    def radio_presenter():
+    def radio_presenter(req: Request):
         """How far speaking everything beforehand is: {state, done, total, error}."""
-        return presenter.status | {"news": bulletins.status(svc)}
+        news = bulletins.status(svc, include_review=can_review(req, phone=True))
+        return private(presenter.status | {"news": news})
 
     review_cookie = "karaoke_voice_review"
 
-    def studio(req: Request, *, phone: bool = False, pairing: bool = False) -> None:
+    def can_review(req: Request, *, phone: bool = False, pairing: bool = False) -> bool:
         hosts = {"127.0.0.1", "::1", "localhost"}
         host, client = req.url.hostname, req.client.host if req.client else None
         local = client in hosts and host in hosts
@@ -317,9 +319,9 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         if client and host and not local and (pairing or phone):
             try:
                 addresses = (ipaddress.ip_address(client), ipaddress.ip_address(host))
-            except ValueError as exc:
-                log.warning("Voice inbox requires a local network address")
-                raise ServiceError("Use the home server address to review messages.", 403) from exc
+            except ValueError:
+                log.warning("Voice review requires a local network address")
+                return False
             home = all(
                 ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_reserved)
                 for ip in addresses
@@ -327,14 +329,30 @@ def create_app(service: Service | None = None, start_pipeline: bool = True,
         allowed = local or (home and (pairing or (phone and review.allows(
             req.cookies.get(review_cookie)
         ))))
-        if (not allowed
-                or req.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none")
-                or (req.method != "GET" and req.headers.get("X-Radio-Studio") != "1")):
+        return (
+            allowed
+            and req.headers.get("sec-fetch-site", "same-origin") in ("same-origin", "none")
+            and (req.method == "GET" or req.headers.get("X-Radio-Studio") == "1")
+        )
+
+    def studio(req: Request, *, phone: bool = False, pairing: bool = False) -> None:
+        if not can_review(req, phone=phone, pairing=pairing):
             log.warning("Remote voice inbox access refused")
             raise ServiceError("Open Voice inbox on the radio computer or pair this phone.", 403)
 
     def private(data: dict) -> JSONResponse:
         return JSONResponse(data, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/radio/quality/{name}")
+    def news_preview(req: Request, name: str):
+        studio(req, phone=True)
+        if not re.fullmatch(r"[0-9a-f]{64}\.mp3", name):
+            raise ServiceError("Invalid news preview.", 404)
+        path = svc.radio_dir / "checks" / "news" / name
+        if not path.is_file():
+            raise ServiceError("This preview has expired.", 404)
+        return FileResponse(path, media_type="audio/mpeg",
+                            headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/radio/inbox/mobile")
     def phone_inbox(req: Request):

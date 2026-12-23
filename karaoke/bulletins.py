@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, radio
+from . import georgia, news_quality, radio
 
 if TYPE_CHECKING:
     from .service import Service
@@ -72,20 +72,35 @@ def available(svc: Service, now: int) -> list[dict[str, Any]]:
         }
         for r in rows
         if r["start"] in windows
+        and news_quality.usable(r, svc.settings)
         and not has_transport(r["detail"])
         and (svc.radio_dir / r["clip"]).is_file()
     ]
 
 
-def status(svc: Service) -> dict[str, Any] | None:
+def status(svc: Service, *, include_review: bool = False) -> dict[str, Any] | None:
     if not svc.settings["radio_news"] or not svc.settings["radio_on"]:
         return None
     now = int(time.time())
     start, _, _ = next(schedule(svc.settings, now))
     row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
+    result = {"start": start, "state": "scheduled"}
     if row and not has_transport(row["detail"]):
-        return {"start": start, "state": row["state"], **json.loads(row["detail"])}
-    return {"start": start, "state": "scheduled"}
+        if row["state"] != "ready" or news_quality.usable(row, svc.settings):
+            result.update(json.loads(row["detail"]), state=row["state"])
+    result["withheld"] = len(result.get("review", []))
+    if not include_review:
+        result.pop("review", None)
+        result.pop("draft", None)
+    elif svc.settings["radio_news_review"] and not result.get("review"):
+        prior = svc.db.conn().execute(
+            "SELECT start, detail FROM bulletins WHERE start<? AND start>=? "
+            "AND json_array_length(detail, '$.review')>0 ORDER BY start DESC LIMIT 1",
+            (start, now - svc.settings["radio_news_history"] * 86400),
+        ).fetchone()
+        if prior:
+            result.update(review=json.loads(prior["detail"])["review"], review_start=prior["start"])
+    return result
 
 
 def introduction(at: datetime, station: str) -> str:
@@ -219,8 +234,19 @@ def produce(
         bye = "این بود خبرهای این ساعتِ جورجیا. برمی‌گردیم به موسیقی."
         details.update(opening=hello, closing=bye)
         update("speaking")
-        lead, rate = speak(p, hello)
-        tail, tail_rate = speak(p, bye)
+        reviewer = news_quality.Reviewer(p, details) if s["radio_news_review"] else None
+
+        def take(text):
+            return reviewer.take(text) if reviewer else speak(p, text)
+
+        greeting = take(hello)
+        closing = take(bye)
+        if greeting is None or closing is None:
+            log.warning("News framing failed review, regular break", extra={"fallback": True})
+            update("unverified")
+            return
+        lead, rate = greeting
+        tail, tail_rate = closing
         if rate != tail_rate:
             raise ValueError("Voice changed")
         seconds = (len(lead) + len(tail)) / rate + s["radio_news_pause"]
@@ -231,7 +257,12 @@ def produce(
                 continue
             details["draft"] = asdict(story)
             update("speaking")
-            chunk, hz = speak(p, story.text)
+            if int(clock()) >= end:
+                break
+            item = take(story.text)
+            if item is None:
+                continue
+            chunk, hz = item
             if hz != rate:
                 raise ValueError("Voice changed")
             total = seconds + len(chunk) / rate + s["radio_news_pause"]
@@ -254,6 +285,8 @@ def produce(
             update("short")
             return
         text = "\n".join([hello, *(x["text"] for x in details["items"]), bye])
+        if reviewer:
+            reviewer.finish()
         clip = save(p, [*parts, tail], rate, text)
         details["seconds"] = round(seconds, 1)
         update("ready", clip)
@@ -262,6 +295,8 @@ def produce(
             "News preparation failed, retrying before expiry",
             extra={"cause": type(exc).__name__, "fallback": True, "slot": slot},
         )
+        details["issue"] = ("Check the local Whisper model and Smart Voices on the server."
+                            if s["radio_news_review"] else "Check Smart Voices and the news feeds.")
         update("error")
 
 
@@ -279,7 +314,8 @@ def tick(
             continue
         row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
         if row and not has_transport(row["detail"]):
-            if row["state"] == "ready" and (svc.radio_dir / row["clip"]).is_file():
+            if (row["state"] == "ready" and news_quality.usable(row, s)
+                    and (svc.radio_dir / row["clip"]).is_file()):
                 continue
             if now - row["checked"] < s["radio_news_retry"] * 60:
                 continue
