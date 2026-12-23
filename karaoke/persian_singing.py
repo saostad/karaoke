@@ -570,7 +570,7 @@ def rerank(row, selected, quick, matrix, vocab, method):
 
 @lru_cache(maxsize=1)
 def settings():
-    doc = json.loads(Path(__file__).with_name("persian_selector.json").read_text())
+    doc = json.loads(Path(__file__).with_name("persian_selector.json").read_bytes())
     if (doc["version"], doc["model"], doc["taraneh"], doc["acoustic"]) != (1, GIVIA, TARANEH, CTC):
         raise ValueError("Unexpected selector file")
     return doc, Frozen(doc["efficient"]), Frozen(doc["fast"])
