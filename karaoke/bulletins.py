@@ -320,3 +320,7 @@ def tick(
             if now - row["checked"] < s["radio_news_retry"] * 60:
                 continue
         produce(p, now, start, end, slot, collect, clock)
+        # An engine update can take minutes to record the remaining station clips.
+        # Expose verified news or withdraw a failed edition before that work begins.
+        if s["radio_news_review"]:
+            svc.radio_mark = radio.mark(svc)

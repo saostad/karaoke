@@ -90,6 +90,7 @@ def test_suspect_stories_are_retried_then_replaced_without_waiting_for_approval(
     assert len(set(t for t in called if "شمع" in t)) == 2
     assert any(issue["reason"] == "time" for issue in detail["review"])
     assert len(bulletins.available(svc, start)) == 1
+    assert svc.radio_mark  # Web publication can start while other clips are regenerating.
     assert all("شمع" not in x["text"] for x in detail["items"])
 
 

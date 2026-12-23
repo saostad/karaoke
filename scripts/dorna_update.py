@@ -341,17 +341,38 @@ def trainer_files(files):
     )
 
 
-def trainer(pin, folder):
-    """Refresh only changed Persian cues in the trusted local trainer checkout."""
+def trainer_head(repo):
+    """Follow a published main branch without discarding edits or local commits."""
     project = "active-trainer"
-    repo = Path(CFG["projects"]) / project
     if run("git", "status", "--porcelain", cwd=repo):
         raise Waiting("Active Trainer has local edits. Retrying without changing them.")
     require(run("git", "branch", "--show-current", cwd=repo) == "main",
             "Check the Active Trainer branch")
     head = run("git", "rev-parse", "HEAD", cwd=repo)
-    if api(project, "commits/main")["sha"] != head:
-        raise Waiting("Active Trainer main has moved. Sync the trusted checkout.")
+    target = api(project, "commits/main")["sha"]
+    if head == target:
+        return head
+    if release(project)["target_commitish"] != target:
+        raise Waiting("Waiting for the Active Trainer release before refreshing recordings.")
+    run("git", "fetch", "--no-tags", "origin", "main", cwd=repo)
+    if run("git", "rev-parse", "FETCH_HEAD", cwd=repo) != target:
+        raise Waiting("Active Trainer changed during the check. Retrying.")
+    if run("git", "rev-list", "--count", target + "..HEAD", cwd=repo) != "0":
+        raise Waiting("Active Trainer branches diverged. Local commits were preserved.")
+    if (run("git", "status", "--porcelain", cwd=repo)
+            or run("git", "branch", "--show-current", cwd=repo) != "main"):
+        raise Waiting("Active Trainer is being edited. Retrying.")
+    run("git", "merge", "--ff-only", target, cwd=repo)
+    require(run("git", "rev-parse", "HEAD", cwd=repo) == target,
+            "Check Active Trainer checkout after update")
+    return target
+
+
+def trainer(pin, folder):
+    """Refresh only changed Persian cues in the trusted local trainer checkout."""
+    project = "active-trainer"
+    repo = Path(CFG["projects"]) / project
+    head = trainer_head(repo)
     receipt = folder / "coach.json"
     key = {"source": head, "core": pin["core"]}
     if not receipt.exists() or json.loads(receipt.read_bytes()) != key:

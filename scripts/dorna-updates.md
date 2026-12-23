@@ -52,7 +52,9 @@ Its local `settings.json` contains the following required keys.
 When Active Trainer is configured, the agent compares each Persian cue with its
 previous reading using the shipped Smart Voices dictionary. It re-records changed
 cues, runs the Android build, lint and unit tests, and publishes only generated
-files from a clean, up-to-date `active-trainer` checkout. It verifies the signed
+files from a clean `active-trainer` checkout. It follows the published main branch by
+fast-forward after the release checks pass. Local edits and divergent commits
+pause this step until the checkout is clean. It verifies the signed
 release against the local recordings. Only a paired phone with Active Trainer
 already installed receives a coach update. Private dictionaries stay on the device.
 

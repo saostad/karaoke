@@ -118,3 +118,47 @@ def test_trainer_sync_does_not_touch_unfinished_work(monkeypatch, tmp_path):
     with pytest.raises(agent.Waiting, match="local edits"):
         agent.trainer({"core": "new"}, tmp_path)
     assert len(calls) == 1
+
+
+def test_trainer_accepts_only_verified_fast_forwards(tmp_path, monkeypatch):
+    old, new = "a" * 40, "b" * 40
+    cmds = []
+    head = old
+    pending = True
+    ahead = "0"
+
+    def command(*cmd, **kwargs):
+        nonlocal head
+        assert kwargs["cwd"] == tmp_path
+        cmds.append(cmd)
+        if cmd == ("git", "merge", "--ff-only", new):
+            head = new
+            return ""
+        allowed = {
+            ("git", "status", "--porcelain"): "",
+            ("git", "branch", "--show-current"): "main",
+            ("git", "rev-parse", "HEAD"): head,
+            ("git", "fetch", "--no-tags", "origin", "main"): "",
+            ("git", "rev-parse", "FETCH_HEAD"): new,
+            ("git", "rev-list", "--count", new + "..HEAD"): ahead,
+        }
+        return allowed[cmd]
+
+    def verified(project):
+        assert project == "active-trainer"
+        return {"target_commitish": old if pending else new}
+
+    monkeypatch.setattr(agent, "run", command)
+    monkeypatch.setattr(agent, "api", lambda repo, url: {"sha": new})
+    monkeypatch.setattr(agent, "release", verified)
+    with pytest.raises(agent.Waiting, match="release"):
+        agent.trainer_head(tmp_path)
+    assert not any("fetch" in args for args in cmds)
+    pending = False
+    ahead = "1"
+    with pytest.raises(agent.Waiting, match="diverged"):
+        agent.trainer_head(tmp_path)
+    assert not any("merge" in args for args in cmds)
+    ahead = "0"
+    assert agent.trainer_head(tmp_path) == new and head == new
+    assert sum("merge" in args for args in cmds) == 1
