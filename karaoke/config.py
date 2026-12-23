@@ -496,6 +496,18 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_schedule", "Local hour and music energy", "05=90, 11=55, 14=75, 18=40, 21=10",
           "str", "Morning, noon, afternoon, evening and night in order. Each pair gives the "
           "start hour (0–23) and energy (0 for calm to 100 for lively).", group="Radio"),
+    Field("radio_duplicate_match", "Recording match (%)", 98, "int",
+          "Use one copy in radio when both stems follow the same pattern. "
+          "Library files and playlists stay unchanged.", min=1, max=100, group="Radio"),
+    Field("radio_duplicate_min_seconds", "Minimum recording length to compare (s)", 30, "int",
+          "Short clips can have similar levels even when they sound different.",
+          min=2, max=300, group="Radio"),
+    Field("radio_duplicate_seconds", "Recording duration tolerance (s)", 2, "float",
+          "Compare copies whose lengths differ by at most this much.",
+          min=0, max=60, group="Radio"),
+    Field("radio_repeat_gap", "Recent recordings to play last", 10, "int",
+          "Play other eligible songs first, even after changing programmes.",
+          min=0, max=20, group="Radio"),
     Field("radio_pool_percent", "Minimum library share per period (%)", 25, "int",
           "Larger selections add variety. At 100% every song is eligible all day.",
           min=1, max=100, group="Radio"),

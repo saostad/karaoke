@@ -18,10 +18,16 @@ export function radioSlot(radio, hour = new Date().getHours()) {
   return slots.reduce((current, slot) => hour >= slot.hour ? slot : current, slots[slots.length - 1]);
 }
 
-export function radioPool(slot, songs) {
-  if (!slot?.ids.length) return [];
-  const ids = new Set(slot.ids);
-  return songs.filter(s => ids.has(s.id));
+export function radioPool(slot, songs, whole = false) {
+  const ids = new Set(slot?.ids), copies = slot?.copies || {};
+  const unique = new Map();
+  for (const song of songs) {
+    const key = copies[song.id] || song.id;
+    if (!whole && !ids.has(key)) continue;
+    // A filtered or offline collection may have only the secondary file.
+    if (!unique.has(key) || song.id === key) unique.set(key, song);
+  }
+  return [...unique.values()];
 }
 
 // Both stems follow one smoothstep envelope. The audio clock finishes the

@@ -644,14 +644,65 @@ def _quiet_tail(data: bytes, duration: float, minimum: float, db: int,
     return [start, end]
 
 
+class Recording(NamedTuple):
+    duration: float
+    levels: np.ndarray
+
+
+def recording(data: bytes) -> Recording:
+    """Use the same validated levels as music_spans, retaining both stems separately."""
+    from .visuals import HEADER
+
+    _, fps, bands, frames = HEADER.unpack_from(data)
+    raw = np.frombuffer(data, np.uint8, 2 * frames * bands, HEADER.size)
+    seconds = frames // fps
+    stems = raw.reshape(2, frames, bands)[:, :seconds * fps]
+    energy = stems.reshape(2, seconds, fps, bands).mean(axis=2, dtype=np.float32)
+    if seconds:
+        energy -= energy.mean(axis=1, keepdims=True)
+    return Recording(frames / fps, np.ascontiguousarray(energy.transpose(1, 0, 2)))
+
+
+def recording_copies(records: dict[str, Recording], rows: dict, settings: Any) -> dict[str, str]:
+    """Compare close durations only. Group against one representative, never a chain."""
+    tolerance = settings["radio_duplicate_seconds"]
+    minimum = settings["radio_duplicate_match"] / 100
+    def priority(sid):
+        return not bool((rows.get(sid, {}).get("artist") or "").strip()), sid
+
+    # Prefer credited recordings. Only previously selected originals enter the index.
+    originals: dict[int, list[str]] = {}
+    copies = {}
+    for sid in sorted(records, key=priority):
+        duration, levels = records[sid]
+        if len(levels) < settings["radio_duplicate_min_seconds"]:
+            continue
+        for sec in range(int(duration - tolerance), int(duration + tolerance) + 1):
+            for other in originals.get(sec, ()):
+                length, match = records[other]
+                if abs(duration - length) > tolerance or levels.shape[2] != match.shape[2]:
+                    continue
+                n = min(len(levels), len(match))
+                a, b = levels[:n].ravel(), match[:n].ravel()
+                scale = np.linalg.norm(a) * np.linalg.norm(b)
+                if scale and (np.array_equal(a, b) or np.dot(a, b) >= minimum * scale):
+                    copies[sid] = other
+                    break
+            if sid in copies:
+                break
+        if sid not in copies:
+            originals.setdefault(int(duration), []).append(sid)
+    return copies
+
+
 @cache
 def _spans(path: Path, stamp: tuple[int, int, int], percent: int, target: float,
            length: float, window: int, quiet: int, duration: float, minimum: float,
-           db: int, fade_ms: int) -> tuple[list[list[int]], list[int] | None]:
+           db: int, fade_ms: int) -> tuple[list[list[int]], list[int] | None, Recording]:
     data = path.read_bytes()
     music = music_spans(data, percent)
     edit = song_fade(data, target, length, window, quiet, percent) if target else None
-    return music, edit or _quiet_tail(data, duration, minimum, db, fade_ms)
+    return music, edit or _quiet_tail(data, duration, minimum, db, fade_ms), recording(data)
 
 
 def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, Any]]:
@@ -709,6 +760,8 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
             return {k: x for k, x in v.items() if x in have}
         return [x for x in v if x in have]
 
+    records = {}
+
     def ready(sid: str, song: dict[str, Any]) -> dict[str, Any]:
         info = {k: v for k, v in song.items() if k == "lang" or k != "stories" and v in have}
         if items := [x for x in song.get("stories", []) if x["clip"] in have]:
@@ -718,7 +771,7 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
             try:
                 stat = levels.stat()
                 stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-                info["music"], fade = _spans(
+                info["music"], fade, records[sid] = _spans(
                     levels, stamp, s["radio_music_threshold"], s["radio_song_seconds"] +
                     starts.get(sid, 0), s["radio_song_fade_seconds"],
                     s["radio_fade_search_seconds"], s["radio_vocal_quiet_percent"],
@@ -733,6 +786,10 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         return info
 
     songs = {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids}
+    copies = recording_copies({k: v for k, v in records.items() if k in moods}, rows, s)
+    slots = schedule(s, {k: v for k, v in moods.items() if k not in copies})
+    for slot in slots:
+        slot.update(copies=copies, repeatGap=s["radio_repeat_gap"])
     # A script edit can change filenames without changing the engine revision.
     # Serve the last complete greetings until their replacements pass review.
     checked = svc.radio_dir / "checks" / "on-air.json"
@@ -740,7 +797,7 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         p.langs["fa"].update(json.loads(checked.read_text("utf-8")))
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
-        "schedule": schedule(svc.settings, moods),
+        "schedule": slots,
         "fades": fades,
         "segments": segments(svc),
         "contact": listeners.contact(svc),

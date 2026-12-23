@@ -61,9 +61,13 @@ object CarDj {
         excludeIds: Set<String> = emptySet(),
         includeSeed: Boolean = true,
         random: Random = Random.Default,
+        rotation: RadioSlot? = null,
     ): List<Kept> {
         val recentSet = recentIds.toSet()
-        val pool = all.filter { it.id != seed.id && it.id !in excludeIds }.toMutableList()
+        fun key(id: String) = rotation?.recording(id) ?: id
+        val ranks = rotation?.recentRanks(recentIds).orEmpty()
+        val excluded = (excludeIds + seed.id).map(::key).toSet()
+        val pool = all.filter { key(it.id) !in excluded }.toMutableList()
         val result = mutableListOf<Kept>()
         if (includeSeed) result += seed
         val recentArtists = ArrayDeque<String>()
@@ -86,7 +90,13 @@ object CarDj {
                 idx to score
             }.sortedBy { it.second }
 
-            val top = scored.take(min(kLimit, scored.size))
+            // Only use a recent recording once there are no fresh choices.
+            val eligible = if (ranks.isEmpty()) scored else {
+                fun rank(i: Int) = ranks[key(pool[i].id)] ?: 0
+                val first = scored.minOf { rank(it.first) }
+                scored.filter { rank(it.first) == first }
+            }
+            val top = eligible.take(min(kLimit, eligible.size))
             val pickedIdx = weightedPick(top, random)
             val next = pool.removeAt(pickedIdx)
             result += next

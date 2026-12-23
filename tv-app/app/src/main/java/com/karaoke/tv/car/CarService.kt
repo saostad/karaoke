@@ -358,7 +358,7 @@ class CarService : MediaLibraryService() {
         val seed = all.firstOrNull { it.id == curId } ?: return
         val pool = if (radio.on) radio.songs(all) else all
         val upcoming = CarDj.djQueue(seed, pool, recentIds(), count = djQueueSize,
-            topK = djTopK, artistGap = djArtistGap, includeSeed = false)
+            topK = djTopK, artistGap = djArtistGap, includeSeed = false, rotation = radio.rotation)
         if (curIdx + 1 < p.mediaItemCount) p.removeMediaItems(curIdx + 1, p.mediaItemCount)
         if (upcoming.isNotEmpty()) p.addMediaItems(upcoming.map { item(it) })
     }
@@ -374,8 +374,8 @@ class CarService : MediaLibraryService() {
         val already = (maxOf(0, p.currentMediaItemIndex - 10) until p.mediaItemCount)
             .map { p.getMediaItemAt(it).mediaId }.toSet()
         val more = CarDj.djQueue(seed, all, recentIds(), count = djQueueSize,
-            topK = djTopK, artistGap = djArtistGap, excludeIds = already, includeSeed = false)
-            .ifEmpty { CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap, includeSeed = false) }
+            topK = djTopK, artistGap = djArtistGap, excludeIds = already, includeSeed = false, rotation = radio.rotation)
+            .ifEmpty { CarDj.djQueue(seed, all, recentIds(), count = djQueueSize, topK = djTopK, artistGap = djArtistGap, includeSeed = false, rotation = radio.rotation) }
         if (more.isNotEmpty()) p.addMediaItems(more.map { item(it) })
     }
 
@@ -718,8 +718,10 @@ class CarService : MediaLibraryService() {
                     radioOn()
                     val pool = radio.songs(all)
                     val recent = recentIds()
-                    val seed = pool.filter { it.id !in recent }.randomOrNull() ?: pool.random()
-                    CarDj.djQueue(seed, pool, recent, count = djQueueSize, topK = djTopK, artistGap = djArtistGap)
+                    val seed = radio.rotation?.seed(pool, recent)
+                        ?: pool.filter { it.id !in recent }.randomOrNull() ?: pool.random()
+                    CarDj.djQueue(seed, pool, recent, count = djQueueSize, topK = djTopK,
+                        artistGap = djArtistGap, rotation = radio.rotation)
                 }
                 id == CarBrowse.ACTION_DJ -> {
                     djMode = true

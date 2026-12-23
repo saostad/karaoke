@@ -97,6 +97,7 @@ class CarRadio(
     private val heard = mutableSetOf<String>()
     private var schedule = emptyList<RadioSlot>()
     private var slot: RadioSlot? = null
+    val rotation: RadioSlot? get() = if (on) slot else null
     private var greeted: String? = null
     private var fade: SongFade? = null
     private var beforeFade: Float? = null
@@ -197,10 +198,12 @@ class CarRadio(
     fun songs(all: List<Kept>): List<Kept> {
         val current = slot ?: return all
         val pool = current.pool(all)
-        if (pool.size >= 2 || pool.size == all.size) return pool
+        if (pool.size >= 2) return pool
+        val unique = current.pool(all, whole = true)
+        if (pool.size == unique.size) return pool
         Log.w(LOG, "Too few scheduled songs, using the library (fallback=true, part=${current.part})")
         tell("Too few songs for this time of day. Mixing the full library.")
-        return all
+        return unique
     }
 
     fun stop() {

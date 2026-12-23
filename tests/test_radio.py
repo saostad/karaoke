@@ -1272,3 +1272,70 @@ def test_dorna_echo_uses_a_separate_take_and_reuses_it_at_other_levels(service):
         assert quiet != new and quieter.takes[quiet] == after.takes[new]
     assert before.langs["fa"]["time"] == after.langs["fa"]["time"]
     assert before.langs["en"] == after.langs["en"]
+
+
+def test_same_recording_has_one_radio_place_without_removing_library_copies(quick):
+    from karaoke.visuals import HEADER, MAGIC
+
+    rng = np.random.default_rng(123)
+    audio = rng.integers(2, 250, size=(2, 600, 4), dtype=np.uint8)
+    for sid, title, who, levels in (
+        ("a", "ترمه و اطلس", None, audio),
+        ("b", "Termeh va Atlas", "Moein", audio + 1),
+        ("c", "ترمه و اطلس", "Moein", audio[:, ::-1]),
+    ):
+        add(quick, sid, title, who)
+        folder = quick.song_dir(sid)
+        folder.mkdir(exist_ok=True, parents=True)
+        (folder / "levels.bin").write_bytes(HEADER.pack(MAGIC, 10, 4, 600) + levels.tobytes())
+    moods = {k: {"e": 1, "r": 2, "t": 3} for k in "abc"}
+    m = radio.manifest(quick, moods=moods)
+    assert all(set(slot["ids"]) == {"b", "c"} for slot in m["schedule"])
+    assert m["schedule"][0]["copies"] == {"a": "b"}
+    quick.settings.update({"radio_duplicate_min_seconds": 61})
+    ungrouped = radio.manifest(quick, moods=moods)
+    assert {sid for slot in ungrouped["schedule"] for sid in slot["ids"]} == set("abc")
+    assert set("abc") <= set(m["songs"])
+    assert set("abc") <= {row["id"] for row in quick.db.songs()}
+    subset = radio.manifest(quick, {"a", "c"}, moods={k: moods[k] for k in "ac"})
+    assert set(subset["schedule"][0]["ids"]) == {"a", "c"}
+    assert js("""
+      const slot = data.slot;
+      const library = ["a","b","c"].map(id=>({id}));
+      return [radio.radioPool(slot,library), radio.radioPool(slot,[library[0]])]
+          .map(list => list.map(s=>s.id).sort());
+    """, slot=m["schedule"][0]) == [["b", "c"], ["a"]]
+
+
+def test_radio_defers_recent_recordings_even_on_a_slot_change_or_filtered_restart():
+    app = (STATIC / "app.js").read_text("utf-8")
+    mix = app[app.index("let mixing ="):app.index("function startMix(")]
+    result = js("""
+      const {radioPool, radioSlot} = radio;
+      const {djQueue} = await import(data.home);
+      const TV = false, PHONE_APP = true, activePlayer = null, recentIds = () => ["other","b"];
+      const values = {dj_variety: 2, dj_artist_gap: 1};
+      const getSettings = async () => ({values}), radioOn = () => true;
+      const session = {}, sessionSet = (key,value) => session[key] = value;
+      const sessionGet = key => session[key] ?? null;
+      let orderRevision = 0, order;
+      const saveOrder = ids => {order = ids; orderRevision++;};
+      const startMix = songs => saveOrder(songs.map(s => s.id));
+      const songs = ["other","a","b","c","d"].map(id=>({id,status:"ready"}));
+      const moods = Object.fromEntries(songs.map(({id}) =>
+        [id,{e:50,t:90,r:50,p:50,h:50,b:50,v:50}]));
+      const slot = {hour:0,part:"morning",ids:["a","b","c","d"],copies:{other:"a"},repeatGap:2};
+      const station = {schedule:[slot]};
+      const api = async path => path === "/api/radio" ? station : {songs,moods};
+      const report = e => {throw e;};
+      """ + mix + """
+      await playMix("radio", songs, songs);
+      const first = [order.slice(0,2).sort(), order.slice(2)];
+      slot.part = "noon";
+      await tuneRadio("other",station,values);
+      const next = [order[0],order.slice(1,3).sort(),order.slice(3)];
+      const toast = () => {};
+      const fallback = scheduledSongs({...slot,ids:["x"]}, songs);
+      return [first,next,fallback.map(x=>x.id).sort()];
+    """, home=(STATIC / "home.js").as_uri())
+    assert result == [[["c", "d"], ["b", "a"]], ["other", ["c", "d"], ["b"]], list("abcd")]

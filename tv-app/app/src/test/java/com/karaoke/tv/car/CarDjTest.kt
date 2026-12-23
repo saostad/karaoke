@@ -23,6 +23,23 @@ class CarDjTest {
     ) = Kept(id, "Song $id", artist, duration, gone = false, dir = File(root, id),
         pinned = false, language = language, mood = mood)
 
+    @Test fun radioHandlesDifferentIdsForTheSameRecordingAndDefersRecentOnes() {
+        val json = """[{"part":"noon","hour":11,"ids":["a","b","c","d"],
+            "copies":{"other":"a"},"repeatGap":2}]"""
+        val slot = RadioSlot.read(org.json.JSONArray(json)).single()
+        val all = listOf(song("other", ""), song("a", "Moein"), song("b", "B"),
+            song("c", "C"), song("d", "D"))
+        val pool = slot.pool(all)
+        assertEquals(listOf("a", "b", "c", "d"), pool.map { it.id })
+        assertEquals(listOf("other"), slot.pool(all.take(1)).map { it.id })
+        assertEquals("c", slot.seed(pool, listOf("other", "b", "d")).id)
+        val recent = listOf("other", "b")
+        assertEquals(listOf("c", "d", "b", "a"), CarDj.djQueue(all[3], pool, recent,
+            rotation = slot, random = Random(7)).map { it.id })
+        assertTrue(CarDj.djQueue(all.first(), pool, recent, rotation = slot)
+            .none { it.id == "a" })
+    }
+
     @Test fun moodDistanceMatchesSimilarVibesAndRespectsLanguageAndOctaveTempo() {
         val party1 = song("p1", "Andy", Mood(81, 83, 22, 83, 72, 120, 89), duration = 215.0)
         val party2 = song("p2", "Sasy", Mood(80, 82, 23, 80, 82, 120, 81), duration = 205.0)

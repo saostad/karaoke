@@ -31,15 +31,40 @@ data class RadioSays(
 )
 
 /** The same five local start hours and pools as the browser, computed by radio.schedule. */
-data class RadioSlot(val part: String, val hour: Int, val ids: Set<String>) {
-    fun pool(songs: List<Kept>) = songs.filter { it.id in ids }
+data class RadioSlot(
+    val part: String, val hour: Int, val ids: Set<String>,
+    val copies: Map<String, String> = emptyMap(), val repeatGap: Int = 0,
+) {
+    fun recording(id: String) = copies[id] ?: id
+
+    fun pool(songs: List<Kept>, whole: Boolean = false): List<Kept> {
+        val kept = linkedMapOf<String, Kept>()
+        for (song in songs) {
+            val key = recording(song.id)
+            if ((whole || key in ids) && (key !in kept || key == song.id)) kept[key] = song
+        }
+        return kept.values.toList()
+    }
+
+    fun recentRanks(recent: List<String>): Map<String, Int> =
+        recent.map(::recording).distinct().take(repeatGap).reversed()
+            .mapIndexed { index, id -> id to index + 1 }.toMap()
+
+    fun seed(pool: List<Kept>, recent: List<String>): Kept {
+        val played = recent.map(::recording)
+        return pool.filter { recording(it.id) !in played }.randomOrNull()
+            ?: pool.maxBy { played.indexOf(recording(it.id)) }
+    }
 
     companion object {
         fun read(slots: JSONArray?): List<RadioSlot> = List(slots?.length() ?: 0) { i ->
             val slot = slots!!.getJSONObject(i)
             val ids = slot.getJSONArray("ids")
+            val copies = slot.optJSONObject("copies")
+            val aliases = copies?.keys()?.asSequence()?.associateWith { copies.getString(it) }.orEmpty()
             RadioSlot(slot.getString("part"), slot.getInt("hour"),
-                (0 until ids.length()).map { ids.getString(it) }.toSet())
+                (0 until ids.length()).map { ids.getString(it) }.toSet(),
+                aliases, slot.optInt("repeatGap").coerceAtLeast(0))
         }
 
         fun at(slots: List<RadioSlot>, hour: Int) = slots.lastOrNull { it.hour <= hour } ?: slots.lastOrNull()
