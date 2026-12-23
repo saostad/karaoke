@@ -24,7 +24,7 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 2
+SCHEMA = 3
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 TIME = re.compile(
     r"ساعت\s+("
@@ -71,8 +71,14 @@ def place_score(name: str, heard: str) -> float:
 
 def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]) -> bool:
     """Check individual marked words even if an unrelated word changed."""
-    source = re.findall(r"[\w\u200cَُِ]+", text)
-    target = re.findall(r"[\w\u200cَُِ]+", heard)
+    # Compact comparison equates "فار نهایت" with the unit, and G2P can
+    # repeat the same mistake on both sides. Check the raw ASR evidence.
+    if "فارنهایت" in plain(text).split():
+        words = re.findall(r"[\wَُِْ]+", heard.replace("ي", "ی").replace("\u200c", ""))
+        if not any(re.fullmatch("فارِ?نْ?هایْ?ت", word) for word in words):
+            return True
+    source = re.findall(r"[\w\u200cَُِْ]+", text)
+    target = re.findall(r"[\w\u200cَُِْ]+", heard)
     aligns = SequenceMatcher(
         None, list(map(plain, source)), list(map(plain, target)), autojunk=False
     )
@@ -122,6 +128,12 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
 
 def variants(text: str) -> list[str]:
     """Retry with different pauses, vowel marks or equivalent time wording."""
+    if text.startswith("طبق پیش‌بینی هواشناسی آمریکا، ") and "فارنهایت است." in text:
+        # Keep both numbers intact. A different sentence ending also gives
+        # the voice another chance when it runs the unit into the verb.
+        marked = text.replace("فارنهایت است.", "فارِنْهایْت خواهد بود.")
+        fluent = marked.replace(" در آتلانتا حدود ", " در آتلانتا، حدود ")
+        return list(dict.fromkeys((text, marked, fluent)))
     marked = (
         text.replace("پارک ایالتی ", "پارکِ ایالتیِ ")
         .replace("دانشگاه جورجیا", "دانشگاهِ جورجیا")

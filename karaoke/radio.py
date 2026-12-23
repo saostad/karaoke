@@ -281,7 +281,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
                     "fog": "هوا مه‌آلود است.", "rain": "هوا بارانی است.",
                     "snow": "هوا برفی است.", "thunder": "هوا توفانی است، با رعد و برق."},
-            "fahrenheit": {str(n): f"دما حدود {('منفی ' if n < 0 else '')}{fa_number(abs(n))} "
+            "fahrenheit": {str(n): f"دمای هوا حدود {('منفی ' if n < 0 else '')}{fa_number(abs(n))} "
                                   "درجهٔ فارنهایت است." for n in TEMPERATURES},
             "temp": {str(n): f"دما حدود {fa_number(abs(n))} درجه{' زیر صفر' if n < 0 else ''} است."
                      for n in TEMPERATURES},

@@ -1471,7 +1471,9 @@ def test_birthday_survives_news_and_duet_and_uses_upcoming_language():
 
 
 def test_fahrenheit_forecast_matches_unit_and_keeps_other_regions(service):
-    assert "صد و چهار درجهٔ فارنهایت" in radio.general("fa", service.settings)["fahrenheit"]["104"]
+    fa = radio.general("fa", service.settings)["fahrenheit"]
+    assert "صد و چهار درجهٔ فارنهایت" in fa["104"]
+    assert fa["74"] == "دمای هوا حدود هفتاد و چهار درجهٔ فارنهایت است."
     spoken = radio.general("en", service.settings)["fahrenheit"]
     assert "minus three degrees Fahrenheit" in spoken["-3"]
     assert js("""

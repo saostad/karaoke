@@ -219,3 +219,24 @@ def test_local_inspection_handles_long_gaps_and_mismatched_revision(service, mon
     with pytest.raises(radio.VoiceError, match="changed"):
         news_quality.inspect_audio(STORY, audio, 16000, p, "b", listener)
     assert len(calls) == 2
+
+
+def test_weather_unit_cannot_hide_in_a_good_match(service):
+    text = ("طبق پیش‌بینی هواشناسی آمریکا، کمینهٔ دمای امشب در آتلانتا حدود "
+            "چهل و یک درجهٔ فارنهایت است. احتمال بارش هم نود و چهار درصد است.")
+
+    def reason(unit):
+        heard = text.replace("چهل و یک", "41").replace("فارنهایت", unit)
+        return news_quality.compare(text, heard, ["same"], ["same"], service.settings)["reason"]
+
+    for unit in ("فار نهایت", "فارنهایَت", "فارِ نَهایت", "فارنهایی تس", "فارنَهایت"):
+        assert reason(unit) == "vowel"
+    for unit in ("فارنهایت", "فارِنهایت", "فارِنْهایْت", "فارنهايت"):
+        assert not reason(unit)
+    trials = news_quality.variants(text)
+    assert len(trials) == 3
+    for script in trials:
+        assert "چهل و یک درجهٔ فارِنْهایْت" in script or script == text
+        assert "احتمال بارش هم نود و چهار درصد است." in script
+        heard = script.replace("فارِنْهایْت", "فارِنهایت")
+        assert not news_quality.vowel_conflict(script, heard, [], [])
