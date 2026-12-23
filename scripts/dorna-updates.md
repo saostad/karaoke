@@ -93,7 +93,11 @@ on its next pass. No review files are part of the public catalogue.
 
 Enable **Settings → Radio → Check each news recording** on the Mac running the
 presenter. Use Smart Voices 2.73 or later and the local Apple AI environment with
-the selected Whisper model already downloaded. The server transcribes each
+AvazNevis (saostad/persian-karaoke-asr) selected in **Transcription** with the
+transformers engine. Enable **Mark Persian short vowels from audio** for acoustic
+vowel evidence. First process a Persian song to cache the models, including
+[AvaSanj v1](https://huggingface.co/Reza2kn/AvaSanj-v1). The news worker runs
+offline and uses the same recognizer as Karaoke. The server transcribes each
 recording before adding the music. It checks the transcript, the pronunciation
 of those words, event times, names, repetitions and long pauses. Recognition can
 miss a short vowel that Persian spelling leaves implicit. Keep known readings in

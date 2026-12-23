@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import select
 import subprocess
 import tempfile
 import time
@@ -18,12 +19,12 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, radio
+from . import georgia, persian_asr, radio
 from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 1
+SCHEMA = 2
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 TIME = re.compile(
     r"ساعت\s+("
@@ -68,6 +69,35 @@ def place_score(name: str, heard: str) -> float:
     return max(match(name, heard[i : i + width]) for i in range(max(1, len(heard) - width + 1)))
 
 
+def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]) -> bool:
+    """Check individual marked words even if an unrelated word changed."""
+    source = re.findall(r"[\w\u200cَُِ]+", text)
+    target = re.findall(r"[\w\u200cَُِ]+", heard)
+    aligns = SequenceMatcher(
+        None, list(map(plain, source)), list(map(plain, target)), autojunk=False
+    )
+    matched = {i + k: j + k for i, j, n in aligns.get_matching_blocks() for k in range(n)}
+    for i, word in enumerate(source):
+        if i not in matched:
+            if any(c in word for c in "َُِ"):
+                return True
+            continue
+        j = matched[i]
+        if (
+            len(source) == len(expected)
+            and len(target) == len(actual)
+            and any(c in target[j] for c in "َُِ")
+        ):
+            a, b = expected[i], actual[j]
+            if (
+                a != b
+                and len(a) == len(b)
+                and all(x == y or (x in "aeo" and y in "aeo") for x, y in zip(a, b, strict=True))
+            ):
+                return True
+    return False
+
+
 def compare(text: str, heard: str, expected: list[str], actual: list[str], s: Any) -> dict:
     a, b = compact(text), compact(heard)
     sound = match("".join(expected), "".join(actual))
@@ -83,6 +113,8 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "name"
     elif any(w + " " + w not in plain(text) for w in re.findall(r"\b(\w+)\s+\1\b", plain(heard))):
         reason = "repeated"
+    elif vowel_conflict(text, heard, expected, actual):
+        reason = "vowel"
     elif score < s["radio_news_match"] or (text == heard and expected != actual):
         reason = "speech"
     return {"reason": reason, "score": round(score, 1), "heard": heard, "phones": expected}
@@ -102,9 +134,7 @@ def variants(text: str) -> list[str]:
         .replace("ساعت ", "ساعتِ ")
     )
     fluent = marked.replace("،", "").replace("سلام. از ", "سلام، از ")
-    intro = re.fullmatch(
-        r"سلام[.] از (.+?)، اخبار ساعت (.+?) به وقت آتلانتا رو می‌شنوید[.]", text
-    )
+    intro = re.fullmatch(r"سلام[.] از (.+?)، اخبار ساعت (.+?) به وقت آتلانتا رو می‌شنوید[.]", text)
     if intro:
         station, hour = intro.groups()
         hour = mark_hour(hour)
@@ -116,8 +146,12 @@ def variants(text: str) -> list[str]:
         fluent = fluent.replace("بعدازظهر", "بعد از ظهر")
         fluent = re.sub(
             r"ساعت (\w+)( و (?:ربع|نیم))?\b",
-            lambda m: "ساعت، " + mark_hour(m[1])
-            + {" و ربع": " و پانزده دقیقه", " و نیم": " و سی دقیقه", None: ""}[m[2]] + "،",
+            lambda m: (
+                "ساعت، "
+                + mark_hour(m[1])
+                + {" و ربع": " و پانزده دقیقه", " و نیم": " و سی دقیقه", None: ""}[m[2]]
+                + "،"
+            ),
             fluent,
         )
     return list(dict.fromkeys((text, paused, fluent)))
@@ -127,42 +161,80 @@ def mark_hour(hour: str) -> str:
     return re.sub(r"^(نه|ده)\b", lambda m: {"نه": "نُه", "ده": "دَه"}[m[1]], hour)
 
 
-def inspect_audio(
-    text: str, sound: np.ndarray, rate: int, p: radio.Presenter, revision: str
-) -> dict:
-    """Whisper hears no reference prompt. Compare two independent readings."""
-    from .media import ffmpeg_exe
+class Listener:
+    """Share one offline AvazNevis process for an edition. Only the WAV path goes in."""
 
-    svc, s = p.svc, p.svc.settings
-    python = svc.root / "runtime" / "ai-apple" / "bin" / "python"
+    def __init__(self, svc):
+        self.svc = svc
+        self.proc = None
+
+    def read(self, wav: Path) -> dict:
+        s = self.svc.settings
+        if self.proc is None:
+            python = self.svc.root / "runtime" / "ai-apple" / "bin" / "python"
+            if not python.is_file():
+                raise radio.VoiceError("Install Karaoke's Apple AI components.")
+            env = dict(
+                os.environ,
+                HF_HUB_OFFLINE="1",
+                PYTHONUTF8="1",
+                KARAOKE_DATA_DIR=str(self.svc.root),
+                PYTHONSAFEPATH="1",
+                PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+                TOKENIZERS_PARALLELISM="false",
+            )
+            self.proc = subprocess.Popen(
+                [python, "-m", "karaoke.persian_asr", "--stream"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                env=env,
+                text=True,
+                encoding="utf-8",
+            )
+        proc = self.proc
+        proc.stdin.write(json.dumps(str(wav)) + "\n")
+        proc.stdin.flush()
+        if not select.select([proc.stdout], [], [], s["radio_voice_timeout"])[0]:
+            proc.kill()
+            raise radio.VoiceError("Local AvazNevis timed out while checking a news recording.")
+        line = proc.stdout.readline()
+        if not line:
+            raise radio.VoiceError("Check the local AvazNevis and AvaSanj models.")
+        result = json.loads(line)
+        if result["model"] != persian_asr.persian_singing.MODEL_ID or result[
+            "profile"
+        ] != persian_asr.profile(s):
+            raise radio.VoiceError("Persian recognition changed. Preparing news again.")
+        return result
+
+    def close(self):
+        if self.proc is not None:
+            proc, self.proc = self.proc, None
+            with proc:
+                if proc.poll() is None:
+                    proc.stdin.close()
+                    try:
+                        proc.wait(timeout=self.svc.settings["radio_voice_timeout"])
+                    except subprocess.TimeoutExpired as exc:
+                        proc.kill()
+                        log.error("AvazNevis news worker did not exit after the last recording.")
+                        raise radio.VoiceError("The local news recognizer could not stop.") from exc
+
+
+def inspect_audio(
+    text: str, sound: np.ndarray, rate: int, p: radio.Presenter, revision: str, listener: Listener
+) -> dict:
+    """Compare an independent acoustic reading with the intended pronunciation."""
+    s = p.svc.settings
     engine = Path("/Applications/Smart Voices.app/Contents/MacOS/smart-voices")
-    if not python.is_file() or not engine.is_file():
-        raise radio.VoiceError("Install Smart Voices and Karaoke's Apple AI components.")
-    env = dict(
-        os.environ,
-        HF_HUB_OFFLINE="1",
-        PATH=os.path.dirname(ffmpeg_exe()) + os.pathsep + os.environ.get("PATH", ""),
-    )
+    if not engine.is_file():
+        raise radio.VoiceError("Install Smart Voices on the radio computer.")
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "line.wav"
         sf.write(wav, sound, rate)
-        result = subprocess.run(
-            [
-                python,
-                Path(__file__).with_name("news_whisper.py"),
-                wav,
-                s["asr_model_mlx"],
-                s["radio_news_vocabulary"],
-            ],
-            env=env,
-            text=True,
-            capture_output=True,
-            check=True,
-            timeout=s["radio_voice_timeout"],
-        )
-        transcript = json.loads(result.stdout)
+        transcript = listener.read(wav)
     heard = " ".join(transcript["text"].split())
-    if not heard:
+    if not heard or transcript["incomplete"]:
         return {"reason": "unreadable", "score": 0, "heard": ""}
     info = subprocess.run(
         [engine, "persian-phones", "--radio"],
@@ -189,9 +261,8 @@ def policy(s: Any) -> str:
             SCHEMA,
             s["radio_news_match"],
             s["radio_news_name_match"],
-            s["radio_news_vocabulary"],
+            persian_asr.profile(s),
             s["radio_news_gap_ms"],
-            s["asr_model_mlx"],
         ]
     )
 
@@ -218,8 +289,9 @@ class Reviewer:
                 path.unlink()
         self.revision = p.revision(self.s)[0]
         self.context = self.identity()
+        self.listener = Listener(p.svc)
         detail.update(
-            review=[], checks=[], recognition=self.s["asr_model_mlx"], revision=self.revision
+            review=[], checks=[], recognition=persian_asr.label(self.s), revision=self.revision
         )
 
     def identity(self):
@@ -265,7 +337,7 @@ class Reviewer:
                 log.error("News voice refused a line", extra={"recording": key, "fallback": True})
                 self.detail["review"].append({"text": script, "reason": "unreadable"})
                 continue
-            report = inspect_audio(script, sound, rate, self.p, self.revision)
+            report = inspect_audio(script, sound, rate, self.p, self.revision, self.listener)
             if not report["reason"]:
                 tmp = audio.with_suffix(".part")
                 sf.write(tmp, sound, rate, format="FLAC", subtype="PCM_24")
@@ -279,7 +351,8 @@ class Reviewer:
                         text=text,
                         revision=self.revision,
                         voice=self.s["radio_voice_fa"],
-                        model=self.s["asr_model_mlx"],
+                        model=persian_asr.label(self.s),
+                        recognizer=persian_asr.profile(self.s),
                         sha256=hashlib.sha256(audio.read_bytes()).hexdigest(),
                     ),
                 )

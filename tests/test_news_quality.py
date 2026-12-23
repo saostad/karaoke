@@ -197,20 +197,25 @@ def test_local_inspection_handles_long_gaps_and_mismatched_revision(service, mon
     monkeypatch.setattr(Path, "is_file", lambda self: True)
     calls = []
 
+    listener = news_quality.Listener(service)
+
+    def read(wav):
+        assert wav.read_bytes().startswith(b"RIFF")
+        return {"text": STORY, "gap_ms": s["radio_news_gap_ms"] + 1, "incomplete": False}
+
+    monkeypatch.setattr(listener, "read", read)
+
     def fake(cmd, **kwargs):
         calls.append(cmd)
         assert kwargs["check"] and kwargs["timeout"] == s["radio_voice_timeout"]
-        if cmd[1] == "persian-phones":
-            assert "--radio" in cmd and kwargs["input"] == f"{STORY}\n{STORY}\n"
-            out = (json.dumps({"revision": "a", "phones": ["j"]}) + "\n") * 2
-        else:
-            assert kwargs["env"]["HF_HUB_OFFLINE"] == "1" and STORY not in str(cmd)
-            out = json.dumps({"text": STORY, "gap_ms": s["radio_news_gap_ms"] + 1})
+        assert cmd[1] == "persian-phones"
+        assert "--radio" in cmd and kwargs["input"] == f"{STORY}\n{STORY}\n"
+        out = (json.dumps({"revision": "a", "phones": ["j"]}) + "\n") * 2
         return subprocess.CompletedProcess(cmd, 0, stdout=out)
 
     monkeypatch.setattr(subprocess, "run", fake)
     audio = np.ones(1600) * 0.1
-    assert news_quality.inspect_audio(STORY, audio, 16000, p, "a")["reason"] == "pause"
+    assert news_quality.inspect_audio(STORY, audio, 16000, p, "a", listener)["reason"] == "pause"
     with pytest.raises(radio.VoiceError, match="changed"):
-        news_quality.inspect_audio(STORY, audio, 16000, p, "b")
-    assert len(calls) == 4
+        news_quality.inspect_audio(STORY, audio, 16000, p, "b", listener)
+    assert len(calls) == 2

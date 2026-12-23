@@ -9178,7 +9178,7 @@ async function viewSettings(query = "") {
           ${a.withheld && !a.review ? `<div class="notice">${a.withheld} withheld · Review on the radio computer or a paired phone</div>` : ""}
           ${a.review?.length ? `<details class="notice" data-news-review>
             <summary>Radio quality review · ${a.review.length} withheld${a.review_start ? " · " + esc(new Date(a.review_start * 1000).toLocaleString()) : ""}</summary>
-            ${a.review.map(r => `<div><strong>${esc(({time: "Check date or time", name: "Check place name", speech: "Reading mismatch", pause: "Long pause", repeated: "Repeated word", unreadable: "Unclear voice"})[r.reason] || "Unverified")}</strong>
+            ${a.review.map(r => `<div><strong>${esc(({time: "Check date or time", name: "Check place name", speech: "Reading mismatch", vowel: "Check short vowels", pause: "Long pause", repeated: "Repeated word", unreadable: "Unclear voice"})[r.reason] || "Unverified")}</strong>
               <div dir="rtl" lang="fa">${esc(r.text)}</div>
               ${r.heard ? `<div class="muted small" dir="rtl" lang="fa">بازخوانی خودکار · ${esc(r.heard)}</div>` : ""}
               ${r.preview ? `<audio aria-label="Withheld reading" style="max-width:100%" controls preload="none" src="/api/radio/quality/${encodeURIComponent(r.preview)}"></audio>` : ""}</div>`).join("")}

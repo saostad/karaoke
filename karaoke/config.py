@@ -212,9 +212,16 @@ FIELDS: tuple[Field, ...] = (
           "GPU). mlx = stock Whisper via MLX (Apple Silicon only). faster-whisper = stock "
           "Whisper via CTranslate2 (CPU/CUDA). auto = transformers.",
           choices=("auto", "transformers", "mlx", "faster-whisper"), group="Transcription"),
+    Field("asr_persian_vowels", "Mark Persian short vowels from audio", False, "bool",
+          "Uses AvaSanj with AvazNevis on new recordings. Leaves uncertain vowels unmarked. "
+          "The first download is about 1.3 GB.", group="Transcription"),
+    Field("asr_vowel_confidence", "Minimum confidence for Persian vowels", 0.55, "float",
+          min=0, max=1, group="Transcription"),
     Field("asr_model_hf", "Persian transcription model", "givia/whisper-large-v3-turbo-persian",
           "choice",
-          "Model for the transformers engine. Character errors on 9 sung Persian songs "
+          "AvazNevis (saostad/persian-karaoke-asr) combines Givia, Taraneh and acoustic alignment. "
+          "It runs locally and needs additional downloads on first use. "
+          "Other models' character errors on 9 sung Persian songs "
           "(lower is better), measured 2026-12-08: givia/whisper-large-v3-turbo-persian 12.8% "
           "(fastest); MohammadGholizadeh/whisper-large-v3-turbo-persian 14.4%; BuzzASR/persian "
           "24.6% (15.4% with the unheard-line check); openai/whisper-large-v3 (stock Whisper, "
@@ -222,6 +229,7 @@ FIELDS: tuple[Field, ...] = (
           "(1.6–3 GB) the first time it is used. To compare, change this, then press Process "
           "on a song; the lyrics history keeps each model's version.",
           choices=("givia/whisper-large-v3-turbo-persian",
+                   "saostad/persian-karaoke-asr",
                    "MohammadGholizadeh/whisper-large-v3-turbo-persian",
                    "BuzzASR/persian",
                    "openai/whisper-large-v3"),
@@ -516,15 +524,8 @@ FIELDS: tuple[Field, ...] = (
           "Starts after the last audible sound.", min=50, max=1000, group="Radio"),
     Field("radio_news", "Georgia news in Persian", False, "bool", group="Radio"),
     Field("radio_news_review", "Check each news recording", False, "bool",
-          "Uses local Smart Voices and the installed Apple Whisper model. "
+          "Uses local Smart Voices and the same AvazNevis model as Persian songs. "
           "Unverified stories stay off air.", group="Radio"),
-    Field("radio_news_vocabulary", "Persian news recognition vocabulary",
-          "رادیو، خبرهای محلی به وقت آتلانتا. شنبه، یکشنبه، دوشنبه، سه‌شنبه، "
-          "چهارشنبه، پنجشنبه و جمعه. "
-          "ساعت یک، دو، سه، چهار، پنج، شش، هفت، هشت، نه، ده، یازده، دوازده، "
-          "ربع، نیم، صبح، ظهر، بعدازظهر و شب.",
-          "text", "General vocabulary only. Do not include a story or its expected answer.",
-          group="Radio"),
     Field("radio_news_match", "Minimum news reading match (%)", 85, "int",
           min=1, max=100, group="Radio"),
     Field("radio_news_name_match", "Minimum place name match (%)", 78, "int",

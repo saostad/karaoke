@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import language
 from .device import is_apple_silicon
 from .lyrics import Line, Lyrics, Word, bare_word
 from .vocals import split_long, vocal_regions
@@ -73,6 +74,39 @@ class AsrOptions:
     device: str = "cpu"  # torch device from Settings; faster-whisper uses cuda or cpu
 
 
+    vowel_confidence: float | None = None
+    align_score: float | None = None
+
+
+def options(s, lang, device: str, *, speech: bool = False) -> AsrOptions:
+    """Build song and speech requests from the same transcription settings."""
+    return AsrOptions(
+        backend=s["asr_backend"], model_hf=language.model(s[lang.asr_model], device),
+        model_mlx=s["asr_model_mlx"], model_faster=s["asr_model_faster"],
+        compute_type=s["asr_compute_type"],
+        language=lang.code, beam_size=s["asr_beam_size"],
+        condition_on_previous=s["asr_condition_on_previous"],
+        initial_prompt="" if speech else s[lang.prompt],
+        suppress_words="" if speech else s[lang.suppress_words],
+        max_words_per_line=s["max_words_per_line"],
+        vad_threshold=s["vad_threshold"], vad_min_gap=s["vad_min_gap"],
+        chunk_seconds=s["asr_chunk_seconds"],
+        repetition_penalty=s["asr_repetition_penalty"],
+        no_repeat_ngram=s["asr_no_repeat_ngram"],
+        loop_compression_ratio=s[lang.loop_ratio],
+        loop_repetition_penalty=s["asr_loop_repetition_penalty"],
+        loop_no_repeat_ngram=s["asr_loop_no_repeat_ngram"],
+        loop_temperature=s["asr_loop_temperature"],
+        max_words_per_second=s[lang.max_words_per_second],
+        hf_force_language=s["asr_hf_force_language"],
+        hf_timestamps=s["asr_hf_timestamps"], phrase_lines=lang.phrase_lines,
+        device=device,
+        vowel_confidence=(s["asr_vowel_confidence"]
+                          if s["asr_persian_vowels"] and lang.code == "fa" else None),
+        align_score=s["align_min_score"],
+    )
+
+
 @dataclass
 class AsrStats:
     chunks: int = 0
@@ -84,6 +118,12 @@ class AsrStats:
     # Settings that were on but the model does not support, so they were skipped.
     unsupported_options: list[str] = field(default_factory=list)
     estimated_timing: bool = False  # word times are spread evenly until alignment runs
+    emissions: object | None = field(default=None, repr=False, compare=False)
+    singing: tuple | None = field(default=None, repr=False, compare=False)
+    vowels: list | None = field(default=None, repr=False, compare=False)
+    timed: Lyrics | None = field(default=None, repr=False, compare=False)
+    vowel_model: str | None = None
+    vowel_marks: int = 0
 
 
 def resolve_backend(setting: str) -> str:
@@ -142,9 +182,31 @@ def split_evenly(words: list[Word], max_words: int) -> list[Line]:
     return [Line(words[i:i + size]) for i in range(0, len(words), size)]
 
 
-def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, AsrStats]:
+def transcribe(audio16k: np.ndarray, opts: AsrOptions, *,
+               passage_hook=None) -> tuple[Lyrics, str, AsrStats]:
     """audio16k: the isolated vocals, mono float32 at 16 kHz."""
     backend = resolve_backend(opts.backend)
+    if (backend == "transformers" and opts.language == "fa"
+            and opts.model_hf == "saostad/persian-karaoke-asr"):
+        from . import persian_singing
+
+        draft, model, stats = persian_singing.recognize(audio16k, opts)
+        if opts.vowel_confidence is not None and draft.lines:
+            from . import align, persian_vowels
+
+            if stats.emissions is None or opts.align_score is None:
+                raise ValueError("AvazNevis needs acoustic word timing for Persian vowels.")
+            timed, _ = align.align(stats.emissions, draft, opts.align_score,
+                                        align.PASSAGE_PAD_S)
+            stats.vowels = persian_vowels.listen(audio16k, opts.device, opts.chunk_seconds)
+            stats.timed = persian_vowels.apply(timed, stats.vowels, opts.vowel_confidence)
+            stats.vowel_model = persian_vowels.MODEL
+            stats.vowel_marks = persian_vowels.count(stats.timed)
+            # Preserve the passage boundaries used by the lyrics correction stage.
+            for original, marked in zip(draft.lines, stats.timed.lines, strict=True):
+                for word, heard in zip(original.words, marked.words, strict=True):
+                    word.text = heard.text
+        return draft, model, stats
     banned = _suppress_list(opts)
     regions = vocal_regions(audio16k, SR, opts.vad_threshold, opts.vad_min_gap)
     chunks = split_long(audio16k, SR, regions, opts.chunk_seconds)
@@ -172,7 +234,12 @@ def transcribe(audio16k: np.ndarray, opts: AsrOptions) -> tuple[Lyrics, str, Asr
                                    "options": stats.unsupported_options})
         for a, b in chunks:
             piece = audio16k[int(a * SR):int(b * SR)]
-            segs = run(piece, opts, [])
+            if passage_hook is None:
+                segs = run(piece, opts, [])
+            else:
+                # A singing model can read encoder states without a second forward pass.
+                with passage_hook(opts, piece):
+                    segs = run(piece, opts, [])
             text = " ".join(w.text for seg in segs for w in seg)
             if compression_ratio(text) > opts.loop_compression_ratio:
                 stats.loop_retries += 1

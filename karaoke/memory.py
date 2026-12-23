@@ -23,6 +23,17 @@ def _drop_caches() -> int:
         with mod._lock:  # never pull a model out from under a running step
             dropped += len(mod._cache)
             mod._cache.clear()
+    singing = sys.modules.get(f"{__package__}.persian_singing")
+    if singing is not None:
+        dropped += singing.music_model.cache_info().currsize
+        singing.music_model.cache_clear()
+        if getattr(singing, "_context_model", None) is not None:
+            dropped += singing._context_model.cache_info().currsize
+            singing._context_model.cache_clear()
+    vowels = sys.modules.get(f"{__package__}.persian_vowels")
+    if vowels is not None:
+        dropped += vowels.load.cache_info().currsize
+        vowels.load.cache_clear()
     holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
     if holder is not None and holder.model is not None:  # mlx-whisper's own cache
         holder.model = None

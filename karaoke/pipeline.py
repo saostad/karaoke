@@ -470,29 +470,15 @@ class Pipeline:
             return {"_status": "skipped", "reason": f"Using lyrics from {label}",
                     "lines": len(lyrics.lines)} | about
         device = torch_device(s["device"])
-        opts = transcribe.AsrOptions(
-            backend=s["asr_backend"], model_hf=language.model(s[lang.asr_model], device),
-            model_mlx=s["asr_model_mlx"], model_faster=s["asr_model_faster"],
-            compute_type=s["asr_compute_type"],
-            language=lang.code, beam_size=s["asr_beam_size"],
-            condition_on_previous=s["asr_condition_on_previous"],
-            initial_prompt=s[lang.prompt],
-            suppress_words=s[lang.suppress_words],
-            max_words_per_line=s["max_words_per_line"],
-            vad_threshold=s["vad_threshold"], vad_min_gap=s["vad_min_gap"],
-            chunk_seconds=s["asr_chunk_seconds"],
-            repetition_penalty=s["asr_repetition_penalty"],
-            no_repeat_ngram=s["asr_no_repeat_ngram"],
-            loop_compression_ratio=s[lang.loop_ratio],
-            loop_repetition_penalty=s["asr_loop_repetition_penalty"],
-            loop_no_repeat_ngram=s["asr_loop_no_repeat_ngram"],
-            loop_temperature=s["asr_loop_temperature"],
-            max_words_per_second=s[lang.max_words_per_second],
-            hf_force_language=s["asr_hf_force_language"],
-            hf_timestamps=s["asr_hf_timestamps"], phrase_lines=lang.phrase_lines,
-            device=device,
-        )
+        opts = transcribe.options(s, lang, device)
         lyrics, model_id, stats = transcribe.transcribe(self._vocals16k(ctx), opts)
+        if getattr(stats, "emissions", None) is not None:
+            ctx["asr_emissions"] = stats.emissions
+        if getattr(stats, "vowels", None) is not None:
+            ctx["vowels"] = stats.vowels
+            about.update(vowel_model=stats.vowel_model, vowel_marks=stats.vowel_marks)
+        if getattr(stats, "singing", None) is not None:
+            ctx["singing"] = stats.singing
         if not lyrics.lines:
             raise StepError(NO_SINGING)
         if stats.empty_chunks:
@@ -543,6 +529,11 @@ class Pipeline:
         else:
             base = current
         heard = Lyrics.from_dict(base["data"])
+        if "vowels" in ctx:
+            # Use the original spelling when looking up or matching a lyric sheet.
+            from .persian_vowels import unmark
+
+            heard = unmark(heard)
         opts = lookup.LookupOptions(
             min_match=s["words_check_min_match"], good_match=s["words_check_good_match"],
             max_searches=s["words_check_searches"],
@@ -574,6 +565,16 @@ class Pipeline:
             return detail | self._words_not_checked(ctx, search, supplied is not None)
         ref, score = found.reference, found.match.score
         fixed = correct.fix(heard, found.match, opts.match)
+        singing = ctx.pop("singing", None)
+        if (singing is not None and supplied is None and base["source"] == "whisper"
+                and opts.match == correct.MatchOptions()):
+            from .persian_singing import reconcile
+
+            fixed = reconcile(heard, ref.lyrics(), singing, fixed, opts.min_match)
+        if "vowels" in ctx:
+            from .persian_vowels import apply
+
+            fixed.lyrics = apply(fixed.lyrics, ctx["vowels"], s["asr_vowel_confidence"])
         where = site_of(ref.url) if ref.provider == "web" else REFERENCE_LABEL[ref.provider]
         note = f"{len(fixed.changes)} places fixed with lyrics from {where}"
         if (base["note"] or "").startswith(ESTIMATED):
@@ -663,9 +664,12 @@ class Pipeline:
             device = torch_device(s["device"])
             # By its letters: someone may have typed the lyrics because the language was wrong.
             lang = language.LANGUAGES[language.of_lyrics(lyrics, ctx["song"]["language"])]
-            em = align_mod.compute_emissions(
-                self._vocals16k(ctx), language.timing_model(s[lang.align_model]), device,
-                s["align_chunk_seconds"])
+            model_id = language.timing_model(s[lang.align_model])
+            em = ctx.pop("asr_emissions", None)
+            singing = em is not None
+            if em is None or em.model_id != model_id or s["align_chunk_seconds"] != 30:
+                em = align_mod.compute_emissions(
+                    self._vocals16k(ctx), model_id, device, s["align_chunk_seconds"])
             dropped: list = []
             heard_by_ai = current["source"] == "whisper" or (
                 fixed and self.svc.words_from(song_id) == "whisper")
@@ -679,6 +683,10 @@ class Pipeline:
                 em, lyrics, s["align_min_score"],
                 # Checking the words can move some to the next passage (correct._rejoin).
                 align_mod.PASSAGE_PAD_S if estimated and not fixed else align_mod.WINDOW_PAD_S)
+            if singing and heard_by_ai:
+                from .persian_singing import recover_timing
+
+                aligned, stats = recover_timing(em, aligned, stats)
         except Exception as exc:
             if isinstance(exc, StepError) or not lyrics.timed:
                 raise
@@ -711,6 +719,10 @@ class Pipeline:
                                            s["line_balance_weight"]))
         # After the split, which goes by the pauses that the model hears between words.
         align_mod.follow_voice(aligned.lines, self._vocals16k(ctx), s["align_voice_level"])
+        if heard_by_ai and "vowels" in ctx:
+            from .persian_vowels import apply
+
+            aligned = apply(aligned, ctx["vowels"], s["asr_vowel_confidence"])
         version = self.db.save_lyrics(
             song_id, aligned.to_dict(), "aligner", em.model_id,
             f"aligned from v{current['version']} "

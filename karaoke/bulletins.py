@@ -212,6 +212,7 @@ def produce(
         )
 
     update("checking")
+    reviewer = None
     try:
         ts, at, until = (datetime.fromtimestamp(x, georgia.ATL) for x in (now, start, end))
         pool, details["skipped"] = collect(s, ts, at, until, slot)
@@ -295,9 +296,12 @@ def produce(
             "News preparation failed, retrying before expiry",
             extra={"cause": type(exc).__name__, "fallback": True, "slot": slot},
         )
-        details["issue"] = ("Check the local Whisper model and Smart Voices on the server."
+        details["issue"] = ("Check AvazNevis, AvaSanj and Smart Voices on the radio computer."
                             if s["radio_news_review"] else "Check Smart Voices and the news feeds.")
         update("error")
+    finally:
+        if reviewer:
+            reviewer.listener.close()
 
 
 def tick(
