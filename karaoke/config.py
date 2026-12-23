@@ -627,6 +627,11 @@ FIELDS: tuple[Field, ...] = (
           "The app on this computer that speaks for the presenter.", group="Radio"),
     Field("radio_voice_fa", "Persian voice", "pocket-v2", "str",
           "As Smart Voices names it: pocket-v2, tiny-ava, amir, gyro…", group="Radio"),
+    Field("radio_check_readings", "Check Persian readings before broadcast", False, "bool",
+          "Keep the last recordings if reference speech changes. "
+          "Review samples on the server with python -m karaoke.radio_checks.", group="Radio"),
+    Field("radio_check_phrases", "Extra Persian test sentences", "", "text",
+          "One per line. Review new samples before they become references.", group="Radio"),
     Field("radio_model_en", "English model", "fast", "str",
           "As Smart Voices names it: fast, phonon, zonos…", group="Radio"),
     Field("radio_voice_en", "English voice", "af_heart", "str",

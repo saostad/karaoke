@@ -52,3 +52,27 @@ Failures appear in `update.log` and trigger a Mac notification. Resolve failed C
 signing or download issues at the source. The next run rechecks the release and resumes.
 The agent never replaces conflicting release assets, downgrades an installation,
 uninstalls an app or clears user data.
+
+## Persian radio speech checks
+
+On the radio server, use the app environment and its normal data directory.
+Run `python -m karaoke.radio_checks` to make private MP3s under
+`radio/checks/<digest>/`. Compare the samples with the previous set. To accept
+exactly those readings, run `python -m karaoke.radio_checks --approve <digest>`.
+That command renders the samples again and rejects a different performance.
+Then enable **Settings → Radio → Check Persian readings before broadcast**.
+For future fixes, add one example per line in **Extra Persian test sentences**.
+
+The presenter checks the real Smart Voices output on startup and on changes to
+the engine revision, speech settings, scripts or references. The check covers
+the greetings, station IDs, opening, two artist introductions, a Georgia sentence
+and the extra examples. It compares decoded audio before mixing. Use it with
+a reproducible or cached voice. Any difference, including an intentional change
+in pace, requires review. This detects changes to the examples. It cannot judge
+a new sentence or decide which pronunciation is correct.
+
+A mismatch pauses new presenter recordings, including news and listener
+introductions, and saves a private preview set. The presenter status lists
+the changed examples. The previous recordings stay available. Review the
+new set and approve its digest only after listening. The presenter rechecks
+on its next pass. No review files are part of the public catalogue.

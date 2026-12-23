@@ -78,6 +78,12 @@ def tell(data: Path, code: Path, command: str) -> None:
 
 
 def running(data: Path, port: int, code: Path, expect_icon: bool) -> None:
+    for module in ("radio.py", "radio_checks.py", "config.py"):
+        installed = code / "karaoke" / module
+        source = Path(__file__).resolve().parents[1] / "karaoke" / module
+        if not installed.is_file() or installed.read_bytes() != source.read_bytes():
+            fail(f"Installed radio module differs from the release source: {module}")
+    print("Installed radio and Persian reading checks match the release source.")
     if not wait(lambda: get(port, "/api/runtime") is not None, WAIT_UP):
         fail(f"the app did not answer on port {port}", data)
     print("the app answers:", get(port, "/api/runtime"))

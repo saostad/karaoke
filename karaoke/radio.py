@@ -206,7 +206,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                       f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
                       f"همراه ما باشید، با موسیقی، در {st}."],
             "hello": {
-                "morning": f"صبح بخیر. اینجا {st} است. امیدوارم روزی خوب و پرانرژی داشته باشید.",
+                "morning": f"سلام، صبحتون بخیر. اینجا {st} است. امیدوارم روزِ خوبی داشته باشید.",
                 "noon": f"سلام، ظهرِ شما به خیر. اینجا {st} است. امیدوارم روز خوبی داشته باشید.",
                 "afternoon": f"سلام به شما، عصر شما بخیر. با {st} همراهید. خسته نباشید.",
                 "evening": f"سلام، عصر شما بخیر. اینجا {st} است. "
@@ -733,6 +733,11 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
         return info
 
     songs = {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids}
+    # A script edit can change filenames without changing the engine revision.
+    # Serve the last complete greetings until their replacements pass review.
+    checked = svc.radio_dir / "checks" / "on-air.json"
+    if s["radio_check_readings"] and "fa" in p.langs and checked.is_file():
+        p.langs["fa"].update(json.loads(checked.read_text("utf-8")))
     return {
         "on": True, "chime": CHIME if CHIME in have else None,
         "schedule": schedule(svc.settings, moods),
@@ -1057,6 +1062,9 @@ class Presenter:
     status: for Settings → Radio."""
 
     def __init__(self, svc: Service, voice: Callable[[Line, Any], bytes] = speak) -> None:
+        from .radio_checks import Guard
+
+        self.guard = Guard()
         self.svc, self.voice = svc, voice
         self.revision = pronunciation if voice is speak else None
         self.model = ""
@@ -1072,9 +1080,14 @@ class Presenter:
 
         folder = self.svc.radio_dir
         master = folder / "takes" / (Path(take).stem + ".flac")
-        if master.is_file():
+        verified = self.guard.audio.get(replace(line, opening=False))
+        if verified is not None:
+            # Use the actual performance we just compared, never a second draw.
+            sound, rate = verified
+            sound = sound.copy()
+        elif master.is_file():
             return sf.read(master, dtype="float32")
-        if (folder / take).is_file():
+        elif (folder / take).is_file():
             # Upgrade an existing recording without asking the model to perform it again.
             sound, rate = sf.read(folder / take, dtype="float32")
         else:
@@ -1152,7 +1165,7 @@ class Presenter:
 
     def tick(self) -> int:
         """Speak what is missing; how many sentences it spoke."""
-        from . import bulletins, listeners
+        from . import bulletins, listeners, radio_checks
         from .media import MediaError
 
         s = self.svc.settings
@@ -1161,9 +1174,9 @@ class Presenter:
             return 0
         active = active_revision(self.svc)
         revision = active
-        check = self.revision if s["radio_news"] or s["radio_listeners"] or (
-            s["radio_language"] != ENGLISH) or any(
-            m.lang == "fa" for m in messages(s)) else None
+        persian = (s["radio_news"] or s["radio_listeners"] or s["radio_language"] != ENGLISH
+                   or any(m.lang == "fa" for m in messages(s)))
+        check = self.revision if persian else None
         if check:
             try:
                 revision, self.model = check(s)
@@ -1172,6 +1185,14 @@ class Presenter:
                             extra={"fallback": True})
                 self.status = self.status | {"state": "error", "error": str(exc)}
                 return 0
+        try:
+            self.guard.check(self.svc.radio_dir, s, revision, self.voice, persian=persian)
+        except VoiceError as exc:
+            log.error("Persian speech check failed. Retaining the last radio recordings.",
+                      extra={"fallback": True, "cause": type(exc).__name__})
+            self.status = self.status | {"state": "error", "error": f"{exc} "
+                                         "New recordings paused. Existing clips remain on air."}
+            return 0
         if revision != active or presenter_mix(s) != active_mix(self.svc):
             self.echo_warning = False
         bulletins.tick(self)
@@ -1254,6 +1275,12 @@ class Presenter:
                 tmp = path.with_suffix(".tmp")
                 tmp.write_text(json.dumps(mix), encoding="utf-8")
                 tmp.replace(path)
+            if self.guard.key and "fa" in batch.langs:
+                checked = self.svc.radio_dir / "checks" / "on-air.json"
+                greetings = {k: v for k, v in batch.langs["fa"].items()
+                             if k in ("hello", "openings", "opening", "ident")}
+                if not checked.exists() or json.loads(checked.read_text("utf-8")) != greetings:
+                    radio_checks.write_json(checked, greetings)
             # A slow publish must neither lose the files in its catalog nor
             # delay the presenter. The next tick reclaims retired recordings.
             if self.svc.radio_publication.acquire(blocking=False):
@@ -1271,6 +1298,7 @@ class Presenter:
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
                        "error": error, "last": error, "model": self.model,
+                       "checked_readings": len(self.guard.audio),
                        "echo_warning": self.echo_warning and bool(mix.echo),
                        "skipped": len(self._refused.intersection(clips))}
         self.svc.radio_mark = mark(self.svc)
