@@ -586,6 +586,8 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_same_degrees", "Call the temperature unchanged within (°F)", 2, "int",
           "Compares today with yesterday until noon, then tomorrow with today.",
           min=0, max=10, group="Radio"),
+    Field("radio_news_feels_degrees", "Say how it feels when it differs by (°F)", 3, "int",
+          min=1, max=30, group="Radio"),
     Field("radio_news_alerts", "Georgia weather alerts", True, "bool",
           "National Weather Service. Severe warnings also air between bulletins.",
           group="Radio"),

@@ -149,7 +149,9 @@ def station(service, monkeypatch):
             b.warn(p, get=get, clock=lambda: at)
         else:
             b.tick(p, clock=lambda: at, get=get,
-                   collect=lambda *a: ([g.Story("tour", "UGA", g.UGA, "خبر")], []))
+                   collect=lambda *a: ([
+                       g.Story("show", "Fox Theatre", g.FOX, "کنسرت", activity="کنسرت"),
+                       g.Story("sky", "NWS", g.NWS, "هوا")], []))
         return list(said)
 
     return tick, sky
@@ -197,7 +199,7 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     night = dict(ends="2026-12-25T08:00:00-05:00")
     sky["raw"] = feed(alert("Freeze Watch", LOWNDES, **night))
     said = tick(hour - 600)
-    assert "احتمال یخ‌بندان" in said[2] and said[3] == "خبر"
+    assert "احتمال یخ‌بندان" in said[2] and said[3:] == ["هوا", "کنسرت"]
     assert not tick(hour - 540)
     # The watch became a warning before the bulletin aired.
     sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night))
@@ -207,7 +209,7 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     # Over during the bulletin's half hour: off the air at once, then recorded without it.
     sky["raw"] = feed()
     said = tick(hour + 60)
-    assert said and not any("یخ‌بندان" in x for x in said)
+    assert said[2:] == ["کنسرت", "هوا"]
     assert b.available(service, hour + 60)[0]["clip"] != clip["clip"]
 
 
@@ -228,9 +230,9 @@ def test_a_hard_line_is_shortened_and_a_failed_warning_is_shown(service, station
     region, short = story.shorter
     assert "کاب" in story.text and "کاب" not in region and "پناه ببرید" in region
     assert "ساعت" in region and "ساعت" not in short
-    kept, sound = b.say_alert(lambda text: "sound" if text == short else None, story)
+    kept, sound = b.say(lambda text: "sound" if text == short else None, story)
     assert kept.text == short and sound == "sound"
-    assert b.say_alert(lambda text: None, story) is None
+    assert b.say(lambda text: None, story) is None
 
     def broken(p, text):
         raise radio.VoiceError("no voice")
@@ -271,9 +273,24 @@ def readings(*celsius):
         "value": x, "unitCode": "wmoUnit:degC", "qualityControl": "V"}}} for x in celsius]})
 
 
-def sky(raw, hour, read, **options):
+def hourly(temp, feels, uom="wmoUnit:degC", updated="2026-12-24T05:00:00-05:00"):
+    """°C for the hours since midnight UTC. The next hours differ."""
+    def series(value):
+        return {"uom": uom, "values": [
+            {"validTime": "2026-12-24T00:00:00+00:00/PT3H", "value": 30},
+            {"validTime": "2026-12-24T14:00:00+00:00/PT12H", "value": value},
+            {"validTime": "2026-12-25T02:00:00+00:00/PT1H", "value": -30}]}
+    return json.dumps({"properties": {
+        "updateTime": updated, "temperature": series(temp), "apparentTemperature": series(feels)}})
+
+
+def sky(raw, hour, read, grid=None, **options):
     at = NOW.replace(hour=hour, minute=0)
-    return [x.text for x in g.weather(raw, at, at, 18, read=read, **options)]
+
+    def get(url):
+        return (grid or hourly(4, 1)) if url == g.GRID else read(url)
+
+    return list(g.weather(raw, at, at, 18, read=read and get, **options))
 
 
 def test_weather_compares_tomorrow_with_today_and_mornings_with_yesterday():
@@ -283,24 +300,40 @@ def test_weather_compares_tomorrow_with_today_and_mornings_with_yesterday():
         asked.append(url)
         return readings(10, 15, None, 20)  # 68°F
 
-    text, = sky(forecast(48, 38), 15, station, same=2)
-    assert text == ("به گزارش هواشناسی، فردا آتلانتا حدود ده درجه سردتر از امروز می‌شود. "
-                    "بیشینهٔ دما حدود سی و هشت درجهٔ فارنهایت است. احتمال بارش هم چهل درصد است.")
+    story, = sky(forecast(48, 38), 15, station, same=2)
+    change = ("فردا حدود ده درجه سردتر از امروز می‌شود. بیشینهٔ دما حدود سی و هشت درجهٔ فارنهایت "
+              "است. احتمال بارش هم چهل درصد است.")
+    assert story.text == ("به گزارش هواشناسی، الان دمای آتلانتا حدود سی و نه درجه است، ولی سی و "
+                          "چهار درجه احساس می‌شود. " + change)
+    assert story.shorter == ("به گزارش هواشناسی، در آتلانتا، " + change,)
     assert not asked
     # In the evening the forecast has dropped today: use what the station measured.
-    text, = sky(forecast(80, first=25), 20, station, same=2)
-    assert "فردا آتلانتا حدود دوازده درجه گرم‌تر از امروز" in text
+    story, = sky(forecast(80, first=25), 20, station, same=2)
+    assert "فردا حدود دوازده درجه گرم‌تر از امروز" in story.text
     assert "start=2026-12-24T17:00:00Z&end=2026-12-24T23:00:00Z" in asked.pop()
-    text, = sky(forecast(67, 38), 9, station, same=2)
-    assert "هوای امروز در آتلانتا تقریباً مثل دیروز است." in text and "شصت و هفت" in text
+    story, = sky(forecast(67, 38), 9, station, same=2)
+    assert "هوای امروز تقریباً مثل دیروز است." in story.text and "شصت و هفت" in story.text
     assert "start=2026-12-23T17:00:00Z" in asked.pop()
 
 
-def test_weather_without_a_comparison_says_the_forecast_and_reports_it():
+def test_how_it_feels_is_said_only_when_it_differs():
+    summer, = sky(forecast(90, 91), 15, lambda url: "", hourly(32, 38), feels=3)
+    assert "حدود نود درجه است، ولی صد درجه احساس می‌شود." in summer.text
+    calm, = sky(forecast(90, 91), 15, lambda url: "", hourly(20, 20.5), feels=3)
+    assert "الان دمای آتلانتا حدود شصت و هشت درجه است. فردا" in calm.text
+
+
+def test_missing_parts_of_the_weather_are_left_out_and_reported():
+    for grid in ("not json", hourly(4, 1, uom="wmoUnit:K"),
+                 hourly(4, 1, updated="2026-12-22T05:00:00-05:00")):
+        skipped = []
+        story, = sky(forecast(48, 38), 15, lambda url: "", grid, skipped=skipped)
+        assert story.text.startswith("به گزارش هواشناسی، در آتلانتا، فردا حدود ده درجه سردتر")
+        assert skipped == ["NWS current temperature"]
     for reply in (readings(10, 12), "not json"):
         skipped = []
-        text, = sky(forecast(67, 38), 9, lambda url, reply=reply: reply, skipped=skipped)
-        assert "بیشینهٔ دمای امروز" in text or "کمینهٔ دمای امشب" in text
+        story, = sky(forecast(67, 38), 9, lambda url, reply=reply: reply, skipped=skipped)
+        assert "بیشینهٔ دمای امروز" in story.text or "کمینهٔ دمای امشب" in story.text
         assert skipped == ["NWS temperature comparison"]
     assert not sky(forecast(20, 10, unit="C"), 15, None)
 
@@ -310,7 +343,7 @@ def test_weather_without_a_comparison_says_the_forecast_and_reports_it():
     ("فردا", "امروز"), ("چهل درصد", "پنجاه درصد"),
 ])
 def test_a_wrong_number_or_direction_in_the_forecast_never_airs(service, wrong):
-    line = ("به گزارش هواشناسی، فردا آتلانتا حدود ده درجه سردتر از امروز می‌شود. "
+    line = ("به گزارش هواشناسی، فردا حدود ده درجه سردتر از امروز می‌شود. "
             "بیشینهٔ دما حدود سی و هشت درجهٔ فارنهایت است. احتمال بارش هم چهل درصد است.")
 
     def check(heard):

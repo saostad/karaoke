@@ -357,7 +357,7 @@ def produce(
         for story in alerts:
             details["draft"] = asdict(story)
             update("speaking")
-            if spoken := say_alert(take, story):
+            if spoken := say(take, story):
                 item, (chunk, hz) = spoken
                 if hz != rate:
                     raise ValueError("Voice changed")
@@ -372,7 +372,10 @@ def produce(
         outings = [x for x in items if x.activity]
         other = [x for x in items if not x.activity]
         events_used = 0
-        for story in outings[:1] + other + outings[1:]:
+        lineup = outings[:1] + other + outings[1:]
+        if alerts:  # the temperature belongs with them, and must not run out of time
+            lineup.sort(key=lambda x: x.source != "NWS")
+        for story in lineup:
             if community_used and story.community:
                 continue
             if story.activity and (events_used >= details["calendar"]["limit"] or
@@ -382,10 +385,10 @@ def produce(
             update("speaking")
             if int(clock()) >= end:
                 break
-            item = take(story.text)
-            if item is None:
+            spoken = say(take, story)
+            if spoken is None:
                 continue
-            chunk, hz = item
+            story, (chunk, hz) = spoken
             if hz != rate:
                 raise ValueError("Voice changed")
             total = seconds + len(chunk) / rate + s["radio_news_pause"]
@@ -430,16 +433,16 @@ def produce(
             reviewer.listener.close()
 
 
-def say_alert(take: Callable, story: georgia.Story) -> tuple[georgia.Story, tuple] | None:
-    """An alert that can't be read well is still said, with fewer details."""
+def say(take: Callable, story: georgia.Story) -> tuple[georgia.Story, tuple] | None:
+    """What can't be read well is still said, with fewer details."""
     for text in dict.fromkeys((story.text, *story.shorter)):
         if sound := take(text):
             if text != story.text:
-                log.warning("Weather alert shortened after its reading failed review",
-                            extra={"fallback": True, "alert": story.key})
+                log.warning("Story shortened after its reading failed review",
+                            extra={"fallback": True, "story": story.key})
             return replace(story, text=text), sound
-    log.error("Weather alert withheld, its reading failed review",
-              extra={"fallback": True, "alert": story.key})
+    log.error("Story withheld, its reading failed review",
+              extra={"fallback": True, "story": story.key})
     return None
 
 
@@ -492,7 +495,7 @@ def warn(
         opening = take("خبر فوری هواشناسی.")
         parts, rates = ([opening[0]], {opening[1]}) if opening else ([], set())
         for story in urgent:
-            if spoken := say_alert(take, story):
+            if spoken := say(take, story):
                 item, (chunk, rate) = spoken
                 parts.append(chunk)
                 rates.add(rate)

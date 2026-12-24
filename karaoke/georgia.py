@@ -25,7 +25,8 @@ from .radio import fa_month, fa_number, fa_ordinal, fa_time
 
 log = logging.getLogger(__name__)
 ATL = ZoneInfo("America/New_York")
-NWS = "https://api.weather.gov/gridpoints/FFC/51,87/forecast"
+GRID = "https://api.weather.gov/gridpoints/FFC/51,87"  # hourly, with how it feels
+NWS = GRID + "/forecast"
 OBSERVED = "https://api.weather.gov/stations/KATL/observations"  # Atlanta's official readings
 PARKS = "https://explore.gastateparks.org/events"
 UGA = "https://calendar.uga.edu/calendar.ics"
@@ -121,11 +122,12 @@ class Story:
     community: bool = False
     activity: str = ""
     event_at: int | None = None
-    # Weather alerts (weather_alerts.py): the events' IDs, when the line stops being true, a
-    # shorter lines if this one can't be read well, and whether it can wait for the next hour.
+    # What to say when this line can't be read well.
+    shorter: tuple[str, ...] = ()
+    # Weather alerts (weather_alerts.py): the events' IDs, when the line stops being true and
+    # whether it can't wait for the next hour.
     alerts: tuple[str, ...] = ()
     until: int | None = None
-    shorter: tuple[str, ...] = ()
     urgent: bool = False
 
 
@@ -682,12 +684,33 @@ def compared(periods: list[dict], at: datetime, same: int, read: Callable[[str],
     temp = p["temperature"]
     change = temp - past
     if abs(change) <= same:
-        said = f"هوای {names[0]} در آتلانتا تقریباً مثل {names[1]} است."
+        said = f"هوای {names[0]} تقریباً مثل {names[1]} است."
     else:
         side = "گرم‌تر" if change > 0 else "سردتر"
-        said = (f"{names[0]} آتلانتا حدود {fa_number(abs(change))} درجه {side} از "
-                f"{names[1]} می‌شود.")
+        said = f"{names[0]} حدود {fa_number(abs(change))} درجه {side} از {names[1]} می‌شود."
     return said + f" بیشینهٔ دما حدود {degrees(temp)} درجهٔ فارنهایت است." + rain(p)
+
+
+def felt(raw: str, at: datetime, hours: int, least: int) -> str:
+    """This hour's temperature in Atlanta, and how it feels when wind or humidity changes it."""
+    data = json.loads(raw)["properties"]
+    if not timedelta() <= at - datetime.fromisoformat(data["updateTime"]) <= timedelta(hours=hours):
+        raise ValueError("Outdated hourly forecast")
+
+    def value(name: str) -> int:
+        series = data[name]
+        if series["uom"] != "wmoUnit:degC":
+            raise ValueError("Unexpected temperature")
+        # Each value holds from its time until the next one's.
+        past = [x["value"] for x in series["values"]
+                if datetime.fromisoformat(x["validTime"].split("/")[0]) <= at]
+        return round(past[-1] * 9 / 5 + 32)
+
+    temp, feels = value("temperature"), value("apparentTemperature")
+    said = f"الان دمای آتلانتا حدود {degrees(temp)} درجه است"
+    if abs(temp - feels) >= least:
+        said += f"، ولی {degrees(feels)} درجه احساس می‌شود"
+    return said + ". "
 
 
 def degrees(temp: int) -> str:
@@ -702,22 +725,35 @@ def rain(p: dict) -> str:
 
 
 def weather(
-    raw: str, at: datetime, expires: datetime, hours: int, *, same: int = 0,
+    raw: str, at: datetime, expires: datetime, hours: int, *, same: int = 0, feels: int = 1,
     read: Callable[[str], str] | None = None, skipped: list[str] | None = None,
 ) -> Iterator[Story]:
     data = json.loads(raw)["properties"]
     if not timedelta() <= at - datetime.fromisoformat(data["updateTime"]) <= timedelta(hours=hours):
         raise ValueError("Outdated forecast")
+    now = change = ""
+
+    def without(what: str, exc: Exception) -> None:
+        log.warning("Part of the forecast is unavailable, leaving it out",
+                    extra={"fallback": True, "part": what, "cause": type(exc).__name__})
+        if skipped is not None:
+            skipped.append(f"NWS {what}")
+
     if read:
         try:
-            line = compared(data["periods"], at, same, read)
-            yield Story(f"nws {at.date()} change", "NWS", NWS, "به گزارش هواشناسی، " + line)
-            return
+            now = felt(read(GRID), at, hours, feels)
         except Exception as exc:
-            log.warning("Temperature comparison unavailable, using the forecast alone",
-                        extra={"fallback": True, "cause": type(exc).__name__})
-            if skipped is not None:
-                skipped.append("NWS temperature comparison")
+            without("current temperature", exc)
+        try:
+            change = compared(data["periods"], at, same, read)
+        except Exception as exc:
+            without("temperature comparison", exc)
+    if change:
+        says = "به گزارش هواشناسی، "
+        alone = says + "در آتلانتا، " + change
+        yield Story(f"nws {at.date()} change", "NWS", NWS, says + now + change if now else alone,
+                    shorter=(alone,) if now else ())
+        return
     for p in data["periods"]:
         if datetime.fromisoformat(p["endTime"]) < expires:
             continue
@@ -858,7 +894,8 @@ def collect(
         try:
             if url == NWS:
                 stories = weather(read(url), at, expires, s["radio_news_fresh"], read=read,
-                                  same=s["radio_news_same_degrees"], skipped=skipped)
+                                  same=s["radio_news_same_degrees"],
+                                  feels=s["radio_news_feels_degrees"], skipped=skipped)
             elif url in (UGA, PARKS, PCC) or name in HIGHLIGHTS:
                 if not s["radio_news_events"]:
                     continue
