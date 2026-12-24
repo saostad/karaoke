@@ -305,7 +305,9 @@ def test_weather_compares_tomorrow_with_today_and_mornings_with_yesterday():
               "است. احتمال بارش هم چهل درصد است.")
     assert story.text == ("به گزارش هواشناسی، الان دمای آتلانتا حدود سی و نه درجه است، ولی سی و "
                           "چهار درجه احساس می‌شود. " + change)
-    assert story.shorter == ("به گزارش هواشناسی، در آتلانتا، " + change,)
+    # When the voice slurs the unit, how it feels is still said.
+    assert story.shorter == (story.text.replace("درجهٔ فارنهایت", "درجه"),
+                             "به گزارش هواشناسی، در آتلانتا، " + change)
     assert not asked
     # In the evening the forecast has dropped today: use what the station measured.
     story, = sky(forecast(80, first=25), 20, station, same=2)
@@ -338,13 +340,14 @@ def test_missing_parts_of_the_weather_are_left_out_and_reported():
     assert not sky(forecast(20, 10, unit="C"), 15, None)
 
 
+@pytest.mark.parametrize("unit", ["درجهٔ فارنهایت", "درجه"])
 @pytest.mark.parametrize("wrong", [
     ("ده درجه", "دو درجه"), ("سی و هشت", "سی و شش"), ("سردتر", "گرم‌تر"),
     ("فردا", "امروز"), ("چهل درصد", "پنجاه درصد"),
 ])
-def test_a_wrong_number_or_direction_in_the_forecast_never_airs(service, wrong):
+def test_a_wrong_number_or_direction_in_the_forecast_never_airs(service, wrong, unit):
     line = ("به گزارش هواشناسی، فردا حدود ده درجه سردتر از امروز می‌شود. "
-            "بیشینهٔ دما حدود سی و هشت درجهٔ فارنهایت است. احتمال بارش هم چهل درصد است.")
+            f"بیشینهٔ دما حدود سی و هشت {unit} است. احتمال بارش هم چهل درصد است.")
 
     def check(heard):
         return news_quality.compare(line, heard, ["a"], ["a"], service.settings)["reason"]

@@ -751,8 +751,10 @@ def weather(
     if change:
         says = "به گزارش هواشناسی، "
         alone = says + "در آتلانتا، " + change
-        yield Story(f"nws {at.date()} change", "NWS", NWS, says + now + change if now else alone,
-                    shorter=(alone,) if now else ())
+        full = says + now + change
+        # The unit is what the voice slurs most in the long reading. Drop it before the facts.
+        yield Story(f"nws {at.date()} change", "NWS", NWS, full if now else alone,
+                    shorter=(full.replace("درجهٔ فارنهایت", "درجه"), alone) if now else ())
         return
     for p in data["periods"]:
         if datetime.fromisoformat(p["endTime"]) < expires:

@@ -166,7 +166,7 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "time"
     elif not same_dates(text, heard):
         reason = "date"
-    elif "فارنهایت" in a and forecast_words(text) != forecast_words(heard):
+    elif AMOUNT.search(a) and forecast_words(text) != forecast_words(heard):
         reason = "number"
     elif weather_alerts.SAYS in text and directions(text) != directions(heard):
         reason = "name"
