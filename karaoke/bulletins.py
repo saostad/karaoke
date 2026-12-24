@@ -9,14 +9,14 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import soundfile as sf
 
-from . import georgia, news_quality, radio
+from . import georgia, news_quality, radio, weather_alerts
 
 if TYPE_CHECKING:
     from .service import Service
@@ -27,7 +27,7 @@ RETIRED_SOURCES = {"GDOT", "MARTA"}
 
 def calendar_rules(s: Any) -> dict:
     return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"],
-            "ahead": s["radio_news_ahead"]}
+            "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"]}
 
 
 def current(row: Any, s: Any) -> bool:
@@ -73,23 +73,83 @@ def available(svc: Service, now: int) -> list[dict[str, Any]]:
     if not svc.settings["radio_news"]:
         return []
     windows = {start: end for start, end, _ in schedule(svc.settings, now)}
+    active = alert_ids(svc, now)
     rows = svc.db.conn().execute(
         "SELECT * FROM bulletins WHERE expires>? AND state='ready' ORDER BY start DESC", (now,)
     )
-    return [
-        {
+    out, on_air = [], False
+    for r in rows:
+        urgent = json.loads(r["detail"]).get("urgent")
+        # Whatever is newer already says the warnings that are still in effect.
+        if (urgent and on_air
+                or active is not None and cancelled(r, active)
+                or not urgent and r["start"] not in windows
+                or not news_quality.usable(r, svc.settings)
+                or not current(r, svc.settings)
+                or not (svc.radio_dir / r["clip"]).is_file()):
+            continue
+        on_air |= r["start"] <= now
+        out.append({
             "start": r["start"],
-            "end": min(windows[r["start"]], r["expires"]),
+            "end": r["expires"] if urgent else min(windows[r["start"]], r["expires"]),
             "clip": r["clip"],
             "what": "news",
             "id": r["start"],
-        }
-        for r in rows
-        if r["start"] in windows
-        and news_quality.usable(r, svc.settings)
-        and current(r, svc.settings)
-        and (svc.radio_dir / r["clip"]).is_file()
-    ]
+        })
+    return out
+
+
+def watch(svc: Service, now: int, get: Callable[[str], str] | None = None) -> None:
+    """Read the active weather alerts again when it is time."""
+    s, last = svc.settings, svc.weather_alerts
+    if not s["radio_news_alerts"]:
+        svc.weather_alerts = {"checked": 0, "raw": None, "issue": None}
+        return
+    if now - last["checked"] < s["radio_news_alert_seconds"]:
+        return
+    try:
+        raw = get(weather_alerts.URL) if get else georgia.fetch(weather_alerts.URL, s)
+        weather_alerts.stories(raw, datetime.fromtimestamp(now, georgia.ATL))
+        svc.weather_alerts = {"checked": now, "raw": raw, "issue": None}
+    except Exception as exc:
+        log.error("Weather alerts unavailable, retrying",
+                  extra={"fallback": True, "cause": type(exc).__name__})
+        svc.weather_alerts = {
+            "checked": now, "raw": None,
+            "issue": "Weather alerts unavailable. Retrying automatically."}
+
+
+def active_alerts(svc: Service, now: int, air: int | None = None) -> list[georgia.Story] | None:
+    """None when the feed can't be read: unknown is not the same as no alerts."""
+    raw = svc.weather_alerts["raw"]
+    if raw is None:
+        return None
+    return weather_alerts.stories(raw, *(
+        datetime.fromtimestamp(x, georgia.ATL) for x in (now, air or now)))
+
+
+def alert_ids(svc: Service, now: int) -> set[str] | None:
+    active = active_alerts(svc, now)
+    return None if active is None else {i for x in active for i in x.alerts}
+
+
+def cancelled(row: Any, active: set[str]) -> bool:
+    """It says an alert that is over."""
+    return any(x.get("alerts") and active.isdisjoint(x["alerts"])
+               for x in json.loads(row["detail"])["items"])
+
+
+def outdated(svc: Service, row: Any, now: int) -> bool:
+    """The alerts changed since this bulletin was recorded. One on the air changes only when
+    it is no longer true: new warnings have their own, and the rest wait for the next hour."""
+    if row["expires"] <= now:
+        return True
+    active = active_alerts(svc, now, row["start"])
+    if active is None:
+        return False
+    return cancelled(row, {i for x in active for i in x.alerts}) or (
+        now < row["start"] and
+        json.loads(row["detail"]).get("active", []) != [x.text for x in active])
 
 
 def status(svc: Service, *, include_review: bool = False) -> dict[str, Any] | None:
@@ -102,6 +162,17 @@ def status(svc: Service, *, include_review: bool = False) -> dict[str, Any] | No
     if row and current(row, svc.settings):
         if row["state"] != "ready" or news_quality.usable(row, svc.settings):
             result.update(json.loads(row["detail"]), state=row["state"])
+    if svc.settings["radio_news_alerts"]:
+        urgent = svc.db.conn().execute(
+            "SELECT state, detail FROM bulletins WHERE start<=? AND expires>? "
+            "AND json_extract(detail, '$.urgent') ORDER BY start DESC LIMIT 1", (now, now)
+        ).fetchone()
+        failed = urgent and {
+            "error": json.loads(urgent["detail"]).get("issue"),
+            "unverified": "Severe warning withheld. Its reading failed review. Retrying.",
+        }.get(urgent["state"])
+        result["alerts"] = {"issue": svc.weather_alerts["issue"] or failed,
+                            "items": [x.text for x in active_alerts(svc, now) or []]}
     result["withheld"] = len(result.get("review", []))
     if not include_review:
         result.pop("review", None)
@@ -242,12 +313,20 @@ def produce(
             "AND start>=? AND start<? ORDER BY start",
             (start - s["radio_news_history"] * 86400, start),
         )
-        history = [item | {"start": row["start"]}
-                   for row in previous for item in json.loads(row["detail"])["items"]]
+        aired = [item | {"start": row["start"]}
+                 for row in previous for item in json.loads(row["detail"])["items"]]
+        history = [x for x in aired if not x.get("alerts")]
+        active = active_alerts(svc, now, start) or []
+        details["active"] = [x.text for x in active]
+        warned = 0.0
+        if svc.weather_alerts["issue"]:
+            details["skipped"].append(weather_alerts.SOURCE)
+        alerts = weather_alerts.pick(
+            active, [x for x in aired if x.get("alerts")], s["radio_news_alert_items"])
         items = list(ordered(pool, history, s["radio_news_community"], slot,
                              repeats=s["radio_news_repeats"],
                              airings=s["radio_news_airings"], since=start - 86400))
-        if not items:
+        if not items and not alerts:
             log.warning(
                 "No recent eligible local stories, regular break",
                 extra={"fallback": True, "slot": slot},
@@ -275,6 +354,18 @@ def produce(
             raise ValueError("Voice changed")
         seconds = (len(lead) + len(tail)) / rate + s["radio_news_pause"]
         parts = [lead]
+        for story in alerts:
+            details["draft"] = asdict(story)
+            update("speaking")
+            if spoken := say_alert(take, story):
+                item, (chunk, hz) = spoken
+                if hz != rate:
+                    raise ValueError("Voice changed")
+                warned += len(chunk) / rate + s["radio_news_pause"]
+                parts.append(chunk)
+                details["items"].append(asdict(item))
+        # Alerts come on top of the usual length, up to the longest bulletin.
+        seconds += warned
         community_used = False
         # Give the first outing its usual position. Offer a second only after
         # the other headlines, and count only audio that actually made the cut.
@@ -307,10 +398,12 @@ def produce(
             details["items"].append(asdict(story))
             events_used += bool(story.activity)
             community_used |= story.community
-            if seconds >= s["radio_news_target"]:
+            if seconds - warned >= s["radio_news_target"]:
                 break
         details.pop("draft", None)
-        if len(parts) == 1 or seconds < s["radio_news_minimum"] or int(clock()) >= end:
+        said = [x for x in details["items"] if x["alerts"]]
+        if (len(parts) == 1 or seconds < s["radio_news_minimum"] and not said
+                or int(clock()) >= end):
             log.warning(
                 "Insufficient material for a full bulletin, regular break",
                 extra={"fallback": True, "slot": slot},
@@ -322,6 +415,7 @@ def produce(
             reviewer.finish()
         clip = save(p, [*parts, tail], rate, text)
         details["seconds"] = round(seconds, 1)
+        end = min([end, *(x["until"] for x in said if x["until"])])
         update("ready", clip)
     except Exception as exc:
         log.error(
@@ -336,12 +430,104 @@ def produce(
             reviewer.listener.close()
 
 
+def say_alert(take: Callable, story: georgia.Story) -> tuple[georgia.Story, tuple] | None:
+    """An alert that can't be read well is still said, with fewer details."""
+    for text in dict.fromkeys((story.text, *story.shorter)):
+        if sound := take(text):
+            if text != story.text:
+                log.warning("Weather alert shortened after its reading failed review",
+                            extra={"fallback": True, "alert": story.key})
+            return replace(story, text=text), sound
+    log.error("Weather alert withheld, its reading failed review",
+              extra={"fallback": True, "alert": story.key})
+    return None
+
+
+def warn(
+    p: radio.Presenter, *, get: Callable[[str], str] | None = None,
+    clock: Callable[[], float] = time.time,
+) -> None:
+    """Air a new severe warning after the song now playing, without waiting for the hour."""
+    svc, s = p.svc, p.svc.settings
+    if not s["radio_news"] or not s["radio_on"]:
+        return
+    now = int(clock())
+    watch(svc, now, get)
+    urgent = [x for x in active_alerts(svc, now) or [] if x.urgent]
+    if not urgent:
+        return
+    rows = svc.db.conn().execute(
+        "SELECT start, state, detail FROM bulletins WHERE start>? AND start<=? ORDER BY start DESC",
+        (now - 86400, now)).fetchall()
+    aired = {i for r in rows if r["state"] == "ready"
+             for x in json.loads(r["detail"])["items"] for i in x.get("alerts", ())}
+    new = [x for x in urgent if not aired.issuperset(x.alerts)]
+    last = next((r for r in rows if json.loads(r["detail"]).get("urgent")), None)
+    if not new:
+        return
+    if last and now - last["start"] < s["radio_news_alert_gap"] * 60 and not (
+            last["state"] == "ready" and any(x.key in weather_alerts.NOW for x in new)):
+        return
+    start = now  # its ID. A whole minute could be a scheduled bulletin's.
+    while start % 60 == 0 or svc.db.conn().execute(
+            "SELECT 1 FROM bulletins WHERE start=?", (start,)).fetchone():
+        start -= 1
+    details: dict[str, Any] = {
+        "model": p.model or s["radio_voice_fa"], "provider": "Smart Voices", "urgent": True,
+        "calendar": calendar_rules(s), "items": [], "skipped": []}
+
+    def update(state: str, expires: int, clip: str | None = None) -> None:
+        svc.db.write("INSERT OR REPLACE INTO bulletins VALUES(?,?,?,?,?,?)",
+                     (start, expires, state, now, clip, json.dumps(details, ensure_ascii=False)))
+
+    end = now + s["radio_news_window"] * 60
+    update("speaking", end)
+    reviewer = None
+    try:
+        reviewer = news_quality.Reviewer(p, details) if s["radio_news_review"] else None
+
+        def take(text: str) -> tuple[np.ndarray, int] | None:
+            return reviewer.take(text) if reviewer else speak(p, text)
+
+        opening = take("خبر فوری هواشناسی.")
+        parts, rates = ([opening[0]], {opening[1]}) if opening else ([], set())
+        for story in urgent:
+            if spoken := say_alert(take, story):
+                item, (chunk, rate) = spoken
+                parts.append(chunk)
+                rates.add(rate)
+                details["items"].append(asdict(item))
+        if not details["items"]:
+            update("unverified", end)
+            return
+        if len(rates) != 1:
+            raise ValueError("Voice changed")
+        if reviewer:
+            reviewer.finish()
+        rate = rates.pop()
+        clip = save(p, parts, rate, "\n".join(x["text"] for x in details["items"]))
+        details["seconds"] = round(sum(map(len, parts)) / rate, 1)
+        update("ready", min([end, *(x["until"] for x in details["items"] if x["until"])]), clip)
+        log.info("Severe weather warning recorded", extra={"alerts": len(details["items"])})
+    except Exception as exc:
+        log.error("Severe weather warning could not be recorded, retrying",
+                  extra={"cause": type(exc).__name__, "fallback": True})
+        details["issue"] = "Check AvazNevis, AvaSanj and Smart Voices on the radio computer."
+        update("error", end)
+    finally:
+        if reviewer:
+            reviewer.listener.close()
+    svc.radio_mark = radio.mark(svc)
+
+
 def tick(
-    p: radio.Presenter, *, collect: Callable = georgia.collect, clock: Callable = time.time
+    p: radio.Presenter, *, collect: Callable = georgia.collect, clock: Callable = time.time,
+    get: Callable[[str], str] | None = None,
 ) -> None:
     svc, s = p.svc, p.svc.settings
     if not s["radio_news"] or not s["radio_on"]:
         return
+    warn(p, get=get, clock=clock)
     now = int(clock())
     for start, end, slot in schedule(s, now):
         early = s["radio_news_times"] != "hourly" and slot in (1, 3)
@@ -351,7 +537,8 @@ def tick(
         row = svc.db.conn().execute("SELECT * FROM bulletins WHERE start=?", (start,)).fetchone()
         if row and current(row, s):
             if (row["state"] == "ready" and news_quality.usable(row, s)
-                    and (svc.radio_dir / row["clip"]).is_file()):
+                    and (svc.radio_dir / row["clip"]).is_file()
+                    and not outdated(svc, row, now)):
                 continue
             if now - row["checked"] < s["radio_news_retry"] * 60:
                 continue

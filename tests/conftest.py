@@ -36,7 +36,17 @@ class FakePipeline:
 
 
 @pytest.fixture
-def service(data_dir):
+def calm_weather(monkeypatch):
+    """No test asks the National Weather Service."""
+    from karaoke import georgia, weather_alerts
+
+    fetch = georgia.fetch
+    monkeypatch.setattr(georgia, "fetch", lambda url, settings: '{"features": []}'
+                        if url == weather_alerts.URL else fetch(url, settings))
+
+
+@pytest.fixture
+def service(data_dir, calm_weather):
     from karaoke.config import Settings
     from karaoke.service import Service
 

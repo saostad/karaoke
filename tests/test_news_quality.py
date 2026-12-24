@@ -222,7 +222,7 @@ def test_local_inspection_handles_long_gaps_and_mismatched_revision(service, mon
 
 
 def test_weather_unit_cannot_hide_in_a_good_match(service):
-    text = ("طبق پیش‌بینی هواشناسی آمریکا، کمینهٔ دمای امشب در آتلانتا حدود "
+    text = ("به گزارش هواشناسی، کمینهٔ دمای امشب در آتلانتا حدود "
             "چهل و یک درجهٔ فارنهایت است. احتمال بارش هم نود و چهار درصد است.")
 
     def reason(unit):

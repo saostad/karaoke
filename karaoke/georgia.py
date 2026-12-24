@@ -13,7 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -26,6 +26,7 @@ from .radio import fa_month, fa_number, fa_ordinal, fa_time
 log = logging.getLogger(__name__)
 ATL = ZoneInfo("America/New_York")
 NWS = "https://api.weather.gov/gridpoints/FFC/51,87/forecast"
+OBSERVED = "https://api.weather.gov/stations/KATL/observations"  # Atlanta's official readings
 PARKS = "https://explore.gastateparks.org/events"
 UGA = "https://calendar.uga.edu/calendar.ics"
 TODAY = "https://news.uga.edu/feed/"
@@ -120,6 +121,12 @@ class Story:
     community: bool = False
     activity: str = ""
     event_at: int | None = None
+    # Weather alerts (weather_alerts.py): the events' IDs, when the line stops being true, a
+    # shorter lines if this one can't be read well, and whether it can wait for the next hour.
+    alerts: tuple[str, ...] = ()
+    until: int | None = None
+    shorter: tuple[str, ...] = ()
+    urgent: bool = False
 
 
 def fetch(url: str, settings: Any) -> str:
@@ -636,10 +643,81 @@ def events(
                 )
 
 
-def weather(raw: str, at: datetime, expires: datetime, hours: int) -> Iterator[Story]:
+def afternoon(raw: str) -> int:
+    """The highest temperature a station measured, in whole °F."""
+    seen = [
+        x["value"] for f in json.loads(raw)["features"]
+        if (x := f["properties"]["temperature"])["value"] is not None
+        # The Weather Service marks readings that failed its checks.
+        and x["unitCode"] == "wmoUnit:degC" and x["qualityControl"] not in ("X", "Q", "B")
+    ]
+    if len(seen) < 3:
+        raise ValueError("Too few temperature readings")
+    return round(max(seen) * 9 / 5 + 32)
+
+
+def compared(periods: list[dict], at: datetime, same: int, read: Callable[[str], str]) -> str:
+    """People feel a change more than a number: until noon today against yesterday, then
+    tomorrow against today."""
+    at = at.astimezone(ATL)
+    highs = {datetime.fromisoformat(p["startTime"]).astimezone(ATL).date(): p
+             for p in periods if p["isDaytime"]}
+    early = at.hour < 12
+    day = at.date() + timedelta(days=not early)
+    before = day - timedelta(days=1)
+    names = ("امروز", "دیروز") if early else ("فردا", "امروز")
+    p = highs[day]
+    if any(x["temperatureUnit"] != "F" or type(x["temperature"]) is not int
+           for x in (p, highs.get(before, p))):
+        raise ValueError("Unexpected temperature")
+    if before in highs:
+        past = highs[before]["temperature"]
+    else:
+        # The forecast drops a day once its afternoon is over. A cold front can make midnight
+        # the warmest hour, so use the same afternoon hours that the forecast describes.
+        noon = datetime.combine(before, datetime.min.time(), ATL).replace(hour=12)
+        span = (x.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+                for x in (noon, noon.replace(hour=18)))
+        past = afternoon(read(OBSERVED + "?start={}&end={}&limit=500".format(*span)))
+    temp = p["temperature"]
+    change = temp - past
+    if abs(change) <= same:
+        said = f"هوای {names[0]} در آتلانتا تقریباً مثل {names[1]} است."
+    else:
+        side = "گرم‌تر" if change > 0 else "سردتر"
+        said = (f"{names[0]} آتلانتا حدود {fa_number(abs(change))} درجه {side} از "
+                f"{names[1]} می‌شود.")
+    return said + f" بیشینهٔ دما حدود {degrees(temp)} درجهٔ فارنهایت است." + rain(p)
+
+
+def degrees(temp: int) -> str:
+    return ("منفی " if temp < 0 else "") + fa_number(abs(temp))
+
+
+def rain(p: dict) -> str:
+    chance = p["probabilityOfPrecipitation"]["value"]
+    if isinstance(chance, int) and 0 < chance <= 100:
+        return f" احتمال بارش هم {fa_number(chance)} درصد است."
+    return ""
+
+
+def weather(
+    raw: str, at: datetime, expires: datetime, hours: int, *, same: int = 0,
+    read: Callable[[str], str] | None = None, skipped: list[str] | None = None,
+) -> Iterator[Story]:
     data = json.loads(raw)["properties"]
     if not timedelta() <= at - datetime.fromisoformat(data["updateTime"]) <= timedelta(hours=hours):
         raise ValueError("Outdated forecast")
+    if read:
+        try:
+            line = compared(data["periods"], at, same, read)
+            yield Story(f"nws {at.date()} change", "NWS", NWS, "به گزارش هواشناسی، " + line)
+            return
+        except Exception as exc:
+            log.warning("Temperature comparison unavailable, using the forecast alone",
+                        extra={"fallback": True, "cause": type(exc).__name__})
+            if skipped is not None:
+                skipped.append("NWS temperature comparison")
     for p in data["periods"]:
         if datetime.fromisoformat(p["endTime"]) < expires:
             continue
@@ -650,15 +728,12 @@ def weather(raw: str, at: datetime, expires: datetime, hours: int) -> Iterator[S
         # three-digit summer highs, and reject unexpected units.
         if p["temperatureUnit"] != "F" or type(temp) is not int or abs(temp) >= 200:
             break
-        number = ("منفی " if temp < 0 else "") + fa_number(abs(temp))
         label = "بیشینهٔ دمای امروز" if p["isDaytime"] else "کمینهٔ دمای امشب"
         if p.get("name") == "Overnight" and not p["isDaytime"]:
             label = "کمینهٔ دمای بامداد"
-        line = f"طبق پیش‌بینی هواشناسی آمریکا، {label} در آتلانتا حدود {number} درجهٔ فارنهایت است."
-        rain = p["probabilityOfPrecipitation"]["value"]
-        if isinstance(rain, int) and 0 < rain <= 100:
-            line += f" احتمال بارش هم {fa_number(rain)} درصد است."
-        yield Story("nws " + str(at.date()) + label, "NWS", NWS, line)
+        line = (f"به گزارش هواشناسی، {label} در آتلانتا حدود {degrees(temp)} "
+                "درجهٔ فارنهایت است.")
+        yield Story("nws " + str(at.date()) + label, "NWS", NWS, line + rain(p))
         break
 
 
@@ -782,7 +857,8 @@ def collect(
     for name, url in sources:
         try:
             if url == NWS:
-                stories = weather(read(url), at, expires, s["radio_news_fresh"])
+                stories = weather(read(url), at, expires, s["radio_news_fresh"], read=read,
+                                  same=s["radio_news_same_degrees"], skipped=skipped)
             elif url in (UGA, PARKS, PCC) or name in HIGHLIGHTS:
                 if not s["radio_news_events"]:
                     continue

@@ -61,6 +61,8 @@ class Service:
         self.birthday_lyrics: dict[str, tuple[int, bool]] = {}
         self.recital_lyrics: dict[str, tuple[int, str, bool]] = {}
         self.radio_mark: str | None = None  # radio.mark, once the presenter looked
+        # What bulletins.watch last read: {"checked", "raw", "issue"}
+        self.weather_alerts: dict[str, Any] = {"checked": 0, "raw": None, "issue": None}
         self._measuring = threading.Lock()
         self._drawing = threading.Lock()  # one song picture at a time
         self.pipeline = None  # set by attach_pipeline

@@ -1514,6 +1514,7 @@ class Presenter:
                 break
             if name in have or name in self._refused:
                 continue
+            bulletins.warn(self)  # a long batch must not hold back a tornado warning
             self.status = {"state": "speaking", "done": len(have & clips.keys()) + spoken,
                            "total": total, "error": None, "model": self.model,
                            "updating": revision != active, "adjusting": adjusting}

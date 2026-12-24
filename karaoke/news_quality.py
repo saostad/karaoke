@@ -19,18 +19,19 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, persian_asr, radio
+from . import georgia, persian_asr, radio, weather_alerts
 from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 4
+SCHEMA = 5
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
     "آتلانتا یونایتد", "مرسدس بنز", "سالن فاکس", "تالار سمفونی", "ساوانا", "گِینزویل",
     "اِستِیت فارم", "هایکو", "باغ گیاه‌شناسی", "کمدی",
     "کریسمس", "سال نو", "اِستون مانتِن", "آکواریوم", "لَنیِر", "باغ‌وحش", "تعطیلات", "فندق‌شکن",
+    *weather_alerts.WORDS,
 )
 TIME = re.compile(
     r"ساعت\s+("
@@ -58,7 +59,9 @@ def time_words(text: str) -> tuple:
     days = sorted(map(compact, georgia.DAYS), key=len, reverse=True)
     day = re.findall("|".join(days), together)
     periods = re.findall(
-        r"بعدازظهر|ظهر|صبح|(?<!\w)شب(?!\w)", words.replace("بعد از ظهر", "بعدازظهر")
+        r"بعدازظهر|ظهر|صبح|بامداد|نیمهشب|(?<!\w)شب(?!\w)",
+        words.replace("بعد از ظهر", "بعدازظهر").replace("نیمه شب", "نیمهشب").replace(
+            "با مداد", "بامداد"),
     )
     fractions = {"ربع": "پانزده", "نیم": "سی"}
     times = [(h, fractions.get(m, m)) for h, m in TIME.findall(words)]
@@ -84,6 +87,21 @@ def same_dates(text: str, heard: str) -> bool:
     found = {(DATES[day], MONTHS[month]) for day, month in HEARD_DATE.findall(compact(heard))}
     return found.issuperset((DATES[compact(day)], MONTHS[compact(month)])
                             for day, month in WRITTEN_DATE.findall(text))
+
+
+def directions(text: str) -> list[str]:
+    return re.findall(rf"(?<!\w)({'|'.join(weather_alerts.REGIONS)})(?!\w)", plain(text))
+
+
+AMOUNT = re.compile("(منفی)?({})(درجه|درصد)".format("|".join(
+    sorted((compact(radio.fa_number(n)) for n in range(200)), key=len, reverse=True))))
+
+
+def forecast_words(text: str) -> tuple:
+    """A comparison is wrong if one number, day or direction is."""
+    text = re.sub(r"\d{3}", lambda m: radio.fa_number(int(m[0])) if m[0] < "200" else m[0], text)
+    heard = compact(text)
+    return AMOUNT.findall(heard), re.findall("سردتر|گرمتر|امروز|فردا|دیروز|امشب", heard)
 
 
 def match(a: str, b: str) -> float:
@@ -132,6 +150,9 @@ def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]
 
 
 def compare(text: str, heard: str, expected: list[str], actual: list[str], s: Any) -> dict:
+    if " شهرستان" in text:
+        # A final b is written as p by the recognizer. No Georgia county is called Cop.
+        heard = re.sub(r"(?<!\w)کاپ(?!\w)", "کاب", heard)
     a, b = compact(text), compact(heard)
     sound = match("".join(expected), "".join(actual))
     score = min(match(a, b), sound)
@@ -145,6 +166,10 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "time"
     elif not same_dates(text, heard):
         reason = "date"
+    elif "فارنهایت" in a and forecast_words(text) != forecast_words(heard):
+        reason = "number"
+    elif weather_alerts.SAYS in text and directions(text) != directions(heard):
+        reason = "name"
     elif any(
         compact(k) in a and place_score(compact(k), b) < s["radio_news_name_match"] for k in names
     ):
@@ -160,7 +185,7 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
 
 def variants(text: str) -> list[str]:
     """Retry with different pauses, vowel marks or equivalent time wording."""
-    if text.startswith("طبق پیش‌بینی هواشناسی آمریکا، ") and "فارنهایت است." in text:
+    if text.startswith(weather_alerts.SAYS) and "فارنهایت است." in text:
         # Keep both numbers intact. A different sentence ending also gives
         # the voice another chance when it runs the unit into the verb.
         marked = text.replace("فارنهایت است.", "فارِنْهایْت خواهد بود.")
