@@ -34,6 +34,20 @@ class RadioPlanTest {
         assertEquals("other", forecast("celsius"))
     }
 
+    @Test fun recitalOnlyFollowsItsOwnSongAndRotatesWithStories() {
+        val station = RadioManifest.from(JSONObject("""{"on":true,"langs":{"fa":{}},
+            "songs":{"a":{"lang":"fa","out":"recap","next":"intro","stories":[
+                {"clip":"verse","kind":"recital"},{"clip":"fact","source":"https://example.org"}]},
+                "b":{"lang":"fa","out":"other","next":"next"}}}"""))
+        fun play(song: String, next: String, heard: Set<String>) =
+            RadioPlan.clips(0, song, next, station, RadioRules(storyChance=100),
+                9, 1, heard=heard, opened=true).map { it.clip }
+        assertEquals(listOf("verse", "next"), play("a", "b", setOf("fact")))
+        assertEquals(listOf("fact", "next"), play("a", "b", setOf("verse")))
+        assertEquals(listOf("recap", "next"), play("a", "b", setOf("verse", "fact")))
+        assertEquals(listOf("other", "intro"), play("b", "a", emptySet()))
+    }
+
     @Test fun interludesAlternateOutsideTheSpeechBed() {
         val station = RadioManifest.from(JSONObject("""{"on":true,"interludeEvery":4,
             "interludes":[{"song":"x","clip":"i1"},{"song":"y","clip":"i2"}],

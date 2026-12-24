@@ -1482,3 +1482,94 @@ def test_fahrenheit_forecast_matches_unit_and_keeps_other_regions(service):
         radio:data,n:1,song:"a",next:"b",cfg:{radio_weather_every:1},
         weather:{sky:"rain", temp:-3, unit}}).filter(c=>c.what==="weather").map(c=>c.clip));
     """, **RADIO) == [["fa-rain", "fahrenheit"], ["fa-rain", "fa-cold"]]
+
+
+def test_recitals_are_bound_to_current_lyrics_and_reviewed_before_air(quick, monkeypatch):
+    from karaoke import news_quality
+
+    sid = "0123456789"
+    add(quick, sid, "پرواز", "Ebi")
+    add(quick, "abcdef0123", "پرواز", "Ebi")
+
+    def lyrics(text):
+        line = {"words": [{"text": t} for t in text.split()]}
+        quick.db.save_lyrics(sid, {"lines": [line]}, "human", None, None, None)
+
+    lyrics("یک روز پرنده ها پر می‌کشند")
+    verse = "یک روز، پرنده‌ها پر می‌کشند."
+    quick.settings.update({"radio_story_chance": 50, "radio_recitals": f"{sid} = {verse}"})
+    seen = []
+
+    class Reviewer:
+        def __init__(self, presenter, detail):
+            self.listener = self
+            self.revision = "v1"
+
+        def take(self, text):
+            seen.append(text)
+            return np.zeros(24000), 24000
+
+        def finish(self):
+            seen.append("checked")
+
+        def close(self):
+            seen.append("closed")
+
+    monkeypatch.setattr(news_quality, "Reviewer", Reviewer)
+    voice = Voice()
+    presenter = radio.Presenter(quick, voice)
+    presenter.revision = lambda _: ("v1", "test")
+
+    def recitals():
+        return [(key, item["clip"]) for key, song in radio.manifest(quick)["songs"].items()
+                for item in song.get("stories", []) if item.get("kind") == "recital"]
+
+    assert not recitals()
+    presenter.tick()
+    (key, name), = recitals()
+    assert key == sid and seen[0].startswith(verse) and "ابی" in seen[0]
+    assert seen[1:] == ["checked", "closed"] and seen[0] not in voice.said
+    assert name in set(radio.named(radio.manifest(quick, {sid})))
+    assert name not in set(radio.named(radio.manifest(quick, {"abcdef0123"})))
+    assert not radio.manifest(quick)["interludes"]
+    assert any(item.get("source") for item in radio.manifest(quick)["songs"][sid]["stories"])
+    presenter.tick()
+    assert len(seen) == 3
+    quick.settings.update({"radio_story_chance": 0})
+    assert not recitals()
+    quick.settings.update({"radio_story_chance": 50})
+    lyrics("دیگر خبری از پرنده‌ها نیست")
+    assert not recitals()
+    presenter.tick()
+    assert presenter.status["error"] and sid in presenter.status["error"]
+    assert not (quick.radio_dir / name).exists()
+    lyrics("یک روز پرنده ها پر می‌کشند")
+    monkeypatch.setattr(Reviewer, "take", lambda self, text: None)
+    presenter.tick()
+    assert not recitals() and presenter.status["error"]
+    assert radio.manifest(quick)["songs"][sid]["out"]
+    assert seen[-1] == "closed"
+
+
+@pytest.mark.parametrize("row", [
+    "wrong = سلام.", "0123456789 = ", "0123456789 = abc",
+    "0123456789 = صبح.\n0123456789 = شب.",
+])
+def test_invalid_recital_settings_are_rejected(service, row):
+    with pytest.raises(SettingsValidationError, match="song ID"):
+        service.settings.update({"radio_recitals": row})
+
+
+def test_recital_plays_after_matching_song_in_place_of_recap_and_only_once():
+    result = js("""
+      const station = data.station;
+      station.songs.a.stories = [{clip:"verse", kind:"recital"}, {clip:"fact"}];
+      const play = (song, next, heard, random) => radio.breakClips({
+        n:0, opened:true, song, next, radio:station, heard, random:()=>random,
+        cfg:{...radio.DEFAULTS, radio_story_chance:50}
+      }).map(c => c.clip);
+      return [play("a","b",[],0), play("a","b",["verse"],0),
+              play("a","b",[],0.9), play("b","a",[],0)];
+    """, station=RADIO)
+    assert result == [["verse", "b-next"], ["fact", "b-next"],
+                      ["a-out", "b-next"], ["b-out", "a-next"]]

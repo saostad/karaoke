@@ -450,6 +450,33 @@ def stories(song: dict[str, Any], lang: str, names: dict[str, str]) -> list[tupl
     return exact or general
 
 
+def in_lyrics(svc: Service, song: dict[str, Any], verse: str) -> bool:
+    """Require a contiguous quote, allowing punctuation and Persian half-spaces to vary."""
+    from .news_quality import compact, plain
+
+    sid, version = song["id"], song["lyrics_version"]
+    saved = svc.recital_lyrics.get(sid)
+    if saved and saved[:2] == (version, verse):
+        return saved[2]
+    row = svc.db.lyrics(sid, version)
+    if not row:
+        return False
+    words = plain(" ".join(w["text"] for line in row["data"]["lines"] for w in line["words"]))
+    # A joined word in the verse can span several timed tokens, but never
+    # start or end inside one.
+    quote = compact(verse)
+    offsets = {0}
+    length = 0
+    for word in words.split():
+        length += len(word)
+        offsets.add(length)
+    joined = words.replace(" ", "")
+    match = bool(quote) and any(i + len(quote) in offsets and joined.startswith(quote, i)
+                                for i in offsets)
+    svc.recital_lyrics[sid] = version, verse, match
+    return match
+
+
 def messages(settings: Any) -> list[Line]:
     """The owner's own, one a line, each in the language it is written in."""
     return [Line("fa" if _ARABIC.search(t) else "en", t)
@@ -510,6 +537,8 @@ class Plan:
     songs: dict[str, dict[str, Any]]
     takes: dict[str, str] = field(default_factory=dict)  # broadcast file → original speech
     interludes: dict[str, tuple[str, float]] = field(default_factory=dict)
+    recitals: dict[str, str] = field(default_factory=dict)  # reviewed clip → song ID
+    unmatched: set[str] = field(default_factory=set)
 
 
 class Mix(NamedTuple):
@@ -620,6 +649,13 @@ def plan(svc: Service, revision: str | None = None, *,
         out.clips.update(dict.fromkeys(station_endings()))
     out.messages = [add(m) for m in messages(s)]
     names = persian_names(s)
+    verses = dict(row.split(" = ", 1) for row in s["radio_recitals"].splitlines())
+    review_key = None
+    if verses and s["radio_story_chance"] and "fa" in out.langs:
+        from .news_quality import policy
+
+        review_key = policy(s)
+        out.unmatched = set(verses)
     for song in svc.db.songs():
         if song["status"] != "ready":
             continue
@@ -636,6 +672,18 @@ def plan(svc: Service, revision: str | None = None, *,
         info.update({k: add(line) for k, line in spoken.items()})
         if s["radio_story_chance"] and (items := stories(song, lang, names)):
             info["stories"] = [{"clip": add(line), "source": url} for line, url in items]
+        sid = song["id"]
+        if (review_key and sid in out.unmatched and lang == sung_in == "fa" and "out" in spoken
+                and in_lyrics(svc, song, verses[sid])):
+            # The story slot excludes duets and the usual recap. Every player
+            # already remembers which stories it has played.
+            line = Line("fa", f"{verses[sid]} {spoken['out'].text}")
+            key = ["recital", sid, clip_name(line, s, revision), review_key, mix]
+            name = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:16] + ".mp3"
+            out.clips[name] = line
+            out.recitals[name] = sid
+            out.unmatched.remove(sid)
+            info.setdefault("stories", []).append({"clip": name, "kind": "recital"})
     if s["radio_station_music"] and s["radio_interlude_every"]:
         for row in s["radio_interludes"].splitlines():
             sid, start = row.split()
@@ -1210,6 +1258,7 @@ class Presenter:
         self.model = ""
         self.status: dict[str, Any] = {"state": "idle", "done": 0, "total": 0, "error": None}
         self._refused: set[str] = set()
+        self._withheld: set[str] = set()
         self.echo_warning = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -1290,7 +1339,7 @@ class Presenter:
              trim_db=s["radio_peak_trim_db"])
 
     def make(self, name: str, line: Line | None, take: str | None,
-             mix: Mix) -> None:
+             mix: Mix, *, reviewed: tuple[np.ndarray, int] | None = None) -> None:
         import soundfile as sf
 
         s, out = self.svc.settings, self.svc.radio_dir / name
@@ -1321,9 +1370,13 @@ class Presenter:
             save(levelled(chime(), 44100) * 0.5, 44100, out)
             return
         try:
-            assert take is not None
-            sound, rate = self._take(line, take)
-            sound = self.finish(line, sound, rate, mix)
+            if reviewed is None:
+                assert take is not None
+                sound, rate = self._take(line, take)
+                sound = self.finish(line, sound, rate, mix)
+            else:
+                # Reviewer.take already polished and transcribed this exact audio.
+                sound, rate = reviewed
             if line.opening:
                 sound, rate = opening_mix(sound, rate, mix.bed)
             else:
@@ -1343,6 +1396,30 @@ class Presenter:
             speaker = f"{speaker} + {cohost}"
             model += "+" + cohost
         self.svc.db.add_radio_clip(name, line.lang, line.text, speaker, model)
+
+    def prepare_recitals(self, batch: Plan, have: set[str], mix: Mix, revision: str) -> None:
+        from . import news_quality
+
+        pending = batch.recitals.keys() - have - self._withheld
+        if not pending:
+            return
+        reviewer = news_quality.Reviewer(self, {})
+        try:
+            for name in sorted(pending):
+                if self._stop.is_set():
+                    return
+                line = batch.clips[name]
+                assert line is not None
+                if reviewer.revision != revision:
+                    raise VoiceError("The Persian voice changed. Retrying recitals.")
+                audio = reviewer.take(line.text)
+                if audio is None:
+                    self._withheld.add(name)
+                    continue
+                reviewer.finish()
+                self.make(name, line, None, mix, reviewed=audio)
+        finally:
+            reviewer.listener.close()
 
     def tick(self) -> int:
         """Speak what is missing; how many sentences it spoke."""
@@ -1389,7 +1466,26 @@ class Presenter:
         clips = batch.clips
         adjusting = active_mix(self.svc) != mix
         have, total, spoken, error = made(self.svc), len(clips), 0, None
+        self._withheld.intersection_update(batch.recitals)
+        if batch.recitals or batch.unmatched:
+            try:
+                self.prepare_recitals(batch, have, mix, revision)
+                missing = batch.unmatched | {batch.recitals[k] for k in self._withheld}
+                if missing:
+                    log.warning("Recitals withheld; using regular breaks",
+                                extra={"fallback": True, "song_ids": sorted(missing)})
+                    notice = "Recitals withheld. Check the lyrics or reading for " + ", ".join(
+                        sorted(missing))
+                    note_error = " ".join(filter(None, (note_error, notice)))
+            except Exception as exc:
+                log.error("Recital review unavailable; using regular breaks",
+                          extra={"fallback": True, "cause": type(exc).__name__})
+                notice = "Recitals paused. Check Smart Voices and AvazNevis on the radio Mac."
+                note_error = " ".join(filter(None, (note_error, notice)))
+            spoken += sum((self.svc.radio_dir / k).is_file() for k in batch.recitals.keys() - have)
         for name, line in clips.items():
+            if name in batch.recitals:
+                continue
             if self._stop.is_set():
                 break
             if name in have or name in self._refused:

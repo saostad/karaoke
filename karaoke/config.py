@@ -657,8 +657,11 @@ FIELDS: tuple[Field, ...] = (
           "Smart Voices voice ID for the second presenter.", group="Radio"),
     Field("radio_dialogue_pause", "Pause between presenters (s)", 0.12, "float",
           min=0, max=2, group="Radio"),
-    Field("radio_story_chance", "Artist or song stories (%)", 50, "int",
-          "Chance of a researched story instead of the usual recap, when one is available.",
+    Field("radio_recitals", "Persian lyric recitals", "", "text",
+          "One per line: song ID = short passage from its lyrics. Checked with AvazNevis "
+          "on the radio Mac and rotated with stories after that song.", group="Radio"),
+    Field("radio_story_chance", "Stories or recitals (%)", 50, "int",
+          "Chance of a story or recital instead of the usual recap, when available.",
           min=0, max=100, group="Radio"),
     Field("radio_music_gap", "Music between sentences (s)", 1.6, "float", min=0, max=10,
           group="Radio"),
@@ -916,6 +919,19 @@ def _coerce(field: Field, value: Any) -> Any:
             if not all(re.fullmatch(r"[a-f0-9]{16}\.mp3", name) for name in names):
                 raise SettingsError("Use the first 16 lowercase SHA-256 digits followed by .mp3.")
             return "\n".join(dict.fromkeys(names))
+        if field.key == "radio_recitals":
+            verses = {}
+            for row in str(value).splitlines():
+                if not row.strip():
+                    continue
+                sid, _, text = row.partition("=")
+                sid, text = sid.strip(), " ".join(text.split())
+                if (not re.fullmatch(r"[a-f0-9]{10}", sid) or sid in verses
+                        or not any(c.isalpha() and "\u0600" <= c <= "\u06ff" for c in text)
+                        or not re.fullmatch(r"[\u0600-\u06ff\u200c .!…]+", text)):
+                    raise SettingsError("Use each song ID once, followed by = and Persian lyrics.")
+                verses[sid] = text if text.endswith((".", "؟", "!", "…")) else text + "."
+            return "\n".join(f"{sid} = {text}" for sid, text in verses.items())
         if field.key == "radio_interludes":
             rows = [row.strip() for row in str(value).splitlines() if row.strip()]
             if not all(re.fullmatch(r"[a-f0-9]{10}\s+\d+(?:\.\d+)?", row)
