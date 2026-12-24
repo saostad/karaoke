@@ -169,6 +169,8 @@ class CarServiceTest {
             radio.put("schedule", org.json.JSONArray("""[{"hour":0,"part":"night","ids":["aa11","bb22"]}]"""))
             radio.getJSONObject("langs").getJSONObject("en").put("openings", JSONObject().put("night", radioFile.name))
             listed.add(Listed("cc33", "Outside this time slot", "Prueba", 6.0))
+            check(store.dir("aa11").copyRecursively(store.dir("cc33"), overwrite = true))
+            store.saved("cc33", "Outside this time slot", "Prueba", 6.0, emptyMap())
         }
         if (news) {
             val now = System.currentTimeMillis() / 1000
@@ -237,7 +239,8 @@ class CarServiceTest {
                     mediaMetadata.title.toString() != "● Dorna Radio"
             }
             assertTrue(on { browser.mediaButtonPreferences.any { it.displayName == "Dorna Radio: On" } })
-            assertTrue(on { (0 until browser.mediaItemCount).none { browser.getMediaItemAt(it).mediaId == "cc33" } })
+            // After the opening and this period's two songs.
+            assertEquals(3, on { (0 until browser.mediaItemCount).first { browser.getMediaItemAt(it).mediaId == "cc33" } })
         }
         fun awaitPresenter(index: Int) {
             awaitPlayer("no presenter at the end of song $index") {

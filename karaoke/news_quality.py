@@ -24,12 +24,13 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 3
+SCHEMA = 4
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
     "آتلانتا یونایتد", "مرسدس بنز", "سالن فاکس", "تالار سمفونی", "ساوانا", "گِینزویل",
-    "اِستِیت فارم", "اِن‌مارکت", "هایکو", "باغ گیاه‌شناسی", "کمدی",
+    "اِستِیت فارم", "هایکو", "باغ گیاه‌شناسی", "کمدی",
+    "کریسمس", "سال نو", "اِستون مانتِن", "آکواریوم", "لَنیِر", "باغ‌وحش", "تعطیلات", "فندق‌شکن",
 )
 TIME = re.compile(
     r"ساعت\s+("
@@ -62,6 +63,27 @@ def time_words(text: str) -> tuple:
     fractions = {"ربع": "پانزده", "نیم": "سی"}
     times = [(h, fractions.get(m, m)) for h, m in TIME.findall(words)]
     return day, times, periods
+
+
+DATES = {compact(said(n)): n for n in range(1, 32) for said in (radio.fa_ordinal, radio.fa_number)}
+MONTHS = {compact(radio.fa_month(n)): n for n in range(1, 13)} | {"اوت": 8, "جولای": 7}
+
+
+def _dates(days, months, gap: str) -> re.Pattern:
+    either = ("|".join(sorted(names, key=len, reverse=True)) for names in (days, months))
+    return re.compile(gap.format(*either))
+
+
+WRITTEN_DATE = _dates(map(radio.fa_ordinal, range(1, 32)), map(radio.fa_month, range(1, 13)),
+                      r"(?<!\S)({})\s+({})(?!\w)")
+HEARD_DATE = _dates(DATES, MONTHS, "({})({})")
+
+
+def same_dates(text: str, heard: str) -> bool:
+    """Every date of the text was heard, however the recognizer spaces or writes the number."""
+    found = {(DATES[day], MONTHS[month]) for day, month in HEARD_DATE.findall(compact(heard))}
+    return found.issuperset((DATES[compact(day)], MONTHS[compact(month)])
+                            for day, month in WRITTEN_DATE.findall(text))
 
 
 def match(a: str, b: str) -> float:
@@ -121,6 +143,8 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "unreadable"
     elif time_words(text) != time_words(heard):
         reason = "time"
+    elif not same_dates(text, heard):
+        reason = "date"
     elif any(
         compact(k) in a and place_score(compact(k), b) < s["radio_news_name_match"] for k in names
     ):

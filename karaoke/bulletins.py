@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -25,7 +26,8 @@ RETIRED_SOURCES = {"GDOT", "MARTA"}
 
 
 def calendar_rules(s: Any) -> dict:
-    return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"]}
+    return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"],
+            "ahead": s["radio_news_ahead"]}
 
 
 def current(row: Any, s: Any) -> bool:
@@ -153,13 +155,16 @@ def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> 
 
 
 def ordered(
-    pool: list[georgia.Story], history: list[dict], pct: int, slot: int, *, repeats: bool = False
+    pool: list[georgia.Story], history: list[dict], pct: int, slot: int, *,
+    repeats: bool = False, airings: int | None = None, since: int = 0,
 ):
     # History only ranks this hour's verified feed. Never replay archived text,
     # including expired forecasts and cancelled events.
     history = [item for item in history if item.get("source") not in RETIRED_SOURCES]
     last = {item["key"]: (i, item.get("text")) for i, item in enumerate(history)}
     community = sum(x["community"] for x in history)
+    # A confirmed story may return, but not every hour. Forecasts are always current.
+    aired = Counter((x["key"], x.get("text")) for x in history if x.get("start", 0) >= since)
     seen: set[str] = set()
     fresh, previous = [], []
     for story in pool:
@@ -170,7 +175,8 @@ def ordered(
         past = last.get(story.key)
         if past is None or (past[1] is not None and past[1] != story.text):
             fresh.append(story)
-        elif repeats:
+        elif repeats and (airings is None or story.source == "NWS"
+                          or aired[story.key, story.text] < airings):
             previous.append(story)
     # Give new headline events a turn before routine outings, then rotate as usual.
     fresh.sort(key=lambda x: x.source not in georgia.HIGHLIGHTS)
@@ -232,13 +238,15 @@ def produce(
         ts, at, until = (datetime.fromtimestamp(x, georgia.ATL) for x in (now, start, end))
         pool, details["skipped"] = collect(s, ts, at, until, slot)
         previous = svc.db.conn().execute(
-            "SELECT detail FROM bulletins WHERE state='ready' "
+            "SELECT start, detail FROM bulletins WHERE state='ready' "
             "AND start>=? AND start<? ORDER BY start",
             (start - s["radio_news_history"] * 86400, start),
         )
-        history = [item for row in previous for item in json.loads(row[0])["items"]]
+        history = [item | {"start": row["start"]}
+                   for row in previous for item in json.loads(row["detail"])["items"]]
         items = list(ordered(pool, history, s["radio_news_community"], slot,
-                             repeats=s["radio_news_repeats"]))
+                             repeats=s["radio_news_repeats"],
+                             airings=s["radio_news_airings"], since=start - 86400))
         if not items:
             log.warning(
                 "No recent eligible local stories, regular break",

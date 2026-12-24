@@ -197,12 +197,12 @@ class CarRadio(
 
     fun songs(all: List<Kept>): List<Kept> {
         val current = slot ?: return all
-        val pool = current.pool(all)
-        if (pool.size >= 2) return pool
+        val scheduled = current.pool(all).size
         val unique = current.pool(all, whole = true)
-        if (pool.size == unique.size) return pool
-        Log.w(LOG, "Too few scheduled songs, using the library (fallback=true, part=${current.part})")
-        tell("Too few songs for this time of day. Mixing the full library.")
+        if (scheduled < 2 && scheduled < unique.size) {
+            Log.w(LOG, "Too few scheduled songs, using the library (fallback=true, part=${current.part})")
+            tell("Too few songs for this time of day. Mixing the full library.")
+        }
         return unique
     }
 
@@ -297,8 +297,9 @@ class CarRadio(
 
     private fun updateSlot() {
         val current = currentSlot()
-        if (current == slot) return
+        val same = current?.sameSongs(slot) ?: (slot == null)
         slot = current
+        if (same) return
         plan = null
         retune()
     }

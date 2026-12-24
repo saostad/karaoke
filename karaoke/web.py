@@ -448,13 +448,15 @@ SITE_SETTINGS = (*PLAYER_SETTINGS, "radio_music_threshold", "radio_birthdays",
                  "radio_interludes", "radio_interlude_every", "radio_station_music",
                  "radio_recorded_duets", "radio_recitals",
                  "radio_interlude_seconds", "radio_interlude_fade",
-                 "radio_news_tomorrow", "radio_news_events", "radio_news_highlights",
+                 "radio_news_tomorrow", "radio_news_ahead", "radio_news_events",
+                 "radio_news_highlights",
                  "radio_song_seconds", "radio_song_fade_seconds", "radio_fade_search_seconds",
                  "radio_vocal_quiet_percent", "radio_tail_silence_seconds", "radio_tail_db",
                  "radio_tail_fade_ms", "radio_news", "radio_news_times", "radio_news_window",
                  "radio_listeners", "radio_listener_every", "radio_listener_days",
                  "radio_listener_seconds", "radio_listener_limit",
-                 "radio_pool_percent", "web_background", "web_requests",
+                 "radio_pool_percent", "radio_rotation_percent", "radio_repeat_gap",
+                 "web_background", "web_requests",
                  "web_requests_max", "web_request_text_max", "web_request_check_seconds",
                  "web_all_singer_pictures", "web_music_kbps", "web_voice_kbps")
 
@@ -468,7 +470,9 @@ def library_mark(svc: Service) -> str:
     pictures = sorted((k, x["picture"], x["free"]) for k, x in svc.db.singers().items()
                       if x["picture"])
     said = svc.radio_mark or "not looked yet"
-    return hashlib.sha256(json.dumps([songs, site, pictures, said],
+    # A player defers its own last songs. Send everyone's before that runs out.
+    turn = sum(n for n, _ in svc.db.plays().values()) // max(1, svc.settings["radio_repeat_gap"])
+    return hashlib.sha256(json.dumps([songs, site, pictures, said, turn],
                                      default=str).encode()).hexdigest()
 
 

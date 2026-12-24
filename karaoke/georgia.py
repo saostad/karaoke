@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 
 import certifi
 
-from .radio import fa_number, fa_time
+from .radio import fa_month, fa_number, fa_ordinal, fa_time
 
 log = logging.getLogger(__name__)
 ATL = ZoneInfo("America/New_York")
@@ -41,7 +41,8 @@ BLOCK = re.compile(
     r"mayor|policy|debate|moslem|diwali|kwanzaa|ramadan|hanukkah|easter|buddhis|hindu|"
     r"مذهبی|سیاسی|حکومت|رئیس.جمهور|تظاهرات|مسیح|اسلام|دینی|یهود|مراسم دینی|لغوشده|"
     r"republican|protest|activis|rally|voting|ballot|candidate|partisan|parliament|minister|"
-    r"religio|church|christ|mosque|islam|jewish|synagogue|worship|prayer|faith|bible|religious|"
+    r"religio|church|christ(?!mas)|nativity|mosque|islam|jewish|synagogue|worship|prayer|"
+    r"faith|bible|religious|"
     r"cancel(?:l?ed|lation)?|postponed|sold out|fully booked|full capacity|registration closed|"
     r"سیاست|سیاسی|انتخابا|دولت|اعتراض|مذهب|مسجد|نماز|کلیسا|لغو",
     re.I,
@@ -71,6 +72,8 @@ TOPICS = {
     r"guided hike|first day hike|nature hike": "طبیعت‌گردی",
     r"owl prowl": "جست‌وجوی جغدها",
     r"yoga": "یوگا",
+    r"christmas (?:crafting|ornaments)": "ساخت تزئینات کریسمس",
+    r"holiday scavenger hunt": "گنج‌یابی ویژهٔ تعطیلات",
 }
 VENUES = {
     "Tallulah Gorge": "تَلولا گورج",
@@ -151,6 +154,19 @@ def time_of(at: datetime) -> str:
     return f"{DAYS[at.weekday()]}، {clock} {part}"
 
 
+def day_of(at: datetime) -> str:
+    return f"{fa_ordinal(at.day)} {fa_month(at.month)}"
+
+
+def when(at: datetime, today: date | None) -> str:
+    """Weekday and time. Give the date too when the weekday alone could mean another week."""
+    said = time_of(at)
+    if today is None or at.date() <= today + timedelta(days=1):
+        return said
+    day, clock = said.split("، ", 1)
+    return f"{day}، {day_of(at)}، {clock}"
+
+
 def local(date: str, clock: str, fmt: str = "%b %d, %Y") -> datetime:
     if ":" not in clock:
         clock = clock.replace(" ", ":00 ")
@@ -169,13 +185,35 @@ HIGHLIGHTS = {
     "State Farm Arena": "https://www.statefarmarena.com/events/all",
     "Enmarket Arena": "https://enmarketarena.com/events/",
 }
+# Long holiday seasons. Each official page states the full range, with the year, so last
+# year's page can't be announced again. Opening hours vary: say only the last date.
+SEASONS = {
+    "Stone Mountain Park": (
+        "https://stonemountainpark.com/activity/events/stone-mountain-christmas/",
+        "جشن کریسمس در پارک اِستون مانتِن"),
+    "Georgia Aquarium": (
+        "https://www.georgiaaquarium.org/wintertide/", "جشن زمستانی آکواریوم جورجیا"),
+    "Lanier Islands": (
+        "https://www.lanierislands.com/magical-nights-of-lights/",
+        "نمایش نورهای کریسمس دریاچهٔ لَنیِر"),
+}
+ZOO = "Zoo Atlanta"
+HIGHLIGHTS |= {source: url for source, (url, _) in SEASONS.items()}
+HIGHLIGHTS[ZOO] = "https://zooatlanta.org/event/zoo-years-eve/"
+# These pages describe one winter season. The rest of the year there is nothing to read.
+SEASONAL = {*SEASONS, ZOO}
+SEASON_MONTHS = (11, 12, 1)
+SEASON = re.compile(
+    r"\b([A-Z][a-z]{2,8}) (\d{1,2})(?:, (\d{4}))? ?(?:–|-|to|through) ?"
+    r"([A-Za-z]{3,9}) (\d{1,2}), (\d{4})"
+)
 # The concert hall can differ from the presenter. Require a matching Georgia location.
 PLACES = {
     ("Atlanta Symphony Hall", "Atlanta"): "تالار سمفونی آتلانتا",
     ("Atlanta Botanical Garden", "Atlanta"): "باغ گیاه‌شناسی آتلانتا",
     ("Atlanta Botanical Garden, Gainesville", "Gainesville"): "باغ گیاه‌شناسی گِینزویل",
     ("State Farm Arena", "Atlanta"): "سالن اِستِیت فارم آتلانتا",
-    ("Enmarket Arena", "Savannah"): "سالن اِن‌مارکت در ساوانا",
+    ("Enmarket Arena", "Savannah"): "شهر ساوانا",
 }
 EXCLUDE = re.compile(
     r"tribute|look[ -]?alike|watch party|parking|after[ -]?party|screening|members? only|"
@@ -190,7 +228,7 @@ ARTISTS = {
     "Harry Styles": "هری استایلز", "U2": "یو تو", "Stray Kids": "اِستِرِی کیدز",
     "Zach Bryan": "زَک برایان", "Kenny Chesney": "کِنی چِزنی",
     "Smokey Robinson": "اِسموکی رابینسون", "Keyshia Cole": "کیشا کول",
-    "Toy Factory Project": "توی فکتوری پراجکت", "Lizzy McAlpine": "لیزی مک‌آلپاین",
+    "Toy Factory Project": "توی فَکتوری", "Lizzy McAlpine": "لیزی مک‌آلپاین",
     "Coldplay": "کُلدپلی", "Shakira": "شکیرا", "The Weeknd": "دِ ویکِند",
     "Taylor Swift": "تیلور سوئیفت", "Ed Sheeran": "اِد شیرن", "Beyoncé": "بیانسه",
 }
@@ -213,9 +251,17 @@ PUBLIC = {
     "Hot Wheels Monster Trucks Color Bash": "نمایش خانوادگی ماشین‌های غول‌پیکر",
     "Rodeo Savannah": "مسابقات رودئوی ساوانا",
 }
+# Celebrations in an ordinary venue calendar.
+FESTIVE = {
+    "Garden Lights, Holiday Nights": "نمایش نورهای زمستانی باغ گیاه‌شناسی آتلانتا",
+    "Gainesville Glows: Lanterns and Lights":
+        "نمایش فانوس‌ها و نورها در باغ گیاه‌شناسی گینزویل",
+    "The Hip Hop Nutcracker": "نمایش فندق‌شکن هیپ‌هاپ در سالن فاکس آتلانتا",
+    "Holiday Ride-on Train": "قطارسواری ویژهٔ تعطیلات در باغ گیاه‌شناسی آتلانتا",
+}
 SYMPHONY = {
     "The Four Seasons": "کنسرت چهار فصل",
-    "Jazz Sessions: Joe Alterman and Friends": "کنسرت جَز جو آلتِرمَن و همراهانش",
+    "Jazz Sessions: Joe Alterman and Friends": "کنسرت جَز",
     "Brahms Revealed: Fourth Symphony": "اجرای سمفونی چهارم برامس",
 }
 OPPONENTS = {
@@ -233,21 +279,65 @@ OPPONENTS = {
 }
 
 
-def performance(title: str, venue: str, at: datetime, category: str = "") -> tuple[str, str] | None:
+def season(name: str, start: date, end: date, today: date) -> str | None:
+    return f"{name}، تا {day_of(end)} ادامه دارد." if start <= today < end else None
+
+
+def celebration(name: str, at: datetime, today: date) -> str:
+    if name.startswith("نمایش"):
+        return f"{when(at, today)}، {name} اجرا می‌شود."
+    return f"{name}، {when(at, today)} برگزار می‌شود."
+
+
+def seasonal(source: str, raw: str, after: datetime, today: date, last: date) -> Iterator[Story]:
+    """Holiday seasons under way, from the venue's own page."""
+    text = plain(re.sub(r"<(script|style)\b.*?</\1>", " ", raw, flags=re.S))
+    url = HIGHLIGHTS[source]
+    if source == ZOO:
+        found = re.search(
+            r"Zoo Year.s Eve .*?Event Date\(s\): December 31 (\d{1,2}) ([ap])\.m\.", text)
+        year = re.search(r"welcome (\d{4})", text)
+        if not found or not year:
+            raise ValueError("Missing zoo celebration")
+        at = local(f"Dec 31, {int(year[1]) - 1}", f"{found[1]}:00 {found[2].upper()}M")
+        if at > after and at.date() <= last:
+            yield Story("zoo new year", source, url,
+                        celebration("جشن سال نو در باغ‌وحش آتلانتا", at, today),
+                        activity="جشن سال نو", event_at=int(at.timestamp()))
+        return
+    ranges = SEASON.findall(text)
+    if not ranges:
+        raise ValueError("Missing season dates")
+    for month, day, year, end_month, end_day, end_year in ranges:
+        end = datetime.strptime(f"{end_month[:3]} {end_day} {end_year}", "%b %d %Y")
+        start = datetime.strptime(f"{month[:3]} {day} {year or end_year}", "%b %d %Y")
+        if not year and start > end:
+            start = start.replace(year=start.year - 1)
+        if line := season(SEASONS[source][1], start.date(), end.date(), today):
+            yield Story("season " + source, source, url, line, activity="جشن کریسمس",
+                        event_at=int(end.replace(tzinfo=ATL).timestamp()))
+            return
+
+
+def performance(
+    title: str, venue: str, at: datetime, category: str = "", today: date | None = None
+) -> tuple[str, str] | None:
     if BLOCK.search(title) or EXCLUDE.search(title):
         return None
-    when = time_of(at)
+    said = when(at, today)
     if category in ("sports", "soccer"):
         match = re.fullmatch(r"Atlanta United(?: FC)? vs\.? (.+?)(?: SC| FC| CF)?", title, re.I)
         if not match:
             return None
         opponent = OPPONENTS.get(match[1])
         action = f"به مصاف {opponent} می‌رود" if opponent else "بازی خانگی دارد"
-        return "فوتبال", f"{when}، تیم فوتبال آتلانتا یونایتد در {venue} {action}."
+        return "فوتبال", f"{said}، تیم فوتبال آتلانتا یونایتد در {venue} {action}."
+    if title in FESTIVE and today:
+        return "جشن تعطیلات", celebration(FESTIVE[title], at, today)
     if title in PUBLIC:
-        return "جشنواره و برنامهٔ عمومی", f"{PUBLIC[title]}، {when}، در {venue} برگزار می‌شود."
+        return "جشنواره و برنامهٔ عمومی", f"{PUBLIC[title]}، {said}، در {venue} برگزار می‌شود."
     if title in SYMPHONY and venue == PLACES["Atlanta Symphony Hall", "Atlanta"]:
-        return "کنسرت", f"{when}، {SYMPHONY[title]} در {venue} برگزار می‌شود."
+        return "کنسرت", f"{SYMPHONY[title]}، {said}، در {venue} برگزار می‌شود."
     for group, names, kind in (("comedy", COMICS, "استندآپ کمدی"), ("concert", ARTISTS, "کنسرت")):
         if category and category != group:
             continue
@@ -257,9 +347,9 @@ def performance(title: str, venue: str, at: datetime, category: str = "") -> tup
                 if group == "comedy":
                     return (
                         kind,
-                        f"{persian}، {when} در {venue}، برنامهٔ کمدی اجرا می‌کند.",
+                        f"{persian}، {said} در {venue}، برنامهٔ کمدی اجرا می‌کند.",
                     )
-                return kind, f"{when}، کنسرت {persian} در {venue} برگزار می‌شود."
+                return kind, f"{said}، کنسرت {persian} در {venue} برگزار می‌شود."
     return None
 
 
@@ -301,7 +391,8 @@ def listings(
         for card in cards[1:]:
             classes = card.split('"', 1)[0].split()
             category = (
-                "comedy" if "comedy" in classes else "concert" if "concerts" in classes else ""
+                "comedy" if "comedy" in classes else "concert" if "concerts" in classes
+                else "holiday" if "holiday" in classes else ""
             )
             link = re.search(
                 r'href="(https://www\.foxtheatre\.org/events/detail/[\w-]+)"'
@@ -324,9 +415,14 @@ def listings(
             # A biography may mention sold-out tours. Look for a status label.
             if re.search(r">\s*(?:sold[ -]?out|cancell?ed|postponed)\s*<", detail, re.I):
                 continue
-            for date_text, clock in re.findall(
+            shows = re.findall(
                 r'title="Buy Tickets for (\w+ \d+ \d{4}) at (\d+:\d+ [AP]M)"', detail
-            ):
+            )
+            if not shows and category == "holiday":
+                # Shows sold elsewhere state one start time without a dated ticket link.
+                starts = re.search(r"\bEvent Starts (\d+:\d+ [AP]M)", plain(detail))
+                shows = [(f"{shown:%B %d %Y}", starts[1])] if starts else []
+            for date_text, clock in shows:
                 at = local(date_text, clock, "%B %d %Y")
                 if at.date() == shown:
                     yield at, title, "سالن فاکس آتلانتا", link[1], category
@@ -363,6 +459,30 @@ def listings(
             raise ValueError("Missing structured events")
 
 
+def garden_seasons(raw: str, today: date) -> Iterator[Story]:
+    """All-day ranges in the garden's calendar. listings() keeps only timed performances."""
+    for script in re.findall(r"<script [^>]*ld\+json[^>]*>(.*?)</script>", raw, re.S):
+        if '"startDate"' not in script:
+            continue
+        records = json.loads(script)
+        for e in records if isinstance(records, list) else [records]:
+            title = plain(e.get("name", ""))
+            place = e.get("location") or {}
+            venue = (place.get("name"), place.get("address", {}).get("addressLocality"))
+            if (
+                e.get("@type") != "Event"
+                or title not in FESTIVE
+                or venue not in PLACES
+                or not e.get("endDate")
+                or e.get("eventStatus", "EventScheduled").split("/")[-1] != "EventScheduled"
+            ):
+                continue
+            start, end = (datetime.fromisoformat(e[k]) for k in ("startDate", "endDate"))
+            if line := season(FESTIVE[title], start.date(), end.date(), today):
+                yield Story("season " + title, "Atlanta Botanical Garden", e["url"], line,
+                            activity="نمایش نور", event_at=int(end.timestamp()))
+
+
 def events(
     source: str,
     raw: str,
@@ -377,9 +497,14 @@ def events(
     def upcoming(at: datetime) -> bool:
         return at.timestamp() > after.timestamp() and at.date() <= last
 
-    if source in HIGHLIGHTS:
+    today = (edition or after).astimezone(ATL).date()
+    if source in SEASONAL:
+        yield from seasonal(source, raw, after, today, last)
+    elif source in HIGHLIGHTS:
+        if source == "Atlanta Botanical Garden":
+            yield from garden_seasons(raw, today)
         for at, title, venue, url, category in listings(source, raw, after, last, get):
-            if upcoming(at) and (item := performance(title, venue, at, category)):
+            if upcoming(at) and (item := performance(title, venue, at, category, today)):
                 kind, text = item
                 yield Story(
                     f"{venue} {title}",
@@ -661,8 +786,14 @@ def collect(
             elif url in (UGA, PARKS, PCC) or name in HIGHLIGHTS:
                 if not s["radio_news_events"]:
                     continue
-                stories = events(name, read(url), expires,
-                                 int(s["radio_news_tomorrow"]), edition=at, get=read)
+                if name in SEASONAL and at.month not in SEASON_MONTHS:
+                    continue
+                days = int(s["radio_news_tomorrow"])
+                if name in HIGHLIGHTS:
+                    # Concerts and celebrations need notice. Routine outings stay
+                    # limited to today and tomorrow.
+                    days = max(days, s["radio_news_ahead"])
+                stories = events(name, read(url), expires, days, edition=at, get=read)
             else:
                 stories = features(name, read(url), now, s["radio_news_days"])
             pool.extend(list(stories))

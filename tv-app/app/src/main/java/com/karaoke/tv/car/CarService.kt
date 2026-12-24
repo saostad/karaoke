@@ -740,7 +740,7 @@ class CarService : MediaLibraryService() {
                     radioOn()
                     val pool = radio.songs(all)
                     val recent = recentIds()
-                    val seed = radio.rotation?.seed(pool, recent)
+                    val seed = radio.rotation?.queue(pool, recent, djArtistGap)?.firstOrNull()
                         ?: pool.filter { it.id !in recent }.randomOrNull() ?: pool.random()
                     CarDj.djQueue(seed, pool, recent, count = djQueueSize, topK = djTopK,
                         artistGap = djArtistGap, rotation = radio.rotation)

@@ -50,6 +50,7 @@ object CarDj {
     /**
      * Builds a smooth, mood-matched DJ sequence flowing from [seed].
      * When [includeSeed] is false, returns only the upcoming tracks to append after [seed].
+     * With the radio's [rotation], every song gets its turn instead ([RadioSlot.queue]).
      */
     fun djQueue(
         seed: Kept,
@@ -63,13 +64,14 @@ object CarDj {
         random: Random = Random.Default,
         rotation: RadioSlot? = null,
     ): List<Kept> {
-        val recentSet = recentIds.toSet()
-        fun key(id: String) = rotation?.recording(id) ?: id
-        val ranks = rotation?.recentRanks(recentIds).orEmpty()
-        val excluded = (excludeIds + seed.id).map(::key).toSet()
-        val pool = all.filter { key(it.id) !in excluded }.toMutableList()
         val result = mutableListOf<Kept>()
         if (includeSeed) result += seed
+        if (rotation != null) {
+            return (result + rotation.queue(all, recentIds, artistGap, seed, excludeIds, random))
+                .take(count.coerceAtLeast(1))
+        }
+        val recentSet = recentIds.toSet()
+        val pool = all.filter { it.id !in excludeIds && it.id != seed.id }.toMutableList()
         val recentArtists = ArrayDeque<String>()
         artistKey(seed).takeIf { it.isNotEmpty() }?.let { recentArtists.addLast(it) }
 
@@ -90,13 +92,7 @@ object CarDj {
                 idx to score
             }.sortedBy { it.second }
 
-            // Only use a recent recording once there are no fresh choices.
-            val eligible = if (ranks.isEmpty()) scored else {
-                fun rank(i: Int) = ranks[key(pool[i].id)] ?: 0
-                val first = scored.minOf { rank(it.first) }
-                scored.filter { rank(it.first) == first }
-            }
-            val top = eligible.take(min(kLimit, eligible.size))
+            val top = scored.take(min(kLimit, scored.size))
             val pickedIdx = weightedPick(top, random)
             val next = pool.removeAt(pickedIdx)
             result += next
@@ -126,18 +122,20 @@ object CarDj {
         return top.last().first
     }
 
-    /** Shuffles [songs] while separating back-to-back tracks by the same artist where possible. */
-    fun shuffleQueue(songs: List<Kept>, random: Random = Random.Default): List<Kept> {
-        if (songs.size <= 1) return songs.toList()
+    /** Shuffles [songs] with [gap] songs (after those in [after]) before the same artist again where possible. */
+    fun shuffleQueue(songs: List<Kept>, random: Random = Random.Default, gap: Int = 1,
+                     after: List<Kept> = emptyList()): List<Kept> {
         val remaining = songs.shuffled(random).toMutableList()
+        val artists = after.mapTo(mutableListOf(), ::artistKey)
         val out = ArrayList<Kept>(remaining.size)
         while (remaining.isNotEmpty()) {
-            val prevArtist = out.lastOrNull()?.let(::artistKey).orEmpty()
-            val pick = if (prevArtist.isEmpty()) 0 else {
-                val diff = remaining.indexOfFirst { artistKey(it) != prevArtist }
-                if (diff >= 0) diff else 0
-            }
-            out += remaining.removeAt(pick)
+            val pick = (gap downTo 1).firstNotNullOfOrNull { near ->
+                val lately = artists.takeLast(near).filter { it.isNotEmpty() }
+                remaining.indexOfFirst { artistKey(it) !in lately }.takeIf { it >= 0 }
+            } ?: 0
+            val next = remaining.removeAt(pick)
+            out += next
+            artists += artistKey(next)
         }
         return out
     }

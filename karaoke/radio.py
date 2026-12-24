@@ -206,6 +206,20 @@ _BIRTHDAY = re.compile(
 _WISH = re.compile(r"\b(?:تولد(?:ت|تون|تان)?\s+مبارک|happy\s+birthday)\b", re.I)
 
 
+def fa_month(month: int) -> str:
+    return _FA_MONTHS[month - 1]
+
+
+def fa_ordinal(n: int) -> str:
+    """A day of the month, e.g. بیست و سوم."""
+    if n == 1:
+        return "اول"
+    word = fa_number(n)
+    if word.endswith("سه"):
+        return word.removesuffix("سه") + "سوم"
+    return word + ("‌اُم" if word.endswith("سی") else "م")
+
+
 def birthday_song(svc: Service, song: dict[str, Any]) -> bool:
     if _BIRTHDAY.search(normalize_for_alignment(song["title"]).replace("_", " ")):
         return True
@@ -863,6 +877,15 @@ def schedule(settings: Any, moods: dict[str, dict[str, int]]) -> list[dict[str, 
     return slots
 
 
+def heard(svc: Service, ids: set[str], copies: dict[str, str]) -> list[str]:
+    """The recordings played last on any device, newest first: they wait while the rest of the
+    library is played. A song never played, e.g. a new one, is not among them."""
+    played = sorted(svc.db.plays().items(), key=lambda x: -x[1][1])
+    recordings = dict.fromkeys(copies.get(sid, sid) for sid, _ in played if sid in ids)
+    limit = len(ids - copies.keys()) * svc.settings["radio_rotation_percent"] // 100
+    return [*recordings][:limit]
+
+
 def manifest(svc: Service, ids: set[str] | None = None, *,
              moods: dict[str, dict[str, int]] | None = None) -> dict[str, Any]:
     """What static/radio.js needs: the clips there are (a sentence not spoken yet is left out).
@@ -916,8 +939,9 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
     songs = {sid: ready(sid, x) for sid, x in p.songs.items() if ids is None or sid in ids}
     copies = recording_copies({k: v for k, v in records.items() if k in moods}, rows, s)
     slots = schedule(s, {k: v for k, v in moods.items() if k not in copies})
+    waiting = heard(svc, set(songs), copies)
     for slot in slots:
-        slot.update(copies=copies, repeatGap=s["radio_repeat_gap"])
+        slot.update(copies=copies, repeatGap=s["radio_repeat_gap"], heard=waiting)
     # A script edit can change filenames without changing the engine revision.
     # Serve the last complete greetings until their replacements pass review.
     checked = svc.radio_dir / "checks" / "on-air.json"

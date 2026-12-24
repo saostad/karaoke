@@ -379,7 +379,7 @@ def test_open_tab_revalidates_the_radio_and_includes_new_songs_without_restartin
     mix = app[app.index("let mixing ="):app.index("function startMix(")]
     result = js("""
       const {radioPool, radioSlot} = radio;
-      const {djQueue} = await import(data.home);
+      const {djQueue, shuffleQueue} = await import(data.home);
       const {webServer} = await import(data.web);
       const TV=true, PHONE_APP=false, activePlayer=null, recentIds=()=>[];
       const values={dj_variety:2, dj_artist_gap:1}, getSettings=async()=>({values});
@@ -420,7 +420,7 @@ def test_radio_retunes_in_place_and_keeps_the_announced_order():
     mix = app[app.index("let mixing ="):app.index("function startMix(")]
     result = js("""
       const {radioPool, radioSlot} = radio;
-      const {djQueue} = await import(data.home);
+      const {djQueue, shuffleQueue} = await import(data.home);
       const TV = true, PHONE_APP = false, activePlayer = null, recentIds = () => ["old"];
       const values = {dj_variety: 2, dj_artist_gap: 1};
       const getSettings = async () => ({values}), radioOn = () => true;
@@ -437,13 +437,15 @@ def test_radio_retunes_in_place_and_keeps_the_announced_order():
       const report = e => {throw e;};
       """ + mix + """
       await playMix("radio", songs.slice(0,-1), songs);
-      const first = [...order].sort(), playing = order[0];
+      const first = [order.slice(0,2).sort(), order.slice(2).sort()], playing = order[0];
       station.schedule = [{hour:0,part:"noon",ids:["c","d","excluded"]}];
       await tuneRadio(playing,station,values);
       await tuneRadio(playing,station,values);
-      return [first, order[0] === playing, order.slice(1).sort(), orderRevision, session.radioSlot];
+      return [first, order[0] === playing, order.slice(1,3).sort(), order.includes("excluded"),
+        order.length, orderRevision, session.radioSlot];
     """, home=(STATIC / "home.js").as_uri())
-    assert result == [["a", "b"], True, ["c", "d"], 2, "noon"]
+    # The rest of the selection follows this period's songs.
+    assert result == [[["a", "b"], ["c", "d", "old"]], True, ["c", "d"], False, 5, 2, "noon"]
 
 
 def test_local_iranian_calendar_and_one_greeting_even_when_the_language_changes():
@@ -1313,7 +1315,7 @@ def test_radio_defers_recent_recordings_even_on_a_slot_change_or_filtered_restar
     mix = app[app.index("let mixing ="):app.index("function startMix(")]
     result = js("""
       const {radioPool, radioSlot} = radio;
-      const {djQueue} = await import(data.home);
+      const {djQueue, shuffleQueue} = await import(data.home);
       const TV = false, PHONE_APP = true, activePlayer = null, recentIds = () => ["other","b"];
       const values = {dj_variety: 2, dj_artist_gap: 1};
       const getSettings = async () => ({values}), radioOn = () => true;
@@ -1325,7 +1327,8 @@ def test_radio_defers_recent_recordings_even_on_a_slot_change_or_filtered_restar
       const songs = ["other","a","b","c","d"].map(id=>({id,status:"ready"}));
       const moods = Object.fromEntries(songs.map(({id}) =>
         [id,{e:50,t:90,r:50,p:50,h:50,b:50,v:50}]));
-      const slot = {hour:0,part:"morning",ids:["a","b","c","d"],copies:{other:"a"},repeatGap:2};
+      const slot = {hour:0,part:"morning",ids:["a","b","c","d"],copies:{other:"a"},
+        repeatGap:2,heard:["b","other"]};
       const station = {schedule:[slot]};
       const api = async path => path === "/api/radio" ? station : {songs,moods};
       const report = e => {throw e;};
@@ -1340,6 +1343,66 @@ def test_radio_defers_recent_recordings_even_on_a_slot_change_or_filtered_restar
       return [first,next,fallback.map(x=>x.id).sort()];
     """, home=(STATIC / "home.js").as_uri())
     assert result == [[["c", "d"], ["b", "a"]], ["other", ["c", "d"], ["b"]], list("abcd")]
+
+
+def test_radio_gives_every_song_the_same_chance_whatever_its_mood():
+    app = (STATIC / "app.js").read_text("utf-8")
+    code = app[app.index("function recordingId("):app.index("function radioMembers(")]
+    result = js("""
+      const {djQueue, shuffleQueue} = await import(data.home);
+      """ + code + """
+      const song = (id, artist = "Artist " + id) => ({id, artist});
+      const slot = {ids:["a","b","c"], copies:{copy:"x"}, repeatGap:1, heard:["a","x","e"]};
+      const pool = ["a","b","c","copy","d","e","new"].map(id => song(id));
+      const orders = Array.from({length:20}, () =>
+        stationQueue(slot, null, pool, {recent:["c","b"], artistGap:1}).map(s => s.id));
+      const even = {ids: Array.from({length:12}, (_, i) => "s" + i)};
+      const songs = even.ids.map((id, i) => song(id, "Artist " + i % 6)), first = {};
+      let close = 0;
+      for (let i = 0; i < 6000; i++) {
+        const queue = stationQueue(even, null, songs, {recent:[], artistGap:3});
+        first[queue[0].id] = (first[queue[0].id] || 0) + 1;
+        close += queue.slice(1, 4).some(s => s.artist === queue[0].artist);
+      }
+      return {orders, first: Object.values(first), close};
+    """, home=(STATIC / "home.js").as_uri())
+    for order in result["orders"]:
+        # This period's song, other periods' (a new one too), then the longest ago.
+        assert order[0] == "b" and set(order[1:3]) == {"d", "new"}
+        assert order[3:] == ["e", "copy", "a", "c"]
+    assert len(result["first"]) == 12 and all(400 < n < 600 for n in result["first"])
+    assert result["close"] == 0
+
+
+def test_radio_shares_what_every_device_played_until_most_songs_had_a_turn(quick):
+    for sid in "abcdefghij":
+        add(quick, sid, "Song " + sid, "Artist")
+    for at, (sid, device) in enumerate((("a", "web"), ("b", "car"), ("c", "tv"), ("a", "phone"))):
+        quick.db.add_play(sid, device, at)
+    quick.settings.update({"radio_rotation_percent": 80})
+    assert radio.heard(quick, set("abcdefghij"), {}) == ["a", "c", "b"]
+    assert radio.heard(quick, set("bcdefghij"), {}) == ["c", "b"]
+    # Copies of one recording take one turn.
+    assert radio.heard(quick, set("abcdefghij"), {"a": "c"}) == ["c", "b"]
+    quick.settings.update({"radio_rotation_percent": 20})
+    assert radio.heard(quick, set("abcdefghij"), {}) == ["a", "c"]
+    quick.settings.update({"radio_rotation_percent": 0})
+    assert radio.heard(quick, set("abcdefghij"), {}) == []
+    quick.settings.update({"radio_rotation_percent": 80})
+    station = radio.manifest(quick, moods={k: {"e": 1, "r": 2, "t": 3} for k in "abcdefghij"})
+    assert {tuple(slot["heard"]) for slot in station["schedule"]} == {("a", "c", "b")}
+
+
+def test_plays_reach_the_website_before_a_player_forgets_its_own(quick):
+    from karaoke import web
+
+    add(quick, "a", "Song", "Artist")
+    quick.settings.update({"radio_repeat_gap": 3})
+    marks = []
+    for at in range(6):
+        marks.append(web.library_mark(quick))
+        quick.db.add_play("a", "web", at)
+    assert marks[0] == marks[2] != marks[3] == marks[5]
 
 
 def test_interludes_use_only_the_selected_instrumental_and_fade_both_edges(quick):

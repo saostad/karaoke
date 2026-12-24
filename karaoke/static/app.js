@@ -1470,31 +1470,30 @@ function rememberSegment(segments, used) {
 }
 function scheduledSongs(slot, songs) {
   if (!slot) return songs;
-  const pool = radioPool(slot, songs);
-  if (pool.length >= 2) return pool;
-  const all = radioPool(slot, songs, true);
-  if (pool.length === all.length) return pool;
-  console.warn("[karaoke] too few scheduled songs, using the selection", { fallback: true, part: slot.part });
-  toast("Too few songs for this time of day. Mixing your whole selection.", "err");
+  const pool = radioPool(slot, songs), all = radioPool(slot, songs, true);
+  if (pool.length < 2 && pool.length < all.length) {
+    console.warn("[karaoke] too few scheduled songs, using the selection", { fallback: true, part: slot.part });
+    toast("Too few songs for this time of day. Mixing your whole selection.", "err");
+  }
   return all;
 }
 
 function recordingId(slot, id) { return slot?.copies?.[id] || id; }
-function radioRecent(slot, recent) {
-  return [...new Set(recent.map(id => recordingId(slot, id)))].slice(0, slot?.repeatGap ?? 0);
-}
+// Every song gets its turn: those not heard lately on any screen in random order (this time of
+// day's first), then the rest, the longest ago first. No song is favored for its mood or singer.
 function stationQueue(slot, seed, pool, options) {
   if (!slot) return djQueue(seed, pool, options);
   const key = song => recordingId(slot, song.id);
-  const recent = radioRecent(slot, options.recent);
-  const queue = djQueue(seed, pool.filter(song => key(song) !== key(seed)), options);
-  // Keep the DJ ordering within the fresh group. Replay the oldest first only
-  // once the rest of this selection has been played.
-  const rank = song => {
-    const i = recent.indexOf(key(song));
-    return i < 0 ? 0 : recent.length - i;
-  };
-  return queue.sort((a, b) => rank(a) - rank(b));
+  const own = [...new Set(options.recent.map(id => recordingId(slot, id)))].slice(0, slot.repeatGap ?? 0);
+  const heard = new Map([...new Set([...own, ...(slot.heard || [])])].map((id, i) => [id, i]));
+  const now = new Set(slot.ids);
+  const next = seed ? pool.filter(song => key(song) !== key(seed)) : pool;
+  const fresh = next.filter(song => !heard.has(key(song)));
+  const queue = seed ? [seed] : [];
+  for (const part of [fresh.filter(song => now.has(key(song))), fresh.filter(song => !now.has(key(song)))])
+    queue.push(...shuffleQueue(part, Math.random, options.artistGap, queue));
+  const again = next.filter(song => heard.has(key(song))).sort((a, b) => heard.get(key(b)) - heard.get(key(a)));
+  return [...queue.slice(seed ? 1 : 0), ...again];
 }
 function radioMembers(slot) {
   return slot && JSON.stringify([slot.ids, slot.copies, slot.repeatGap]);
@@ -1511,14 +1510,14 @@ async function tuneRadio(id, radio, cfg) {
   const members = radioMembers(slot);
   if (sessionGet("radioSlot") === slot.part && sessionGet("radioMembers") === members) return;
   const revision = orderRevision;
-  const [{ songs }, { moods }] = await Promise.all([api("/api/songs"), api("/api/moods")]);
+  const { songs } = await api("/api/songs");
   if (!radioOn() || revision !== orderRevision) return;
   const selected = sessionGet("radioSelection");
   const selection = selected && new Set(selected.split(","));
   const current = songs.find(s => s.id === id);
   const pool = scheduledSongs(slot, songs.filter(s => s.status === "ready" && (!selection || selection.has(s.id))));
   if (!current || !pool.length) return;
-  const queue = stationQueue(slot, current, pool, { moods, recent: recentIds(), variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap });
+  const queue = stationQueue(slot, current, pool, { recent: recentIds(), artistGap: cfg.dj_artist_gap });
   saveOrder([id, ...queue.map(s => s.id)]);
   sessionSet("radioSlot", slot.part);
   sessionSet("radioMembers", members);
@@ -1555,17 +1554,15 @@ async function playMix(kind, songs, all) {
       activePlayer?.showRadio();
     };
     const last = [activePlayer?.id, sessionGet("lastSung"), ...recent].find((id) => id && all.some((s) => s.id === id));
-    const history = slot ? [...new Set([last, ...recent].filter(Boolean).map(id => recordingId(slot, id)))] : [];
-    const fresh = slot ? songs.filter(s => !history.includes(recordingId(slot, s.id))) : [];
-    const choices = !slot ? songs : fresh.length ? fresh :
-      [songs.reduce((a, b) => history.indexOf(recordingId(slot, a.id)) > history.indexOf(recordingId(slot, b.id)) ? a : b)];
     const continuing = activePlayer?.isPlaying() && activePlayer.id === last;
-    const seed = ((!slot || continuing) && all.find(s => s.id === last)) || choices[Math.floor(Math.random() * choices.length)];
-    if (!moods[seed.id]) {
+    const options = { moods, recent: slot ? [last, ...recent].filter(Boolean) : recent, variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap };
+    const seed = ((!slot || continuing) && all.find(s => s.id === last)) ||
+      (slot ? stationQueue(slot, null, songs, options)[0] : songs[Math.floor(Math.random() * songs.length)]);
+    if (!slot && !moods[seed.id]) {
       console.warn("[karaoke] DJ Mix without the song's mood", { fallback: true, song: seed.id });
       toast("This song's mood isn't known yet, so DJ Mix goes by language and length.", "err");
     }
-    const queue = stationQueue(slot, seed, songs, { moods, recent, variety: cfg.dj_variety, artistGap: cfg.dj_artist_gap });
+    const queue = stationQueue(slot, seed, songs, options);
     if (activePlayer?.id === seed.id && activePlayer.isPlaying()) {  // the song goes on; the mix comes after it
       keepPlayOrder([seed, ...queue]);
       await autoplayOn();
@@ -9218,7 +9215,7 @@ async function viewSettings(query = "") {
           ${a.withheld && !a.review ? `<div class="notice">${a.withheld} withheld · Review on the radio computer or a paired phone</div>` : ""}
           ${a.review?.length ? `<details class="notice" data-news-review>
             <summary>Radio quality review · ${a.review.length} withheld${a.review_start ? " · " + esc(new Date(a.review_start * 1000).toLocaleString()) : ""}</summary>
-            ${a.review.map(r => `<div><strong>${esc(({time: "Check date or time", name: "Check place name", speech: "Reading mismatch", vowel: "Check short vowels", pause: "Long pause", repeated: "Repeated word", unreadable: "Unclear voice"})[r.reason] || "Unverified")}</strong>
+            ${a.review.map(r => `<div><strong>${esc(({time: "Check date or time", date: "Check date or time", name: "Check place name", speech: "Reading mismatch", vowel: "Check short vowels", pause: "Long pause", repeated: "Repeated word", unreadable: "Unclear voice"})[r.reason] || "Unverified")}</strong>
               <div dir="rtl" lang="fa">${esc(r.text)}</div>
               ${r.heard ? `<div class="muted small" dir="rtl" lang="fa">بازخوانی خودکار · ${esc(r.heard)}</div>` : ""}
               ${r.preview ? `<audio aria-label="Withheld reading" style="max-width:100%" controls preload="none" src="/api/radio/quality/${encodeURIComponent(r.preview)}"></audio>` : ""}</div>`).join("")}

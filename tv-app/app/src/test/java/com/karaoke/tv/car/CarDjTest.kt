@@ -32,12 +32,45 @@ class CarDjTest {
         val pool = slot.pool(all)
         assertEquals(listOf("a", "b", "c", "d"), pool.map { it.id })
         assertEquals(listOf("other"), slot.pool(all.take(1)).map { it.id })
-        assertEquals("c", slot.seed(pool, listOf("other", "b", "d")).id)
+        assertEquals("c", slot.queue(pool, listOf("other", "b"), 1, random = Random(1))
+            .first { it.id != "d" }.id)
         val recent = listOf("other", "b")
         assertEquals(listOf("c", "d", "b", "a"), CarDj.djQueue(all[3], pool, recent,
             rotation = slot, random = Random(7)).map { it.id })
         assertTrue(CarDj.djQueue(all.first(), pool, recent, rotation = slot)
             .none { it.id == "a" })
+    }
+
+    @Test fun radioGivesEverySongATurnBeforeRepeatingWhatAnyScreenPlayed() {
+        val slot = RadioSlot("noon", 11, setOf("a", "b", "c"), mapOf("copy" to "x"),
+            repeatGap = 1, heard = listOf("a", "x", "e"))
+        val all = listOf("a", "b", "c", "copy", "d", "e", "new").map { song(it, "Artist $it") }
+        val pool = slot.pool(all, whole = true)
+        repeat(20) { n ->
+            // The phone's own last song is newer than the shared history. Songs of
+            // other hours, new ones too, come before any repeat.
+            val queue = slot.queue(pool, listOf("c", "b"), 1, random = Random(n)).map { it.id }
+            assertEquals("b", queue.first())
+            assertEquals(setOf("d", "new"), queue.subList(1, 3).toSet())
+            assertEquals(listOf("e", "copy", "a", "c"), queue.drop(3))
+        }
+        assertEquals(listOf("d", "e"), CarDj.djQueue(all[1], pool, listOf("c"), count = 2,
+            includeSeed = false, excludeIds = setOf("new"), rotation = slot).map { it.id })
+        assertTrue(slot.sameSongs(slot.copy(heard = emptyList())))
+        assertTrue(!slot.sameSongs(slot.copy(ids = setOf("a"))) && !slot.sameSongs(null))
+    }
+
+    @Test fun radioFirstChoiceIgnoresMoodAndSpacesSingers() {
+        val slot = RadioSlot("noon", 11, (0 until 12).map { "$it" }.toSet())
+        val pool = (0 until 12).map { song("$it", "Artist ${it % 6}", Mood(it * 8, 50, 20, 50, 50, 90, 50)) }
+        val first = IntArray(12)
+        val random = Random(4)
+        repeat(6000) {
+            val queue = slot.queue(pool, emptyList(), 3, random = random)
+            first[queue.first().id.toInt()]++
+            if (it < 50) for (i in 1..3) assertNotEquals(queue[0].artist, queue[i].artist)
+        }
+        assertTrue(first.toList().toString(), first.all { it in 400..600 })
     }
 
     @Test fun moodDistanceMatchesSimilarVibesAndRespectsLanguageAndOctaveTempo() {

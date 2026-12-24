@@ -158,17 +158,22 @@ export function djQueue(seed, songs, { moods = {}, recent = [], variety = 8, art
   }
   return queue;
 }
-// Shuffled, with the same singer not twice in a row where possible.
-export function shuffleQueue(songs, random = Math.random) {
-  const left = [...songs], queue = [];
+// Shuffled, with gap songs (after these) before the same singer again where possible.
+export function shuffleQueue(songs, random = Math.random, gap = 1, after = []) {
+  const left = [...songs], queue = [], singers = after.map(artist);
   for (let i = left.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
     [left[i], left[j]] = [left[j], left[i]];
   }
   while (left.length) {
-    const last = queue.length ? artist(queue[queue.length - 1]) : "";
-    const at = last ? left.findIndex((s) => artist(s) !== last) : 0;
-    queue.push(...left.splice(Math.max(0, at), 1));
+    let at = -1;
+    for (let near = gap; at < 0 && near > 0; near--) {
+      const lately = singers.slice(-near).filter(Boolean);
+      at = left.findIndex((s) => !lately.includes(artist(s)));
+    }
+    const [song] = left.splice(Math.max(0, at), 1);
+    queue.push(song);
+    singers.push(artist(song));
   }
   return queue;
 }

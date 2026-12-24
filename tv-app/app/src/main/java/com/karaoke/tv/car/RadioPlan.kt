@@ -37,6 +37,7 @@ data class RadioSays(
 data class RadioSlot(
     val part: String, val hour: Int, val ids: Set<String>,
     val copies: Map<String, String> = emptyMap(), val repeatGap: Int = 0,
+    val heard: List<String> = emptyList(), // played last on any screen, newest first
 ) {
     fun recording(id: String) = copies[id] ?: id
 
@@ -49,14 +50,21 @@ data class RadioSlot(
         return kept.values.toList()
     }
 
-    fun recentRanks(recent: List<String>): Map<String, Int> =
-        recent.map(::recording).distinct().take(repeatGap).reversed()
-            .mapIndexed { index, id -> id to index + 1 }.toMap()
+    /** The same programme and songs. What was heard changes with every catalog and needs no new queue. */
+    fun sameSongs(other: RadioSlot?) = other != null && copy(heard = other.heard) == other
 
-    fun seed(pool: List<Kept>, recent: List<String>): Kept {
-        val played = recent.map(::recording)
-        return pool.filter { recording(it.id) !in played }.randomOrNull()
-            ?: pool.maxBy { played.indexOf(recording(it.id)) }
+    /** Every song gets its turn, as stationQueue in static/app.js: those not heard lately on any screen
+     *  in random order (this time of day's first), then the rest, the longest ago first. */
+    fun queue(pool: List<Kept>, recent: List<String>, artistGap: Int, seed: Kept? = null,
+              excluded: Set<String> = emptySet(), random: Random = Random.Default): List<Kept> {
+        val ago = (recent.map(::recording).distinct().take(repeatGap) + heard).distinct()
+            .withIndex().associate { it.value to it.index }
+        val out = (excluded + listOfNotNull(seed?.id)).map(::recording).toSet()
+        val (again, fresh) = pool.filter { recording(it.id) !in out }.partition { recording(it.id) in ago }
+        val (now, other) = fresh.partition { recording(it.id) in ids }
+        val first = CarDj.shuffleQueue(now, random, artistGap, listOfNotNull(seed))
+        return first + CarDj.shuffleQueue(other, random, artistGap, listOfNotNull(seed) + first) +
+            again.sortedByDescending { ago[recording(it.id)] }
     }
 
     companion object {
@@ -67,7 +75,10 @@ data class RadioSlot(
             val aliases = copies?.keys()?.asSequence()?.associateWith { copies.getString(it) }.orEmpty()
             RadioSlot(slot.getString("part"), slot.getInt("hour"),
                 (0 until ids.length()).map { ids.getString(it) }.toSet(),
-                aliases, slot.optInt("repeatGap").coerceAtLeast(0))
+                aliases, slot.optInt("repeatGap").coerceAtLeast(0),
+                slot.optJSONArray("heard").let { heard ->
+                    List(heard?.length() ?: 0) { heard!!.getString(it) }
+                })
         }
 
         fun at(slots: List<RadioSlot>, hour: Int) = slots.lastOrNull { it.hour <= hour } ?: slots.lastOrNull()
