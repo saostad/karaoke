@@ -79,7 +79,7 @@ def tell(data: Path, code: Path, command: str) -> None:
 
 def running(data: Path, port: int, code: Path, expect_icon: bool) -> None:
     for module in (
-        "radio.py", "radio_checks.py", "config.py",
+        "radio.py", "radio_checks.py", "config.py", "georgia.py", "web.py",
         "bulletins.py", "news_quality.py", "persian_asr.py", "persian_vowels.py",
         "persian_singing.py", "transcribe.py", "persian_selector.json",
         "persian_acoustic.safetensors", "persian_spacing.safetensors",

@@ -34,6 +34,7 @@ def current(row: Any, s: Any) -> bool:
         return False
     return not any(
         x["source"] in RETIRED_SOURCES or
+        (not s["radio_news_highlights"] and x["source"] in georgia.HIGHLIGHTS) or
         (x["source"] == "NWS" and "سانتی" in x.get("text", ""))
         for x in detail.get("items", [])
     )
@@ -171,6 +172,8 @@ def ordered(
             fresh.append(story)
         elif repeats:
             previous.append(story)
+    # Give new headline events a turn before routine outings, then rotate as usual.
+    fresh.sort(key=lambda x: x.source not in georgia.HIGHLIGHTS)
     previous.sort(key=lambda x: last[x.key][0])
     # Within each desk, favor updates and rotate sources before taking a second
     # item from one calendar. Several parks can advertise the same activity.

@@ -13,9 +13,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import certifi
@@ -156,14 +157,239 @@ def local(date: str, clock: str, fmt: str = "%b %d, %Y") -> datetime:
     return datetime.strptime(f"{date} {clock}", f"{fmt} %I:%M %p").replace(tzinfo=ATL)
 
 
-def events(source: str, raw: str, after: datetime, days: int, *,
-           edition: datetime | None = None) -> Iterator[Story]:
+# Only announce performances we can name in Persian. A calendar category alone
+# cannot distinguish a headliner from a tribute, watch party or parking pass.
+STADIUM = "Mercedes-Benz Stadium"
+FOX = "Fox Theatre"
+HIGHLIGHTS = {
+    STADIUM: "https://www.mercedesbenzstadium.com/events",
+    FOX: "https://www.foxtheatre.org/events/all",
+    "Atlanta Symphony Orchestra": "https://www.aso.org/events/all",
+    "Atlanta Botanical Garden": "https://atlantabg.org/calendar/",
+    "State Farm Arena": "https://www.statefarmarena.com/events/all",
+    "Enmarket Arena": "https://enmarketarena.com/events/",
+}
+# The concert hall can differ from the presenter. Require a matching Georgia location.
+PLACES = {
+    ("Atlanta Symphony Hall", "Atlanta"): "تالار سمفونی آتلانتا",
+    ("Atlanta Botanical Garden", "Atlanta"): "باغ گیاه‌شناسی آتلانتا",
+    ("Atlanta Botanical Garden, Gainesville", "Gainesville"): "باغ گیاه‌شناسی گِینزویل",
+    ("State Farm Arena", "Atlanta"): "سالن اِستِیت فارم آتلانتا",
+    ("Enmarket Arena", "Savannah"): "سالن اِن‌مارکت در ساوانا",
+}
+EXCLUDE = re.compile(
+    r"tribute|look[ -]?alike|watch party|parking|after[ -]?party|screening|members? only|"
+    r"virtual|online|private|rescheduled|TBD|TBA|sold[ -]?out|waitlist|fundraiser|"
+    r"registration|submissions|audition|workshop|inauguration|benefit for|the music of",
+    re.I,
+)
+ARTISTS = {
+    "Ebi": "اِبی", "Dariush": "داریوش", "Moein": "معین", "Googoosh": "گوگوش",
+    "Siavash Ghomayshi": "سیاوش قمیشی", "Shadmehr Aghili": "شادمهر عقیلی",
+    "Homayoun Shajarian": "همایون شجریان", "Andy Madadian": "اندی",
+    "Harry Styles": "هری استایلز", "U2": "یو تو", "Stray Kids": "اِستِرِی کیدز",
+    "Zach Bryan": "زَک برایان", "Kenny Chesney": "کِنی چِزنی",
+    "Smokey Robinson": "اِسموکی رابینسون", "Keyshia Cole": "کیشا کول",
+    "Toy Factory Project": "توی فکتوری پراجکت", "Lizzy McAlpine": "لیزی مک‌آلپاین",
+    "Coldplay": "کُلدپلی", "Shakira": "شکیرا", "The Weeknd": "دِ ویکِند",
+    "Taylor Swift": "تیلور سوئیفت", "Ed Sheeran": "اِد شیرن", "Beyoncé": "بیانسه",
+}
+COMICS = {
+    "Max Amini": "مکس امینی", "Maz Jobrani": "ماز جبرانی", "Jo Koy": "جو کوی",
+    "John Oliver": "جان اولیور", "Jeff Dunham": "جف دانهام", "Tom Segura": "تام سگورا",
+    "Josh Johnson": "جاش جانسون", "Trevor Noah": "تِرِوِر نوآ", "Kevin Hart": "کوین هارت",
+    "Jerry Seinfeld": "جری ساینفِلد", "Ali Wong": "اَلی وُنگ",
+}
+PUBLIC = {
+    "Atlanta Haiku Festival Day": "جشنوارهٔ هایکو",
+    "Spring Break Family Fun": "جشن خانوادگی تعطیلات بهاری",
+    "Twilight in the Garden": "برنامهٔ عصرگاهی در باغ",
+    "Earth Day": "جشن روز زمین",
+    "Camellia Show & Plant Sale": "نمایشگاه گل کاملیا و فروش گیاهان",
+    "Art in the Woodlands": "برنامهٔ هنر در جنگل",
+    "Atlanta Dogwood Festival": "جشنوارهٔ داگ‌وود آتلانتا",
+    "Atlanta Jazz Festival": "جشنوارهٔ موسیقی جَز آتلانتا",
+    "Atlanta Science Festival": "جشنوارهٔ علوم آتلانتا",
+    "Hot Wheels Monster Trucks Color Bash": "نمایش خانوادگی ماشین‌های غول‌پیکر",
+    "Rodeo Savannah": "مسابقات رودئوی ساوانا",
+}
+SYMPHONY = {
+    "The Four Seasons": "کنسرت چهار فصل",
+    "Jazz Sessions: Joe Alterman and Friends": "کنسرت جَز جو آلتِرمَن و همراهانش",
+    "Brahms Revealed: Fourth Symphony": "اجرای سمفونی چهارم برامس",
+}
+OPPONENTS = {
+    "Inter Miami": "اینتر میامی",
+    "Orlando City": "اورلاندو سیتی",
+    "Nashville": "نَشویل",
+    "Charlotte": "شارلوت",
+    "New York City": "نیویورک سیتی",
+    "New York Red Bulls": "نیویورک رِد بولز",
+    "LA Galaxy": "اِل اِی گَلَکسی",
+    "Columbus Crew": "کلمبوس کرو",
+    "FC Cincinnati": "سینسیناتی",
+    "Philadelphia Union": "فیلادلفیا یونیون",
+    "Toronto": "تورنتو",
+}
+
+
+def performance(title: str, venue: str, at: datetime, category: str = "") -> tuple[str, str] | None:
+    if BLOCK.search(title) or EXCLUDE.search(title):
+        return None
+    when = time_of(at)
+    if category in ("sports", "soccer"):
+        match = re.fullmatch(r"Atlanta United(?: FC)? vs\.? (.+?)(?: SC| FC| CF)?", title, re.I)
+        if not match:
+            return None
+        opponent = OPPONENTS.get(match[1])
+        action = f"به مصاف {opponent} می‌رود" if opponent else "بازی خانگی دارد"
+        return "فوتبال", f"{when}، تیم فوتبال آتلانتا یونایتد در {venue} {action}."
+    if title in PUBLIC:
+        return "جشنواره و برنامهٔ عمومی", f"{PUBLIC[title]}، {when}، در {venue} برگزار می‌شود."
+    if title in SYMPHONY and venue == PLACES["Atlanta Symphony Hall", "Atlanta"]:
+        return "کنسرت", f"{when}، {SYMPHONY[title]} در {venue} برگزار می‌شود."
+    for group, names, kind in (("comedy", COMICS, "استندآپ کمدی"), ("concert", ARTISTS, "کنسرت")):
+        if category and category != group:
+            continue
+        for name, persian in names.items():
+            pattern = re.escape(name) + r"(?:$|[:’']|\s+[-–—]| live\b| in concert\b)"
+            if re.match(pattern, title, re.I):
+                if group == "comedy":
+                    return (
+                        kind,
+                        f"{persian}، {when} در {venue}، برنامهٔ کمدی اجرا می‌کند.",
+                    )
+                return kind, f"{when}، کنسرت {persian} در {venue} برگزار می‌شود."
+    return None
+
+
+def listings(
+    source: str, raw: str, after: datetime, last: date, get: Callable[[str], str] | None
+) -> Iterator[tuple[datetime, str, str, str, str]]:
+    """Return actual showtimes, never doors, ticket sales or inferred repeat dates."""
+    if source == STADIUM:
+        cards = raw.split('class="events--item w-dyn-item"')
+        if len(cards) == 1:
+            raise ValueError("Missing stadium events")
+        for card in cards[1:]:
+            fields = dict(
+                re.findall(r'fs-cmsfilter-field="(name|tags|date|time)"[^>]*>([^<]+)', card)
+            )
+            link = re.search(r'href="(/events/[\w-]+)"', card)
+            category = fields.get("tags", "").strip().lower()
+            clock = fields.get("time", "").strip()
+            if (
+                not link
+                or category not in ("soccer", "sports", "concert", "comedy")
+                or not re.fullmatch(r"\d+(?::\d+)? [AP]M", clock)
+                or BLOCK.search(plain(card))
+                or re.search(r"\bsold[ -]?out\b", plain(card), re.I)
+            ):
+                continue
+            at = local(fields["date"].strip(), clock, "%B %d, %Y")
+            yield (
+                at,
+                plain(fields["name"]),
+                "ورزشگاه مرسدس بنز آتلانتا",
+                "https://www.mercedesbenzstadium.com" + link[1],
+                category,
+            )
+    elif source == FOX:
+        cards = raw.split('class="eventItem entry')
+        if len(cards) == 1 or not get:
+            raise ValueError("Missing Fox Theatre calendar or detail reader")
+        for card in cards[1:]:
+            classes = card.split('"', 1)[0].split()
+            category = (
+                "comedy" if "comedy" in classes else "concert" if "concerts" in classes else ""
+            )
+            link = re.search(
+                r'href="(https://www\.foxtheatre\.org/events/detail/[\w-]+)"'
+                r' title="More Info for ([^"]+)"',
+                card,
+            )
+            day = re.search(r'm-date__singleDate">(.+?m-date__year">[^<]+)', card, re.S)
+            if not category or not day or not link or BLOCK.search(plain(card)):
+                continue
+            title = plain(link[2])
+            month, rest = plain(day[1]).replace(" ,", ",").split(" ", 1)
+            shown = datetime.strptime(f"{month[:3]} {rest}", "%b %d, %Y").date()
+            if (
+                not after.astimezone(ATL).date() <= shown <= last
+                or BLOCK.search(title)
+                or EXCLUDE.search(title)
+            ):
+                continue
+            detail = get(link[1])
+            # A biography may mention sold-out tours. Look for a status label.
+            if re.search(r">\s*(?:sold[ -]?out|cancell?ed|postponed)\s*<", detail, re.I):
+                continue
+            for date_text, clock in re.findall(
+                r'title="Buy Tickets for (\w+ \d+ \d{4}) at (\d+:\d+ [AP]M)"', detail
+            ):
+                at = local(date_text, clock, "%B %d %Y")
+                if at.date() == shown:
+                    yield at, title, "سالن فاکس آتلانتا", link[1], category
+    else:
+        found = False
+        for script in re.findall(r"<script [^>]*ld\+json[^>]*>(.*?)</script>", raw, re.S):
+            if '"startDate"' not in script:
+                continue
+            records = json.loads(script)
+            for entry in records if isinstance(records, list) else [records]:
+                if entry.get("@type") != "Event":
+                    continue
+                found = True
+                place = entry.get("location") or {}
+                city = place.get("address", {}).get("addressLocality")
+                venue = PLACES.get((place.get("name"), city))
+                link = entry.get("url", "")
+                start = entry.get("startDate", "")
+                status = entry.get("eventStatus", "EventScheduled").split("/")[-1]
+                mode = entry.get("eventAttendanceMode", "OfflineEventAttendanceMode").split("/")[-1]
+                if (
+                    not venue
+                    or urlsplit(link)[:2] != urlsplit(HIGHLIGHTS[source])[:2]
+                    or "T" not in start
+                    or status != "EventScheduled"
+                    or mode != "OfflineEventAttendanceMode"
+                    or re.search(r"soldout|outofstock|discontinued", str(entry.get("offers")), re.I)
+                ):
+                    continue
+                at = datetime.fromisoformat(start)
+                if at.tzinfo and at.astimezone(ATL).time() != time.min:
+                    yield at.astimezone(ATL), plain(entry["name"]), venue, link, ""
+        if not found:
+            raise ValueError("Missing structured events")
+
+
+def events(
+    source: str,
+    raw: str,
+    after: datetime,
+    days: int,
+    *,
+    edition: datetime | None = None,
+    get: Callable[[str], str] | None = None,
+) -> Iterator[Story]:
     last = (edition or after).astimezone(ATL).date() + timedelta(days=days)
 
     def upcoming(at: datetime) -> bool:
         return at.timestamp() > after.timestamp() and at.date() <= last
 
-    if source == "Georgia State Parks":
+    if source in HIGHLIGHTS:
+        for at, title, venue, url, category in listings(source, raw, after, last, get):
+            if upcoming(at) and (item := performance(title, venue, at, category)):
+                kind, text = item
+                yield Story(
+                    f"{venue} {title}",
+                    source,
+                    url,
+                    text,
+                    activity=kind,
+                    event_at=int(at.timestamp()),
+                )
+    elif source == "Georgia State Parks":
         blocks = raw.split("class='eventTitle'")
         if len(blocks) == 1:
             raise ValueError("Missing parks calendar")
@@ -416,6 +642,8 @@ def collect(
 ) -> tuple[list[Story], list[str]]:
     read = get or (lambda url: fetch(url, s))
     sources = [("UGA", UGA), ("Georgia State Parks", PARKS)]
+    if s["radio_news_highlights"]:
+        sources.extend(HIGHLIGHTS.items())
     hourly = s["radio_news_times"] == "hourly"
     if hourly or slot in (1, 3):
         sources.extend([("Georgia DNR", DNR), ("UGA Today", TODAY), ("GPB", GPB)])
@@ -430,11 +658,11 @@ def collect(
         try:
             if url == NWS:
                 stories = weather(read(url), at, expires, s["radio_news_fresh"])
-            elif url in (UGA, PARKS, PCC):
+            elif url in (UGA, PARKS, PCC) or name in HIGHLIGHTS:
                 if not s["radio_news_events"]:
                     continue
                 stories = events(name, read(url), expires,
-                                 int(s["radio_news_tomorrow"]), edition=at)
+                                 int(s["radio_news_tomorrow"]), edition=at, get=read)
             else:
                 stories = features(name, read(url), now, s["radio_news_days"])
             pool.extend(list(stories))

@@ -26,6 +26,11 @@ log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
 SCHEMA = 3
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
+EVENT_NAMES = (
+    *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
+    "آتلانتا یونایتد", "مرسدس بنز", "سالن فاکس", "تالار سمفونی", "ساوانا", "گِینزویل",
+    "اِستِیت فارم", "اِن‌مارکت", "هایکو", "باغ گیاه‌شناسی", "کمدی",
+)
 TIME = re.compile(
     r"ساعت\s+("
     + "|".join(map(radio.fa_number, range(12, 0, -1)))
@@ -108,13 +113,16 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
     a, b = compact(text), compact(heard)
     sound = match("".join(expected), "".join(actual))
     score = min(match(a, b), sound)
+    # Use word boundaries so short names such as Ebi cannot match part of a word.
+    words = " " + plain(text) + " "
+    names = (*NAMES, *(k for k in EVENT_NAMES if f" {plain(k)} " in words))
     reason = ""
     if not expected or not actual or not b:
         reason = "unreadable"
     elif time_words(text) != time_words(heard):
         reason = "time"
     elif any(
-        compact(k) in a and place_score(compact(k), b) < s["radio_news_name_match"] for k in NAMES
+        compact(k) in a and place_score(compact(k), b) < s["radio_news_name_match"] for k in names
     ):
         reason = "name"
     elif any(w + " " + w not in plain(text) for w in re.findall(r"\b(\w+)\s+\1\b", plain(heard))):

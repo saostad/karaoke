@@ -571,6 +571,8 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_minimum", "Shortest bulletin (s)", 10, "int", min=10, max=60, group="Radio"),
     Field("radio_news_target", "News length (s)", 42, "int", min=30, max=60, group="Radio"),
     Field("radio_news_ceiling", "Longest bulletin (s)", 60, "int", min=30, max=90, group="Radio"),
+    Field("radio_news_highlights", "Concerts, comedy, public events and soccer", True, "bool",
+          group="Radio"),
     Field("radio_news_tomorrow", "Include tomorrow’s events", True, "bool",
           "When off, include only today’s events in Atlanta time.", group="Radio"),
     Field("radio_news_events", "Events per bulletin", 2, "int",
