@@ -168,7 +168,7 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "date"
     elif AMOUNT.search(a) and forecast_words(text) != forecast_words(heard):
         reason = "number"
-    elif weather_alerts.SAYS in text and directions(text) != directions(heard):
+    elif directions(text) != directions(heard):
         reason = "name"
     elif any(
         compact(k) in a and place_score(compact(k), b) < s["radio_news_name_match"] for k in names
@@ -185,7 +185,7 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
 
 def variants(text: str) -> list[str]:
     """Retry with different pauses, vowel marks or equivalent time wording."""
-    if text.startswith(weather_alerts.SAYS) and "فارنهایت است." in text:
+    if "درجهٔ فارنهایت است." in text:
         # Keep both numbers intact. A different sentence ending also gives
         # the voice another chance when it runs the unit into the verb.
         marked = text.replace("فارنهایت است.", "فارِنْهایْت خواهد بود.")

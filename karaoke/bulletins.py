@@ -355,6 +355,7 @@ def produce(
         seconds = (len(lead) + len(tail)) / rate + s["radio_news_pause"]
         parts = [lead]
         for story in alerts:
+            story = credited(story, [x["text"] for x in details["items"]])
             details["draft"] = asdict(story)
             update("speaking")
             if spoken := say(take, story):
@@ -381,6 +382,7 @@ def produce(
             if story.activity and (events_used >= details["calendar"]["limit"] or
                                    (details["items"] and details["items"][-1]["activity"])):
                 continue
+            story = credited(story, [x["text"] for x in details["items"]])
             details["draft"] = asdict(story)
             update("speaking")
             if int(clock()) >= end:
@@ -431,6 +433,14 @@ def produce(
     finally:
         if reviewer:
             reviewer.listener.close()
+
+
+def credited(story: georgia.Story, before: list[str]) -> georgia.Story:
+    """Only the first weather story names the weather service. The others go straight on."""
+    if not any("هواشناسی" in text for text in before):
+        return story
+    return replace(story, text=story.text.removeprefix(weather_alerts.SAYS),
+                   shorter=tuple(x.removeprefix(weather_alerts.SAYS) for x in story.shorter))
 
 
 def say(take: Callable, story: georgia.Story) -> tuple[georgia.Story, tuple] | None:
@@ -492,10 +502,11 @@ def warn(
         def take(text: str) -> tuple[np.ndarray, int] | None:
             return reviewer.take(text) if reviewer else speak(p, text)
 
-        opening = take("خبر فوری هواشناسی.")
+        opening = take(title := "خبر فوری هواشناسی.")
         parts, rates = ([opening[0]], {opening[1]}) if opening else ([], set())
         for story in urgent:
-            if spoken := say(take, story):
+            before = [title] if opening else [x["text"] for x in details["items"]]
+            if spoken := say(take, credited(story, before)):
                 item, (chunk, rate) = spoken
                 parts.append(chunk)
                 rates.add(rate)

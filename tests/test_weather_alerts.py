@@ -108,6 +108,10 @@ def test_a_wrong_side_danger_or_hour_never_airs(service, wrong, reason):
 
     assert not check(line)
     assert check(line.replace(*wrong)) == reason
+    # The same without its source, after another weather story.
+    line = line.removeprefix(w.SAYS)
+    assert not check(line)
+    assert check(line.replace(*wrong)) == reason
 
 
 def test_cobb_is_the_only_name_with_a_second_spelling(service):
@@ -151,7 +155,7 @@ def station(service, monkeypatch):
             b.tick(p, clock=lambda: at, get=get,
                    collect=lambda *a: ([
                        g.Story("show", "Fox Theatre", g.FOX, "کنسرت", activity="کنسرت"),
-                       g.Story("sky", "NWS", g.NWS, "هوا")], []))
+                       g.Story("sky", "NWS", g.NWS, w.SAYS + "الان سرد است.")], []))
         return list(said)
 
     return tick, sky
@@ -199,7 +203,7 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     night = dict(ends="2026-12-25T08:00:00-05:00")
     sky["raw"] = feed(alert("Freeze Watch", LOWNDES, **night))
     said = tick(hour - 600)
-    assert "احتمال یخ‌بندان" in said[2] and said[3:] == ["هوا", "کنسرت"]
+    assert "احتمال یخ‌بندان" in said[2] and said[3:] == ["الان سرد است.", "کنسرت"]
     assert not tick(hour - 540)
     # The watch became a warning before the bulletin aired.
     sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night))
@@ -209,8 +213,21 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     # Over during the bulletin's half hour: off the air at once, then recorded without it.
     sky["raw"] = feed()
     said = tick(hour + 60)
-    assert said[2:] == ["کنسرت", "هوا"]
+    assert said[2:] == ["کنسرت", w.SAYS + "الان سرد است."]
     assert b.available(service, hour + 60)[0]["clip"] != clip["clip"]
+
+
+def test_the_weather_service_is_named_once(service, station):
+    tick, sky = station
+    sky["raw"] = feed(alert("Tornado Warning", COBB), alert("Flash Flood Warning", COBB))
+    said = tick(AT, warn=True)
+    assert said[0] == "خبر فوری هواشناسی." and [x[:5] for x in said[1:]] == ["هشدار"] * 2
+    night = dict(ends="2026-12-25T08:00:00-05:00")
+    sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night),
+                      alert("Flood Watch", COBB, **night))
+    said = tick(int(NOW.replace(hour=18, minute=0, second=0).timestamp()) - 600)
+    assert [x.startswith(w.SAYS) for x in said[2:]] == [True, False, False, False]
+    assert said[3].startswith("احتمال سیل در")
 
 
 def test_alerts_that_cannot_be_read_are_reported_not_taken_as_calm_weather(service, station):
