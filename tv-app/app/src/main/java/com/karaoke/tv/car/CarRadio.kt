@@ -2,7 +2,6 @@ package com.karaoke.tv.car
 
 import android.content.Context
 import android.icu.util.Calendar
-import android.icu.util.ULocale
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
@@ -512,11 +511,10 @@ class CarRadio(
                         }
                     }
                 }
-                val now = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
-                now.timeInMillis = breakAt
+                val now = java.util.GregorianCalendar().apply { timeInMillis = breakAt }
                 val said = RadioPlan.clips(p.n, song, next, radio, rules,
-                    now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE),
-                    heard = alreadyHeard, opened = playedOpening, occasion = iranianOccasion(now),
+                    now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE),
+                    heard = alreadyHeard, opened = playedOpening, date = RadioPlan.day(now),
                     part = p.part, newSlot = newSlot, month = gregorianMonth(breakAt))
                 if (said.isEmpty()) throw CarError("the presenter's voice isn't ready yet")
                 radio.bed(p.n)?.let { key ->
@@ -628,25 +626,10 @@ class CarRadio(
     }
 
     companion object {
-        // Birthday dedications use Gregorian months even when the holiday calendar is Persian.
+        // Birthday dedications use Gregorian months, whatever calendar the phone shows.
         private fun gregorianMonth(at: Long) = android.icu.util.GregorianCalendar().apply {
             timeInMillis = at
         }.get(Calendar.MONTH) + 1
-
-        /** Local Solar Hijri date, matching static/radio.js. Suri is the eve of
-         * the last Wednesday in Esfand, including years when Nowruz is a Wednesday. */
-        internal fun iranianOccasion(date: Calendar): String? {
-            val month = date.get(Calendar.MONTH) + 1
-            val day = date.get(Calendar.DAY_OF_MONTH)
-            return when {
-                month == 9 && day == 30 -> "yalda"
-                month == 1 && day == 1 -> "nowruz"
-                month == 1 && day == 13 -> "sizdah"
-                month == 12 && date.get(Calendar.DAY_OF_WEEK) == Calendar.TUESDAY &&
-                    date.getActualMaximum(Calendar.DAY_OF_MONTH) - day in 1..7 -> "suri"
-                else -> null
-            }
-        }
 
         const val OPENING_ID = "radio-opening"
         private const val LOG = "KaraokeCar"

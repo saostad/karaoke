@@ -29,14 +29,17 @@ import urllib.request
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
+from . import occasions
 from .config import FIELDS_BY_KEY
 from .lyrics import normalize_for_alignment
+from .occasions import YALDA
 
 if TYPE_CHECKING:
     from .service import Service
@@ -179,12 +182,6 @@ DIALOGUES = (
 )
 
 
-# Give the narrator explicit clause boundaries here. A single long synthesis can
-# merge the two commas even when they are present in the text.
-YALDA = ("شب یلدا مبارک. امشب، بلندترین شب سال است،",
-         "اما پایِ قصه‌هایِ مادربزرگ،", "همین شب هم زود می‌گذرد.")
-
-
 def station(lang: str, settings: Any) -> str:
     return (settings["radio_name_fa"] if lang == "fa" else settings["radio_name"]).strip()
 
@@ -280,16 +277,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
             },
             "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
                      "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
-            "occasions": {
-                "yalda": " ".join(YALDA),
-                "nowruz": "نوروزتان پیروز. از عطر سنبل تا صدای زنگ خانه، "
-                          "هر کدام نشانی از بهار است. امیدوارم امسال بیشتر به دیدن هم برویم.",
-                "sizdah": "سیزده به در مبارک. امروز که سفره را روی سبزه‌ها پهن می‌کنیم، "
-                          "جای یک ترانه هم کنار چای و خوراکی‌ها خالی است. این ترانه برای شما.",
-                "suri": "چهارشنبه‌سوری مبارک. قاشق‌زنی را یادتان هست؟ "
-                        "صدای قاشق و کاسه که از پشت در می‌آمد، "
-                        "همسایه‌ها با شیرینی به استقبال می‌رفتند.",
-            } if settings["radio_occasions"] else {},
+            "occasions": occasions.messages(lang, st) if settings["radio_occasions"] else {},
             "time": {f"{h}:{m:02}": presenter_time(lang, h, m) for h, m in times},
             "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
@@ -312,16 +300,7 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
             "night": f"You're up late with {st}. Have a peaceful night and a bright tomorrow.",
         },
         "next": ["Let's go on with the next song.", "And now, another song."],
-        "occasions": {
-            "yalda": "Happy Yalda! It's the longest night of the year, "
-                     "but when Grandma starts telling stories, even tonight flies by.",
-            "nowruz": "Happy Nowruz! The scent of hyacinths and a familiar knock at the door "
-                      "mean spring is here. May we see more of each other this year.",
-            "sizdah": "Happy Sizdah Bedar! On the thirteenth day of the new year, "
-                      "families take their picnics outdoors. Here's a song for your picnic.",
-            "suri": "Happy Chaharshanbe Suri! Neighbors once tapped spoons on bowls "
-                    "to ask for sweets.",
-        } if settings["radio_occasions"] else {},
+        "occasions": occasions.messages(lang, st) if settings["radio_occasions"] else {},
         "time": {f"{h}:{m:02}": presenter_time(lang, h, m) for h, m in times},
         "sky": {"clear-day": "It's sunny outside.", "clear-night": "The sky is clear tonight.",
                 "partly": "It's partly cloudy outside.", "cloudy": "It's cloudy outside.",
@@ -958,6 +937,7 @@ def manifest(svc: Service, ids: set[str] | None = None, *,
                     if music_id(t) in have and music_id(t + "-end") in have}
         if svc.settings["radio_station_music"] else {},
         "langs": {lang: {k: there(v) for k, v in said.items()} for lang, said in p.langs.items()},
+        "days": occasions.days(datetime.now().year) if s["radio_occasions"] else {},
         "messages": there(p.messages),
         "interludeEvery": s["radio_interlude_every"],
         "interludes": [{"clip": name, "song": sid}
@@ -1644,7 +1624,8 @@ def mark(svc: Service) -> str:
     from . import listeners
 
     contact = listeners.contact(svc)
-    value = [sorted(made(svc)), segments(svc), contact and contact["url"]]
+    value = [sorted(made(svc)), segments(svc), contact and contact["url"],
+             datetime.now().year]  # the special days of another year
     return hashlib.md5(json.dumps(value).encode()).hexdigest()
 
 

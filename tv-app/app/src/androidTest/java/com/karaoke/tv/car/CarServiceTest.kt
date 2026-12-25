@@ -2,8 +2,6 @@ package com.karaoke.tv.car
 
 import android.content.ComponentName
 import android.content.Context
-import android.icu.util.Calendar
-import android.icu.util.ULocale
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -337,25 +335,5 @@ class CarServiceTest {
         on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare() }
         Thread.sleep(500)
         assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.none { it.endsWith(": On") && it.startsWith("Dorna") })
-    }
-}
-
-@RunWith(AndroidJUnit4::class)
-class RadioCalendarTest {
-    @Test fun usesLocalPersianDaysAndTheEveOfTheLastWednesday() {
-        val date = Calendar.getInstance(ULocale("fa_IR@calendar=persian"))
-        fun on(year: Int, month: Int, day: Int): String? {
-            date.time = java.util.GregorianCalendar(year, month - 1, day, 0, 1).time
-            return CarRadio.iranianOccasion(date)
-        }
-        assertEquals(null, on(2026, 12, 20))
-        assertEquals("yalda", on(2026, 12, 21))
-        assertEquals(null, on(2026, 12, 22))
-        assertEquals("nowruz", on(2027, 3, 21))
-        assertEquals("sizdah", on(2027, 4, 2))
-        assertEquals("suri", on(2027, 3, 16))
-        assertEquals("suri", on(2024, 3, 12))
-        assertEquals(null, on(2024, 3, 19)) // Nowruz itself is Wednesday
-        assertEquals("suri", on(2025, 3, 18))
     }
 }

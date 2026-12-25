@@ -109,6 +109,7 @@ data class RadioManifest(
     val endings: Map<String, String> = emptyMap(),
     val interludeEvery: Int = 0,
     val interludes: List<Pair<String, String>> = emptyList(),
+    val days: Map<String, List<String>> = emptyMap(), // "2026-12-25": that day's occasions
 ) {
     fun dueSegment(n: Int, now: Long, heard: Set<String>, ahead: Long = 0): RadioSegment? {
         val available = segments.filter { it.eligible(now, heard, ahead) }
@@ -163,6 +164,9 @@ data class RadioManifest(
                         cut.getString("song") to cut.getString("clip")
                     }
                 }.orEmpty(),
+                days = o.optJSONObject("days")?.let { d ->
+                    d.keys().asSequence().associateWith { list(d.optJSONArray(it)) }
+                }.orEmpty(),
                 listenerEvery = o.optJSONObject("contact")?.optInt("every") ?: 0,
                 segments = o.optJSONArray("segments")?.let { a ->
                     (0 until a.length()).mapNotNull { i ->
@@ -211,6 +215,7 @@ data class RadioRules(
     val fadeMs: Long = 2400,
     val skipIntro: Boolean = false,
     val dialogueEvery: Int = 0,
+    val occasionEvery: Int = 4,
 ) {
     companion object {
         fun from(settings: JSONObject?): RadioRules {
@@ -235,6 +240,7 @@ data class RadioRules(
                 ms("radio_fade_seconds", d.fadeMs).coerceAtLeast(1),
                 settings.optBoolean("radio_skip_intro", d.skipIntro),
                 settings.optInt("radio_dialogue_every", d.dialogueEvery),
+                settings.optInt("radio_occasion_every", d.occasionEvery),
             )
         }
     }
@@ -264,6 +270,10 @@ object RadioPlan {
         return "${if (h == 0) 12 else h}:${(five % 60).toString().padStart(2, '0')}"
     }
 
+    /** The key in [RadioManifest.days], with the same digits in every phone language. */
+    fun day(at: java.util.GregorianCalendar): String = String.format(java.util.Locale.ROOT, "%04d-%02d-%02d",
+        at.get(java.util.Calendar.YEAR), at.get(java.util.Calendar.MONTH) + 1, at.get(java.util.Calendar.DAY_OF_MONTH))
+
     fun weatherDue(n: Int, rules: RadioRules) = due(rules.weatherEvery, n + 1)
 
     fun weatherClips(radio: RadioManifest, song: String, weather: RadioWeather): List<RadioClip> {
@@ -277,7 +287,7 @@ object RadioPlan {
     /** The clips between [song] and [next] (ids), one after another. n: the breaks so far, from 0. */
     fun clips(n: Int, song: String, next: String?, radio: RadioManifest, rules: RadioRules,
               hour: Int, minute: Int, weather: RadioWeather? = null, random: Random = Random.Default,
-              heard: Set<String> = emptySet(), opened: Boolean = false, occasion: String? = null,
+              heard: Set<String> = emptySet(), opened: Boolean = false, date: String = "",
               part: String? = null, newSlot: Boolean = false, month: Int = 0): List<RadioClip> {
         val of = radio.songs[song] ?: RadioSong()
         val to = next?.let { radio.songs[it] } ?: RadioSong()
@@ -291,9 +301,11 @@ object RadioPlan {
         val slot = wish == null && of.lang == "fa" && due(rules.dialogueEvery, n + 1)
         val duet = if (slot && !newSlot) one(says.duets.filterNot(heard::contains)) else null
         val dialogues = if (slot) says.dialogues.filterNot(heard::contains) else emptyList()
-        val greeting = occasion?.let { key ->
-            says.occasions[key]?.takeUnless { radio.langs.values.any { it.occasions[key] in heard } }
-        }
+        // Each special day message once per session, in whichever language came first.
+        val today = radio.days[date].orEmpty()
+        fun told(key: String) = radio.langs.values.any { it.occasions[key] in heard }
+        val greeting = if (today.any(::told) && !due(rules.occasionEvery, n + 1)) null
+            else today.firstOrNull { it in says.occasions && !told(it) }?.let(says.occasions::get)
         if (greeting != null) {
             before += RadioClip("occasion", greeting)
         } else if (duet != null) {

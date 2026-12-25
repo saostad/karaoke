@@ -492,9 +492,11 @@ FIELDS: tuple[Field, ...] = (
           min=0, max=1, group="Radio"),
     Field("radio_birthdays", "Birthday dedications", True, "bool",
           "Introduce birthday songs with a greeting for listeners born this month.", group="Radio"),
-    Field("radio_occasions", "Iranian holiday greetings", True, "bool",
-          "Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri, once per radio session "
+    Field("radio_occasions", "Special day messages", True, "bool",
+          "Christmas, New Year, Nowruz, Yalda and other holidays, "
           "on the listener’s local date.", group="Radio"),
+    Field("radio_occasion_every", "Songs between special day messages", 4, "int",
+          "0: only the first message.", min=0, max=50, group="Radio"),
     Field("radio_schedule", "Local hour and music energy", "05=90, 11=55, 14=75, 18=40, 21=10",
           "str", "Morning, noon, afternoon, evening and night in order. Each pair gives the "
           "start hour (0–23) and energy (0 for calm to 100 for lively).", group="Radio"),

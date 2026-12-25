@@ -1,7 +1,7 @@
 // Karaoke web UI: library, player, lyrics editor, settings, phone remote. No build step.
 import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
-import { RadioAhead, bedStart, breakClips, clockAt, timeClip, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, iranianOccasion, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
+import { RadioAhead, bedStart, breakClips, clockAt, timeClip, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
 
 const $app = document.getElementById("app");
@@ -8134,19 +8134,12 @@ async function viewPlayer(id, { minimized: startMin = false } = {}) {
       if (radio.songs[id]?.musicError && alive) toast("Music levels unavailable. Radio will use the song length.", "err");
       const heard = (sessionGet("radioStories") || "").split(",").filter(Boolean);
       const intro = sessionGet("radioOpening");
-      let occasion = null;
-      if (Object.values(radio.langs).some(s => Object.keys(s.occasions || {}).length)) {
-        try { occasion = iranianOccasion(new Date()); } catch (e) {
-          console.error("[karaoke] radio without holiday greetings", { fallback: true }, e);
-          if (alive) toast("Persian calendar unavailable. Radio will skip holiday greetings.", "err");
-        }
-      }
       plan.part = radioSlot(radio)?.part;
       plan.expired = () => plan.part !== radioSlot(radio)?.part;
       const newSlot = !!plan.part && sessionGet("radioGreeted") !== plan.part;
       const end = player.cancelFade ? player.radioCue[1] / 1000 : player.duration;
       const at = new Date(Date.now() + (player.playing ? Math.max(0, end - player.time) * 1000 : 0));
-      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, now: at, heard, occasion, newSlot,
+      const clips = breakClips({ n, song: id, next: next.id, radio, cfg, now: at, heard, newSlot,
         opened: intro === "done", joining: intro === "joining" });
       const feature = clips.find(c => c.what === "story" || c.what === "occasion" || c.what === "dialogue" || c.what === "duet");
       if (feature) plan.heard = [...heard, feature.clip].join(",");

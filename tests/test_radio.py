@@ -14,7 +14,7 @@ import pytest
 import soundfile as sf
 from fastapi.testclient import TestClient
 
-from karaoke import radio, server, web
+from karaoke import occasions, radio, server, web
 from karaoke.config import FIELDS, SettingsValidationError
 
 STATIC = Path(__file__).resolve().parent.parent / "karaoke" / "static"
@@ -284,11 +284,14 @@ def test_greetings_are_optional_bilingual_recordings(service):
     plan = radio.plan(service)
     for lang in ("fa", "en"):
         greetings = plan.langs[lang]["occasions"]
-        assert set(greetings) == {"yalda", "nowruz", "suri", "sizdah"}
+        # Every message has a day, and every day's messages exist.
+        assert set(greetings) == {k for keys in occasions.days(2026).values() for k in keys}
         assert all(plan.clips[file].lang == lang for file in greetings.values())
         assert ("یلدا" if lang == "fa" else "Yalda") in plan.clips[greetings["yalda"]].text
     assert not any(x["occasions"] for x in radio.manifest(service)["langs"].values())
+    assert radio.manifest(service)["days"]
     service.settings.update({"radio_occasions": False})
+    assert not radio.manifest(service)["days"]
     assert not any(x["occasions"] for x in radio.plan(service).langs.values())
 
 
@@ -448,25 +451,41 @@ def test_radio_retunes_in_place_and_keeps_the_announced_order():
     assert result == [[["a", "b"], ["c", "d", "old"]], True, ["c", "d"], False, 5, 2, "noon"]
 
 
-def test_local_iranian_calendar_and_one_greeting_even_when_the_language_changes():
+def test_special_days_fall_on_the_right_dates():
+    found = {**occasions.days(2024), **occasions.days(2026)}
+    assert found["2026-12-24"] == ["christmas-eve", "christmas-eve-2"]
+    assert found["2026-12-25"] == ["christmas", "christmas-2", "christmas-3"]
+    assert "2026-12-26" not in found
+    firsts = {day: keys[0] for day, keys in found.items()}
+    for day, key in {
+        "2026-12-31": "new-year-eve", "2027-01-01": "new-year", "2026-12-21": "yalda",
+        "2027-03-17": "nowruz-near", "2027-03-20": "nowruz-eve", "2027-03-21": "nowruz",
+        "2027-03-22": "eid", "2027-04-01": "eid", "2027-04-02": "sizdah",
+        "2025-03-21": "nowruz", "2024-03-20": "nowruz", "2025-12-21": "yalda",
+        "2024-12-20": "yalda", "2027-03-16": "suri", "2025-03-18": "suri",
+        "2024-03-12": "suri",  # Nowruz itself is a Wednesday
+        "2026-05-10": "mother", "2026-06-21": "father", "2026-11-26": "thanksgiving",
+    }.items():
+        assert firsts[day] == key, day
+    assert occasions.nowruz(2020).day == occasions.nowruz(2028).day == 20
+
+
+def test_special_day_messages_take_turns_even_when_the_language_changes():
     result = js("""
-      const dates = ["2026-12-20", "2026-12-21", "2026-12-22", "2027-03-21", "2027-04-02",
-                     "2027-03-16", "2024-03-12", "2024-03-19", "2025-03-18"];
       const station = data.station;
-      station.langs.fa.occasions = {yalda:"fa-yalda"};
-      station.langs.en.occasions = {yalda:"en-yalda"};
+      station.days = {"2026-12-05": ["x", "x-2"]};
+      station.langs.fa.occasions = {x:"fa-1", "x-2":"fa-2"};
+      station.langs.en.occasions = {x:"en-1", "x-2":"en-2"};
       station.songs.a.stories = [{clip:"story"}];
-      const play = (song, heard, occasion = "yalda") => radio.breakClips({
-        n:0, opened:true, song, next:"b", radio:station, heard, occasion,
-        cfg:{...radio.DEFAULTS, radio_story_chance:100}
-      }).map(c => c.clip);
-      return [dates.map(d => radio.iranianOccasion(new Date(d + "T00:01:00"))),
-              play("a", []), play("b", ["fa-yalda"]), play("a", ["fa-yalda"]),
-              play("a", [], "nowruz")];
+      const play = (n, song, heard, day = "2026-12-05", every = 4) => radio.breakClips({
+        n, opened:true, song, next:"b", radio:station, heard, now:new Date(day + "T00:01:00"),
+        cfg:{...radio.DEFAULTS, radio_story_chance:100, radio_occasion_every:every}
+      }).map(c => c.clip)[0];
+      return [play(0, "a", []), play(1, "b", ["fa-1"]), play(3, "b", ["fa-1"]),
+              play(7, "a", ["fa-1", "en-2"]), play(3, "a", ["fa-1"], "2026-12-05", 0),
+              play(0, "a", [], "2026-12-06")];
     """, station=RADIO)
-    assert result == [[None, "yalda", None, "nowruz", "sizdah", "suri", "suri", None, "suri"],
-                      ["fa-yalda", "b-next"], ["b-out", "b-next"], ["story", "b-next"],
-                      ["story", "b-next"]]
+    assert result == ["fa-1", "b-out", "en-2", "story", "story", "story"]
 
 
 RADIO = {"on": True, "chime": "chime", "messages": ["m1", "m2"],
@@ -477,7 +496,6 @@ RADIO = {"on": True, "chime": "chime", "messages": ["m1", "m2"],
                           "sky": {}, "temp": {}}},
          "songs": {"a": {"lang": "fa", "out": "a-out", "next": "a-next"},
                    "b": {"lang": "en", "out": "b-out", "next": "b-next"}, "c": {"lang": "fa"}}}
-
 
 def said(n, song="a", next="b", radio=RADIO, **cfg):
     return js("""const cfg = { ...radio.DEFAULTS, ...data.cfg };
@@ -661,10 +679,12 @@ def test_dialogue_slots_respect_language_occasions_history_and_the_station_endin
     data.songs.a.stories = [{clip:"story"}];
     data.beds = ["bed"];
     data.endings = {bed:"end"};
-    const pick = (heard=[], song="a", occasion=null) => radio.breakClips({
-      n:1, song, next:"b", radio:data, cfg, occasion, heard, random:()=>0}).map(x=>x.clip);
+    data.days = {"2026-12-21": ["yalda"]};
+    const pick = (heard=[], song="a", day="2026-12-20") => radio.breakClips({
+      n:1, song, next:"b", radio:data, cfg, heard,
+      now:new Date(day + "T12:00:00"), random:()=>0}).map(x=>x.clip);
     const result = [pick(), pick(["duet1"]), pick(["duet1","duet2"]),
-                    pick([], "a", "yalda"), pick([], "b")];
+                    pick([], "a", "2026-12-21"), pick([], "b")];
     cfg.radio_dialogue_every = 0;
     return [...result, pick()];
     """, **RADIO) == [[x, "b-next", "end"] for x in
@@ -1482,12 +1502,14 @@ def test_premixed_duet_is_the_whole_break_and_yields_to_news():
     data.langs.fa.occasions = {yalda:"yalda"};
     data.beds = ["bed"];
     data.endings = {bed:"end"};
-    const pick = (heard=[], song="a", occasion=null, n=4) => radio.breakClips({
-      n, song, next:"b", radio:data, cfg, occasion, heard, random:()=>0});
+    data.days = {"2026-12-21": ["yalda"]};
+    const pick = (heard=[], song="a", day="2026-12-20", n=4) => radio.breakClips({
+      n, song, next:"b", radio:data, cfg, now:new Date(day + "T12:00:00"), heard, random:()=>0});
     const duet = pick();
     const plan = radio.talkPlan([{...duet[0],buffer:{duration:22}}], cfg);
     return [duet, pick(["guess"])[0].clip, pick(["guess","cassette"])[0].clip,
-            pick([], "b")[0].clip, pick([], "a", "yalda")[0].clip, pick([], "a", null, 1)[0].clip,
+            pick([], "b")[0].clip, pick([], "a", "2026-12-21")[0].clip,
+            pick([], "a", "2026-12-20", 1)[0].clip,
             plan.starts, plan.gains, plan.duration, radio.insertSegment(duet, {what:"news"})];
     """, **RADIO) == [[{"what": "duet", "clip": "guess"}], "cassette", "a-out",
                       "b-out", "yalda", "a-out", [0], [], 22, [{"what": "news"}]]

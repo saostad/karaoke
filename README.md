@@ -391,8 +391,9 @@ The same schedule runs on the web, phone, TV and Android Auto. Each uses the lis
 time. The day starts with lively music at 05:00, eases off at 11:00, picks up at 14:00, then
 slows down at 18:00 and again at 21:00. The station greets you when you tune in and when the
 time period changes. Under **Settings → Radio**, adjust the start hours, energy and share of the
-library in each period. The station ranks songs by energy, beat strength and tempo. It also
-offers a greeting for Yalda, Nowruz, Sizdah Bedar and Chaharshanbe Suri once per session.
+library in each period. The station ranks songs by energy, beat strength and tempo. On
+Christmas, New Year, Nowruz, Yalda and other special days it also shares a few messages for the
+day, each once per session.
 
 **Georgia news** in Settings → Radio prepares a Persian bulletin for the top of
 each hour in Atlanta. Set News times to `hourly` or enter four custom times.

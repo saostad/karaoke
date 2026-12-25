@@ -71,15 +71,15 @@ class RadioPlanTest {
     }
 
     @Test fun recordedDuetIncludesItsOwnMusicAndEnding() {
-        val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
+        val station = RadioManifest.from(JSONObject("""{"on":true,"days":{"2026-12-21":["yalda"]},"beds":["bed"],"endings":{"bed":"end"},
             "langs":{"fa":{"duets":["guess","cassette"],"occasions":{"yalda":"greeting"}}},
             "songs":{"a":{"lang":"fa","out":"out"},"b":{"lang":"fa","next":"intro"}}}"""))
         val rules = RadioRules(dialogueEvery = 5)
-        fun clips(heard: Set<String>, occasion: String? = null) =
-            RadioPlan.clips(4, "a", "b", station, rules, 9, 0, heard = heard, occasion = occasion)
+        fun clips(heard: Set<String>, date: String = "") =
+            RadioPlan.clips(4, "a", "b", station, rules, 9, 0, heard = heard, date = date)
         assertEquals(listOf(RadioClip("duet", "cassette")), clips(setOf("guess")))
         assertEquals("out", clips(setOf("guess", "cassette")).first().clip)
-        assertEquals("greeting", clips(emptySet(), "yalda").first().clip)
+        assertEquals("greeting", clips(emptySet(), "2026-12-21").first().clip)
         val mix = RadioMix(rules, listOf("duet" to 22000L))
         assertEquals(22000L, mix.duration)
         assertEquals(0L, mix.startMs(0))
@@ -87,19 +87,19 @@ class RadioPlanTest {
     }
 
     @Test fun dialogueIsOneSlotAndNeverReplacesAnOccasionOrTheNextSong() {
-        val station = RadioManifest.from(JSONObject("""{"on":true,"beds":["bed"],"endings":{"bed":"end"},
+        val station = RadioManifest.from(JSONObject("""{"on":true,"days":{"2026-12-21":["yalda"]},"beds":["bed"],"endings":{"bed":"end"},
             "langs":{"fa":{"dialogues":["duet"],"occasions":{"yalda":"greeting"}},"en":{}},
             "songs":{"a":{"lang":"fa","out":"out","stories":[{"clip":"story"}]},
                      "b":{"lang":"en","out":"english","next":"intro"}}}"""))
         val rules = RadioRules.from(JSONObject("""{"radio_dialogue_every":2,"radio_story_chance":100}"""))
-        fun clips(song: String = "a", heard: Set<String> = emptySet(), occasion: String? = null,
+        fun clips(song: String = "a", heard: Set<String> = emptySet(), date: String = "",
                   settings: RadioRules = rules) =
-            RadioPlan.clips(1, song, "b", station, settings, 9, 0, heard = heard, occasion = occasion)
+            RadioPlan.clips(1, song, "b", station, settings, 9, 0, heard = heard, date = date)
                 .map { it.clip }
         assertEquals(listOf("duet", "intro", "end"), clips())
         assertEquals(listOf("story", "intro", "end"), clips(heard = setOf("duet")))
         assertEquals(listOf("story", "intro", "end"), clips(settings = rules.copy(dialogueEvery = 0)))
-        assertEquals(listOf("greeting", "intro", "end"), clips(occasion = "yalda"))
+        assertEquals(listOf("greeting", "intro", "end"), clips(date = "2026-12-21"))
         assertEquals(listOf("english", "intro", "end"), clips("b"))
     }
 
@@ -150,18 +150,22 @@ class RadioPlanTest {
         assertEquals(listOf("a-out", "fa-hello", "b-next"), said(0, rules = RadioRules(chime = false)))
     }
 
-    @Test fun aGreetingReplacesOneStoryAndDoesNotRepeatInAnotherLanguage() {
-        val station = RadioManifest.from(JSONObject("""{"on":true,
-            "langs":{"fa":{"occasions":{"yalda":"fa-y"}},"en":{"occasions":{"yalda":"en-y"}}},
+    @Test fun specialDayMessagesTakeTurnsAndDoNotRepeatInAnotherLanguage() {
+        val day = RadioPlan.day(java.util.GregorianCalendar(2026, 11, 25, 0, 1))
+        assertEquals("2026-12-25", day)
+        val station = RadioManifest.from(JSONObject("""{"on":true,"days":{"2026-12-25":["x","x-2"]},
+            "langs":{"fa":{"occasions":{"x":"fa-1","x-2":"fa-2"}},"en":{"occasions":{"x":"en-1","x-2":"en-2"}}},
             "songs":{"a":{"lang":"fa","stories":[{"clip":"story"}]},
                      "b":{"lang":"en","out":"b-out","next":"b-next"}}}"""))
-        fun play(song: String, heard: Set<String>, occasion: String? = "yalda") =
-            RadioPlan.clips(0, song, "b", station, RadioRules(storyChance = 100), 9, 0,
-                heard = heard, opened = true, occasion = occasion).map { it.clip }
-        assertEquals(listOf("fa-y", "b-next"), play("a", emptySet()))
-        assertEquals(listOf("b-out", "b-next"), play("b", setOf("fa-y")))
-        assertEquals(listOf("story", "b-next"), play("a", setOf("fa-y")))
-        assertEquals(listOf("story", "b-next"), play("a", emptySet(), null))
+        fun play(n: Int, song: String, vararg heard: String, date: String = day, every: Int = 4) =
+            RadioPlan.clips(n, song, "b", station, RadioRules(storyChance = 100, occasionEvery = every), 9, 0,
+                heard = heard.toSet(), opened = true, date = date).first().clip
+        assertEquals("fa-1", play(0, "a"))
+        assertEquals("b-out", play(1, "b", "fa-1"))
+        assertEquals("en-2", play(3, "b", "fa-1"))
+        assertEquals("story", play(7, "a", "fa-1", "en-2"))
+        assertEquals("story", play(3, "a", "fa-1", every = 0))
+        assertEquals("story", play(0, "a", date = "2026-12-26"))
     }
 
     @Test fun songsWithoutNamesStillHearTheStation() {

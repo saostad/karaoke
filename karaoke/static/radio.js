@@ -3,7 +3,7 @@
 
 // For a song list published before the radio (the same as karaoke/config.py: tests/test_radio.py).
 export const DEFAULTS = {
-  radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_ident_every: 2, radio_time_every: 3,
+  radio_on: true, radio_name: "Dorna Radio", radio_message_every: 3, radio_occasion_every: 4, radio_ident_every: 2, radio_time_every: 3,
   radio_weather_every: 6, radio_singer_volume: 100, radio_preload_seconds: 90, radio_music_level: 22, radio_chime: true,
   radio_dialogue_every: 0, radio_story_chance: 50, radio_music_gap: 1.6, radio_music_peak: 65, radio_duck_seconds: 0.7, radio_fade_seconds: 2.4,
   radio_skip_intro: false,
@@ -90,28 +90,12 @@ export const stationBed = (radio, n) => radio.beds?.length ? radio.beds[n % radi
 // Work backwards from the last beat so the music resolves after the final word.
 export const stationOffset = (length, duration) => (length - duration % length) % length;
 
-// Use the listener's local date, including leap years. The celebration is on
-// the Tuesday before the last Wednesday of Esfand, even if Nowruz is a Wednesday.
-export function iranianOccasion(now) {
-  const calendar = new Intl.DateTimeFormat("en-US-u-ca-persian", { month: "numeric", day: "numeric" });
-  if (calendar.resolvedOptions().calendar !== "persian") throw new Error("Persian calendar unavailable");
-  const date = new Date(now);
-  const part = (key) => Number(calendar.formatToParts(date).find(p => p.type === key).value);
-  const month = part("month"), day = part("day");
-  if (month === 9 && day === 30) return "yalda";
-  if (month === 1 && day === 1) return "nowruz";
-  if (month === 1 && day === 13) return "sizdah";
-  if (month === 12 && date.getDay() === 2) {
-    date.setDate(date.getDate() + 1);
-    if (part("month") !== 12) return null;
-    date.setDate(date.getDate() + 7);
-    if (part("month") === 1) return "suri";
-  }
-  return null;
-}
+// The special day messages for the listener's local date.
+export const dayMessages = (radio, now) => radio.days?.[[now.getFullYear(), now.getMonth() + 1, now.getDate()]
+  .map(n => String(n).padStart(2, "0")).join("-")] || [];
 
 // If Radio was selected halfway through a song, welcome the listener at its end.
-export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], opened = false, joining = false, occasion = null, newSlot = false, random = Math.random }) {
+export function breakClips({ n, song, next, radio, cfg, now = new Date(), weather = null, heard = [], opened = false, joining = false, newSlot = false, random = Math.random }) {
   const of = radio.songs[song] || {}, to = radio.songs[next] || {};
   const lang = radio.langs[of.lang] ? of.lang : Object.keys(radio.langs)[0];
   const says = radio.langs[lang];
@@ -124,14 +108,16 @@ export function breakClips({ n, song, next, radio, cfg, now = new Date(), weathe
   const wish = birthday(radio, next, now.getMonth() + 1);
   // Joining mid-song must never dedicate the song that just ended.
   const welcome = joining && !n && openingClip(radio, song, hour, null);
-  const greeting = says.occasions?.[occasion];
+  // Each message once per session, in whichever language came first.
+  const today = dayMessages(radio, now);
+  const said = key => Object.values(radio.langs).some(s => heard.includes(s.occasions?.[key]));
+  const greeting = (!today.some(said) || due(cfg.radio_occasion_every, n + 1))
+    && says.occasions?.[today.find(key => says.occasions?.[key] && !said(key))];
   const slot = !wish && of.lang === "fa" && due(cfg.radio_dialogue_every, n + 1);
   const duet = slot && one(says.duets?.filter(clip => !heard.includes(clip)));
   const dialogues = slot && says.dialogues?.filter(clip => !heard.includes(clip));
   if (welcome) before.push({ what: "opening", clip: welcome });
-  else if (greeting && !Object.values(radio.langs).some(s => heard.includes(s.occasions?.[occasion]))) {
-    before.push({ what: "occasion", clip: greeting });
-  }
+  else if (greeting) before.push({ what: "occasion", clip: greeting });
   else if (duet && !newSlot) return [{ what: "duet", clip: duet }];
   else if (dialogues?.length) before.push({ what: "dialogue", clip: one(dialogues) });
   else if (stories?.length && random() * 100 < cfg.radio_story_chance) before.push({ what: "story", ...one(stories) });
