@@ -38,15 +38,15 @@ def test_every_georgia_county_has_one_place():
 
 def test_one_line_for_a_danger_names_the_side_of_the_state_the_time_and_what_to_do():
     assert lines(alert("Tornado Warning", FLOYD)) == [
-        "به گزارش هواشناسی، هشدار گردباد برای بخش‌هایی از شمال جورجیا تا ساعت پنج و ربع "
+        "به گزارشِ هواشناسی، هشدار گردباد برای بخش‌هایی از شمال جورجیا تا ساعت پنج و ربعِ "
         "بعدازظهر برقرار است. همین الان به پایین‌ترین طبقه و دور از پنجره پناه ببرید."]
     freeze = dict(onset="2026-12-25T01:00:00-05:00", ends="2026-12-25T08:00:00-05:00")
     south = ["013" + x for x in w.REGIONS["جنوب"]]
     # Neighbouring offices send their own message for the same night. Other states don't count.
     assert lines(alert("Freeze Warning", *south[:20], **freeze),
                  alert("Freeze Warning", *south[20:], "012121", number=2, **freeze)) == [
-        "به گزارش هواشناسی، هشدار یخ‌بندان برای جنوب جورجیا از ساعت یک بامداد جمعه "
-        "تا ساعت هشت صبح برقرار است. لباس گرم بپوشید و مراقب لوله‌های آب باشید."]
+        "به گزارشِ هواشناسی، هشدار یخ‌بندان برای جنوب جورجیا از ساعت یکِ بامدادِ جمعه "
+        "تا ساعت هشتِ صبح برقرار است. لباس گرم بپوشید و مراقب لوله‌های آب باشید."]
     assert "احتمال یخ‌بندان در" in lines(alert("Freeze Watch", LOWNDES))[0]
     assert "تا نیمه‌شب" in lines(
         alert("Freeze Watch", LOWNDES, ends="2026-12-25T00:00:00-05:00"))[0]
@@ -101,7 +101,7 @@ def test_dangerous_warnings_always_air_and_the_others_take_turns():
     (("بعدازظهر", "بامداد"), "time"),
 ])
 def test_a_wrong_side_danger_or_hour_never_airs(service, wrong, reason):
-    line = "به گزارش هواشناسی، هشدار گردباد برای شمال و شرق جورجیا تا ساعت پنج و ربع بعدازظهر."
+    line = "به گزارشِ هواشناسی، هشدار گردباد برای شمال و شرق جورجیا تا ساعت پنج و ربعِ بعدازظهر."
 
     def check(heard):
         return news_quality.compare(line, heard, ["a"], ["a"], service.settings)["reason"]
@@ -115,7 +115,7 @@ def test_a_wrong_side_danger_or_hour_never_airs(service, wrong, reason):
 
 
 def test_cobb_is_the_only_name_with_a_second_spelling(service):
-    line = "به گزارش هواشناسی، هشدار گردباد برای شهرستان کاب."
+    line = "به گزارشِ هواشناسی، هشدار گردباد برای شهرستان کاب."
 
     def check(heard):
         return news_quality.compare(line, heard, ["a"], ["a"], service.settings)["reason"]
@@ -221,7 +221,7 @@ def test_the_weather_service_is_named_once(service, station):
     tick, sky = station
     sky["raw"] = feed(alert("Tornado Warning", COBB), alert("Flash Flood Warning", COBB))
     said = tick(AT, warn=True)
-    assert said[0] == "خبر فوری هواشناسی." and [x[:5] for x in said[1:]] == ["هشدار"] * 2
+    assert said[0] == "خبر فوریِ هواشناسی." and [x[:5] for x in said[1:]] == ["هشدار"] * 2
     night = dict(ends="2026-12-25T08:00:00-05:00")
     sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night),
                       alert("Flood Watch", COBB, **night))
@@ -320,12 +320,12 @@ def test_weather_compares_tomorrow_with_today_and_mornings_with_yesterday():
     story, = sky(forecast(48, 38), 15, station, same=2)
     change = ("فردا حدود ده درجه سردتر از امروز می‌شود. بیشینهٔ دما حدود سی و هشت درجهٔ فارنهایت "
               "است. احتمال بارش هم چهل درصد است.")
-    assert story.text == ("به گزارش هواشناسی، الان دمای آتلانتا حدود سی و نه درجه است، ولی سی و "
+    assert story.text == ("به گزارشِ هواشناسی، الان دمای آتلانتا حدود سی و نه درجه است، ولی سی و "
                           "چهار درجه احساس می‌شود. " + change)
     # When the voice slurs the unit, how it feels is still said.
     assert story.shorter == (story.text.replace("درجهٔ فارنهایت", "درجه"),
-                             "به گزارش هواشناسی، در آتلانتا، " + change)
-    assert story.brief == ("به گزارش هواشناسی، فردا بیشینهٔ دمای آتلانتا، سی و هشت درجهٔ "
+                             "به گزارشِ هواشناسی، در آتلانتا، " + change)
+    assert story.brief == ("به گزارشِ هواشناسی، فردا بیشینهٔ دمای آتلانتا، سی و هشت درجهٔ "
                            "فارنهایت است. ده درجه کمتر از امروز.")
     assert not asked
     # In the evening the forecast has dropped today: use what the station measured.
@@ -349,7 +349,7 @@ def test_missing_parts_of_the_weather_are_left_out_and_reported():
                  hourly(4, 1, updated="2026-12-22T05:00:00-05:00")):
         skipped = []
         story, = sky(forecast(48, 38), 15, lambda url: "", grid, skipped=skipped)
-        assert story.text.startswith("به گزارش هواشناسی، در آتلانتا، فردا حدود ده درجه سردتر")
+        assert story.text.startswith("به گزارشِ هواشناسی، در آتلانتا، فردا حدود ده درجه سردتر")
         assert skipped == ["NWS current temperature"]
     for reply in (readings(10, 12), "not json"):
         skipped = []
@@ -365,7 +365,7 @@ def test_missing_parts_of_the_weather_are_left_out_and_reported():
     ("فردا", "امروز"), ("چهل درصد", "پنجاه درصد"),
 ])
 def test_a_wrong_number_or_direction_in_the_forecast_never_airs(service, wrong, unit):
-    line = ("به گزارش هواشناسی، فردا حدود ده درجه سردتر از امروز می‌شود. "
+    line = ("به گزارشِ هواشناسی، فردا حدود ده درجه سردتر از امروز می‌شود. "
             f"بیشینهٔ دما حدود سی و هشت {unit} است. احتمال بارش هم چهل درصد است.")
 
     def check(heard):
@@ -385,5 +385,5 @@ def test_upcoming_snow_has_a_time_before_the_advice_and_follows_flood_warning():
     warning, advisory = w.pick(active, old, 2)
     assert "هشدار سیل صادر شده." in warning.text
     assert b.credited(advisory, [warning.text]).text == (
-        "از ساعت پنج صبح جمعه، در بخش‌هایی از شمال جورجیا مراقب برف و یخ‌زدگی باشید.")
+        "از ساعت پنجِ صبحِ جمعه، در بخش‌هایی از شمال جورجیا مراقب برف و یخ‌زدگی باشید.")
     assert w.pick(active, old, 1) == [advisory]

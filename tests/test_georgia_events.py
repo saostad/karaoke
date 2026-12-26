@@ -56,7 +56,7 @@ def test_georgia_festival_uses_local_date_and_confirmed_public_performances_only
         garden(startDate="2026-12-30T05:30:00Z"),
     )
     (event,) = g.events("Atlanta Botanical Garden", raw, END, 1)
-    assert "هایکو" in event.text and "سه‌شنبه" in event.text and "هفت و نیم شب" in event.text
+    assert "هایکو" in event.text and "سه‌شنبه" in event.text and "هفت و نیمِ شب" in event.text
     assert not list(g.events("Atlanta Botanical Garden", raw, END, 0))
 
 
@@ -98,7 +98,7 @@ def test_fox_follows_only_dated_official_links_and_uses_showtime():
     (show,) = g.events("Fox Theatre", cards, END, 1, get=get)
     assert visited == [FOX_SHOW]
     assert show.activity == "استندآپ کمدی"
-    assert "کمدی" in show.text and "جو کوی" in show.text and "هفت شب" in show.text
+    assert "کمدی" in show.text and "جو کوی" in show.text and "هفتِ شب" in show.text
     assert show.url == FOX_SHOW
 
 
@@ -153,7 +153,7 @@ def test_broken_calendars_report_source_failure(name):
 def test_missing_performer_cannot_pass_even_with_a_high_sentence_score(service):
     from karaoke import news_quality
 
-    line = "جان اولیور، دوشنبه، ساعت هفت شب در سالن فاکس آتلانتا استندآپ کمدی اجرا می‌کند."
+    line = "جان اولیور، دوشنبه، ساعت هفتِ شب در سالن فاکس آتلانتا استندآپ کمدی اجرا می‌کند."
     heard = line.replace("جان اولیور", "جان عالیار")
     assert (
         news_quality.compare(line, heard, ["same"], ["same"], service.settings)["reason"] == "name"
@@ -170,7 +170,7 @@ def test_missing_performer_cannot_pass_even_with_a_high_sentence_score(service):
 def test_key_event_words_cannot_hide_in_otherwise_good_audio(service, expected, mistaken):
     from karaoke import news_quality
 
-    line = f"شنبه، ساعت ده صبح، برنامهٔ {expected} آتلانتا برگزار می‌شود."
+    line = f"شنبه، ساعت دهِ صبح، برنامهٔ {expected} آتلانتا برگزار می‌شود."
     report = news_quality.compare(
         line, line.replace(expected, mistaken), ["a"], ["a"], service.settings
     )
@@ -210,7 +210,7 @@ def test_major_events_get_notice_with_a_date_but_routine_outings_do_not(service)
     pool, _ = g.collect(service.settings, AT, AT, END, 0, get)
     assert [x.source for x in pool] == ["Georgia State Parks", "Atlanta Symphony Orchestra"]
     assert "سه‌شنبه، ساعت شش" in pool[0].text
-    assert "پنجشنبه، هفتم ژانویه، ساعت هشت شب" in pool[1].text
+    assert "پنجشنبه، هفتم ژانویه، ساعت هشتِ شب" in pool[1].text
     service.settings.update({"radio_news_ahead": 9})
     assert len(g.collect(service.settings, AT, AT, END, 0, get)[0]) == 1
 
@@ -262,7 +262,7 @@ def test_zoo_new_year_requires_its_own_year():
     page = ("<h1>Zoo Year's Eve</h1><p>welcome 2027 with us</p>"
             "<p>Event Date(s): December 31 11 a.m. – 2 p.m.</p>")
     (party,) = g.events(g.ZOO, page, END, 14)
-    assert "پنجشنبه، سی و یکم دسامبر، ساعت یازده صبح" in party.text
+    assert "پنجشنبه، سی و یکم دسامبر، ساعت یازدهِ صبح" in party.text
     assert not list(g.events(g.ZOO, page.replace("2027", "2026"), END, 14))
     assert not list(g.events(g.ZOO, page, END, 2))
 
@@ -275,7 +275,7 @@ def test_garden_lights_season_and_ride_dates_are_separate():
     )
     lights, train = g.events("Atlanta Botanical Garden", raw, END, 14)
     assert lights.text.endswith("تا دهم ژانویه ادامه دارد.")
-    assert "شنبه، دوم ژانویه، ساعت ده صبح" in train.text
+    assert "شنبه، دوم ژانویه، ساعت دهِ صبح" in train.text
 
 
 def test_fox_holiday_show_without_a_ticket_date_uses_its_stated_start():
@@ -285,7 +285,7 @@ def test_fox_holiday_show_without_a_ticket_date_uses_its_stated_start():
         return "<p>Doors Open 6:00 PM</p><p>Event Starts 7:00 PM</p>"
 
     (show,) = g.events(g.FOX, card, END, 1, get=get)
-    assert show.text == "دوشنبه، ساعت هفت شب، نمایش فندق‌شکن هیپ‌هاپ در سالن فاکس آتلانتا اجرا می‌شود."
+    assert show.text == "دوشنبه، ساعت هفتِ شب، نمایش فندق‌شکن هیپ‌هاپ در سالن فاکس آتلانتا اجرا می‌شود."
     assert not list(g.events(g.FOX, card.replace("holiday", "comedy"), END, 1, get=get))
 
 
@@ -306,7 +306,7 @@ def test_a_story_returns_only_a_few_times_a_day():
 def test_wrong_date_is_withheld_however_well_it_reads(service):
     from karaoke import news_quality
 
-    line = "کنسرت چهار فصل، پنجشنبه، بیست و هفتم ژانویه، ساعت هشت شب برگزار می‌شود."
+    line = "کنسرت چهار فصل، پنجشنبه، بیست و هفتم ژانویه، ساعت هشتِ شب برگزار می‌شود."
 
     def reason(heard):
         return news_quality.compare(line, heard, ["a"], ["a"], service.settings)["reason"]

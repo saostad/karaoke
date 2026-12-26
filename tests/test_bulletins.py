@@ -59,7 +59,7 @@ def test_calendar_uses_known_facts_only_and_skips_cancellations_and_politics():
     )
     items = list(g.events("Georgia State Parks", raw, when, 6))
     assert len(items) == 1
-    assert "چهارشنبه، ساعت شش شب" in items[0].text and "unverified" not in items[0].text
+    assert "چهارشنبه، ساعت ششِ شب" in items[0].text and "unverified" not in items[0].text
     assert items[0].url == "https://explore.gastateparks.org/info/77?c=2"
     pcc = """wpem-event-action-url <h3 class="wpem-heading-text">Poetry</h3>
               Tuesday, December 22nd, 2026 @ 07:30 PM"""
@@ -78,7 +78,7 @@ END:VEVENT
     raw = "BEGIN:VCALENDAR\n" + event + event.replace("Athens", "Austin")
     items = list(g.events("UGA", raw, datetime(2026, 12, 21, 13, tzinfo=g.ATL), 6))
     assert len(items) == 1
-    assert "ساعت دو بعدازظهر" in items[0].text and "زنان" in items[0].text
+    assert "ساعت دوِ بعدازظهر" in items[0].text and "زنان" in items[0].text
 
 
 def test_arts_and_distinct_outings_lead_the_bulletin():
@@ -256,7 +256,7 @@ def test_peach_story_has_context_without_fixed_chill_counts():
     raw = '<a href="/news/2026/12/20/peach-trees-are-running-behind-on-chill-hours">story</a>'
     story, = g.features("GPB", raw, at, 3)
     assert "درخت هلو" in story.text and "شکوفه" in story.text
-    assert "به گزارش رادیوی عمومی جورجیا" in story.text and "درخت‌های هلو" in story.text
+    assert "به گزارشِ رادیوی عمومیِ جورجیا" in story.text and "درخت‌های هلو" in story.text
     assert "نود" not in story.text
 
 

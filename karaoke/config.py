@@ -581,11 +581,8 @@ FIELDS: tuple[Field, ...] = (
           group="Radio"),
     Field("radio_news_section_pause", "Pause between news sections (s)", 0.8, "float",
           min=0, max=3, group="Radio"),
-    Field("radio_news_fuel_hours", "Georgia gas and diesel · Atlanta hours", "08, 18", "str",
-          "AAA statewide averages vs. yesterday. Enter bulletin hours (00–23) or off.",
-          group="Radio"),
-    Field("radio_news_brief", "Short forecast", "alerts or fuel", "choice",
-          choices=("alerts or fuel", "always", "never"), group="Radio"),
+    Field("radio_news_brief", "Short forecast", "alerts", "choice",
+          choices=("alerts", "always", "never"), group="Radio"),
     Field("radio_news_window", "News available for (min)", 30, "int", min=1, max=60, group="Radio"),
     Field("radio_news_minimum", "Shortest bulletin (s)", 10, "int", min=10, max=60, group="Radio"),
     Field("radio_news_target", "News length (s)", 42, "int", min=30, max=60, group="Radio"),
@@ -984,16 +981,6 @@ def _coerce(field: Field, value: Any) -> Any:
             return "\n".join(dict.fromkeys(rows))
         if field.key == "radio_listener_intro" and not str(value).strip():
             raise SettingsError("Enter a short Persian introduction for listener notes.")
-        if field.key == "radio_news_fuel_hours":
-            if str(value).strip().lower() == "off":
-                return "off"
-            hours = [x.strip() for x in str(value).split(",")]
-            if not all(re.fullmatch(r"(?:[01]?[0-9]|2[0-3])", x) for x in hours):
-                raise SettingsError("Enter Atlanta hours from 00 to 23, or off.")
-            unique = sorted(set(map(int, hours)))
-            if len(unique) != len(hours):
-                raise SettingsError("Enter each Atlanta hour once.")
-            return ", ".join(f"{h:02}" for h in unique)
         if field.key == "radio_news_times":
             if str(value).strip().lower() == "hourly":
                 return "hourly"
@@ -1084,6 +1071,8 @@ class Settings:
                         extra={"fallback": True, "path": str(self.path), "error": str(exc)})
             self.load_warnings.append(msg)
             return
+        if raw.get("radio_news_brief") == "alerts or fuel":
+            raw["radio_news_brief"] = "alerts"
         for old, new in RENAMED.items():
             if old in raw:
                 raw.setdefault(new, raw.pop(old))

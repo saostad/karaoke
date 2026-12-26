@@ -24,7 +24,7 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 6
+SCHEMA = 7
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
@@ -104,19 +104,6 @@ def forecast_words(text: str) -> tuple:
     return AMOUNT.findall(heard), re.findall("سردتر|گرمتر|بیشتر|کمتر|امروز|فردا|دیروز|امشب", heard)
 
 
-# Compare the order of units, amounts, products and changes, even when the rest of
-# the sentence matches almost perfectly. Accept digits and Persian word spacing.
-FUEL_FACTS = set((
-    "تریپل ای بنزین معمولی گازوئیل گالنی دلار سنت افزایش کاهش ارزانتر گرانتر کمتر بیشتر "
-    "امروز دیروز تغییری نکرد نداشت حدود"
-).split()) | {word for n in range(101) for word in radio.fa_number(n).split() if word != "و"}
-
-
-def fuel_words(text: str) -> list[str]:
-    words = re.sub(r"(ارزان|گران|کم|بیش) تر\b", r"\1تر", plain(text))
-    return [word for word in words.split() if word in FUEL_FACTS or word.isdecimal()]
-
-
 def match(a: str, b: str) -> float:
     return 100 * SequenceMatcher(None, a, b, autojunk=False).ratio()
 
@@ -179,8 +166,6 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "time"
     elif not same_dates(text, heard):
         reason = "date"
-    elif "گالنی" in a and fuel_words(text) != fuel_words(heard):
-        reason = "fuel"
     elif AMOUNT.search(a) and forecast_words(text) != forecast_words(heard):
         reason = "number"
     elif directions(text) != directions(heard):
@@ -226,15 +211,15 @@ def variants(text: str) -> list[str]:
         paused = f"سلام، اینجا {here}. خبرهای ساعت، {hour}، به وقت آتلانتا."
         fluent = f"سلام. از {station}، اخبار ساعت، {hour} به وقت آتلانتا رو می‌شنوید."
     else:
-        paused = re.sub(r"ساعتِ (نه|ده)\b", lambda m: "ساعت، " + mark_hour(m[1]), paused)
+        paused = re.sub(r"ساعتِ (نه|ده)\b", lambda m: "ساعتِ " + mark_hour(m[1]), paused)
         fluent = fluent.replace("بعدازظهر", "بعد از ظهر")
+        # A comma after the hour splits e.g. پنجِ صبحِ یکشنبه on the retry.
         fluent = re.sub(
-            r"ساعت (\w+)( و (?:ربع|نیم))?\b",
+            r"ساعت (\w+)( و (?:ربع|نیم))?(ِ?)",
             lambda m: (
-                "ساعت، "
-                + mark_hour(m[1])
+                "ساعت " + mark_hour(m[1])
                 + {" و ربع": " و پانزده دقیقه", " و نیم": " و سی دقیقه", None: ""}[m[2]]
-                + "،"
+                + ("ٔ" if m[2] and m[3] else m[3])
             ),
             fluent,
         )

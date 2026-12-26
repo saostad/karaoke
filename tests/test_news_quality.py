@@ -240,3 +240,33 @@ def test_weather_unit_cannot_hide_in_a_good_match(service):
         assert "احتمال بارش هم نود و چهار درصد است." in script
         heard = script.replace("فارِنْهایْت", "فارِنهایت")
         assert not news_quality.vowel_conflict(script, heard, [], [])
+
+
+@pytest.mark.parametrize("when, expected", [
+    ("05:00", "ساعت پنجِ صبحِ یکشنبه"),
+    ("05:15", "ساعت پنج و ربعِ صبحِ یکشنبه"),
+    ("05:30", "ساعت پنج و نیمِ صبحِ یکشنبه"),
+    ("05:45", "ساعت پنج و چهل و پنج دقیقهٔ صبحِ یکشنبه"),
+    ("15:00", "ساعت سهٔ بعدازظهرِ یکشنبه"),
+    ("20:00", "ساعت هشتِ شبِ یکشنبه"),
+    ("00:00", "نیمه‌شبِ شنبه"),
+])
+def test_time_and_weekday_stay_connected_on_every_reading(when, expected):
+    from karaoke import weather_alerts
+    at = datetime.fromisoformat(f"2026-12-27T{when}:00-05:00")
+    clock = weather_alerts.clock(at, at.replace(day=25))
+    assert clock == expected
+    for sentence in news_quality.variants(f"از {clock}، در شمال جورجیا مراقب برف باشید."):
+        assert news_quality.time_words(sentence) == news_quality.time_words(clock)
+        phrase = sentence.split(" در شمال")[0].rstrip("،")
+        assert "،" not in phrase and "ِ " in phrase
+
+
+def test_news_variants_keep_the_ezafe_on_weather_and_culture():
+    from karaoke import weather_alerts
+    assert weather_alerts.SAYS == "به گزارشِ هواشناسی، "
+    for text, phrase in [
+        (weather_alerts.SAYS + "امروز هوا سرد است.", "به گزارشِ هواشناسی"),
+        (bulletins.CULTURE, "برنامه‌های فرهنگیِ جورجیا"),
+    ]:
+        assert all(phrase in v for v in news_quality.variants(text))

@@ -12,8 +12,7 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 from functools import cache
 
-from .georgia import ATL, DAYS, Story
-from .radio import fa_time
+from .georgia import ATL, DAYS, WEATHER_CREDIT, Story, clock_time
 
 log = logging.getLogger(__name__)
 SOURCE = "NWS alerts"
@@ -108,7 +107,7 @@ OTHER = "هوای خطرناک"
 # Even a few minutes between severe warnings are too long for these.
 NOW = {f"alert Warning {DANGERS[x][0]}" for x in ("Tornado", "Extreme Wind", "Tsunami")}
 SEVERITY = ("Extreme", "Severe", "Moderate", "Minor", "Unknown")
-SAYS = "به گزارش هواشناسی، "
+SAYS = WEATHER_CREDIT
 WORDS = (*{name for name, _ in DANGERS.values()}, *TOPICS.values(), OTHER, *ATLANTA.values(),
          "هشدار", "احتمال", "مراقب", "سراسر", "شهرستان", "شهرستان‌های")
 
@@ -120,8 +119,8 @@ def clock(at: datetime, near: datetime) -> str:
     else:
         part = ("بامداد" if at.hour < 5 else "صبح" if at.hour < 12 else "ظهر" if at.hour == 12
                 else "بعدازظهر" if at.hour < 18 else "شب")
-        said = f"{fa_time(at.hour % 12 or 12, at.minute).removesuffix(' است.')} {part}"
-    return said if at.date() == near.date() else f"{said} {DAYS[at.weekday()]}"
+        said = clock_time(at, part)
+    return said if at.date() == near.date() else f"{said}ِ {DAYS[at.weekday()]}"
 
 
 def listed(names: list[str]) -> str:
