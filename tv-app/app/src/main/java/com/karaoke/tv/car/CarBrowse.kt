@@ -111,6 +111,18 @@ object CarBrowse {
 
     fun serializeRecents(ids: List<String>): String = ids.joinToString(",")
 
+    /** The server and car both require a permutation of all sections and slots. */
+    fun homeOrder(raw: String, defaults: String): List<String>? = raw.split(' ').takeIf {
+        it.first().endsWith(':') && it.sorted() == defaults.split(' ').sorted()
+    }
+
+    fun homeSlot(key: String): String = when {
+        key.startsWith("playlist-") -> "playlists"
+        key.startsWith("lang:") -> "languages"
+        key.startsWith("artist:") -> "spotlight"
+        else -> key
+    }
+
     /** Playlist metadata comes only from this phone. Drop songs absent from the car catalogue. */
     fun categories(songs: List<Kept>, recent: List<String>, raw: String?, day: Int): List<Discovery.Row<Kept>> {
         val byId = songs.associateBy { it.id }

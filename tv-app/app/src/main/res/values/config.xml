@@ -23,8 +23,8 @@
     <!-- Android Auto artwork, including square copies of cover photos. -->
     <integer name="car_art_px">512</integer>
     <integer name="car_art_jpeg_quality">88</integer>
-    <!-- Daily song cards above Quick play on the car's Home grid. -->
-    <integer name="car_home_picks">4</integer>
+    <!-- Settings → Android Auto. Also used with catalogues from before layout editing. -->
+    <string name="car_home_layout" translatable="false">quick: action:radio action:dj action:surprise action:shuffle:all picks: pick1 pick2 pick3 pick4 browse: action:singers again new spotlight videos audio playlists short quick long mix languages library</string>
     <!-- Maximum time to keep the title still if the car doesn't report closing a list. -->
     <integer name="car_browse_hold_ms">10000</integer>
     <!-- Smart Mood DJ queue settings for Android Auto. -->

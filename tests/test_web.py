@@ -116,6 +116,33 @@ def test_the_player_gets_every_setting_it_reads():
     assert read <= set(web.PLAYER_SETTINGS), read - set(web.PLAYER_SETTINGS)
 
 
+def test_car_layout_validated_persisted_and_published(library):
+    import xml.etree.ElementTree as ET
+
+    key = "car_home_layout"
+    field = next(f for f in Settings.schema() if f["key"] == key)
+    default = field["default"]
+    android = HERE.parent / "tv-app/app/src/main/res/values/config.xml"
+    assert ET.parse(android).findtext(f"string[@name='{key}']") == default
+    before = web.library_mark(library)
+    quick, rest = default.split(" picks: ")
+    picks, browse = rest.split(" browse: ")
+    order = f"picks: {picks} {quick} browse: {browse}".replace(
+        "action:radio action:dj", "action:dj action:radio")
+    with TestClient(create_app(library, start_pipeline=False)) as client:
+        saved = client.put("/api/settings", json={key: order})
+        assert saved.status_code == 200 and saved.json()["values"][key] == order
+        assert web.library_mark(library) != before
+        for invalid in ("", None, 123, order + " action:radio", order + " private",
+                        order.replace("pick1", "pick2"), order.replace("picks: ", ""),
+                        order.replace("picks: pick1", "pick1 picks:")):
+            response = client.put("/api/settings", json={key: invalid})
+            assert response.status_code == 400 and key in response.json()["fields"]
+        assert client.get("/api/settings").json()["values"][key] == order
+    assert Settings(library.settings.path)[key] == order
+    assert published(library)[1]["settings"][key] == order
+
+
 def test_web_backgrounds_are_the_animations():
     assert WEB_BACKGROUNDS == visuals.STYLES
 

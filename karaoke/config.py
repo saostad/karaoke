@@ -26,7 +26,7 @@ class Field:
     label: str
     default: Any
     kind: str  # "str" | "int" | "float" | "bool" | "choice" | "choices" (several) | "text"
-    # | "url" (a website's address, or empty)
+    # | "url" (a website's address, or empty) | "car_layout" (ordered sections and tiles)
     # | "background" (one of Service.backgrounds) | "percents" (several, from low to high)
     help: str = ""
     choices: tuple[str, ...] = ()
@@ -54,6 +54,13 @@ FIELDS: tuple[Field, ...] = (
           "A .txt or .lrc file with the same name is used as the lyrics.", group="Library"),
     Field("auto_process", "Process new songs automatically", True, "bool",
           "Start the pipeline as soon as a song is added.", group="Library"),
+    # Stable slots, never personal playlist names, song IDs or listening history.
+    Field("car_home_layout", "Home layout",
+          "quick: action:radio action:dj action:surprise action:shuffle:all "
+          "picks: pick1 pick2 pick3 pick4 browse: action:singers again new spotlight "
+          "videos audio playlists short quick long mix languages library", "car_layout",
+          "Drag a heading to move its section, or a card to move it between sections.",
+          group="Android Auto"),
     Field("open_player_when_ready", "Open the player when a song you added is ready", True,
           "bool", "After you add a link or file, the Songs page switches to the player as soon "
           "as that song finishes processing.", group="Library"),
@@ -938,6 +945,12 @@ def data_dir() -> Path:
 
 def _coerce(field: Field, value: Any) -> Any:
     try:
+        if field.kind == "car_layout":
+            parts = value.split() if isinstance(value, str) else []
+            if (not parts or not parts[0].endswith(":")
+                    or sorted(parts) != sorted(field.default.split())):
+                raise SettingsError("Start with a section and include each section and card once.")
+            return " ".join(parts)
         if field.key == "radio_recorded_duets":
             names = [line.strip() for line in str(value).splitlines() if line.strip()]
             if not all(re.fullmatch(r"[a-f0-9]{16}\.mp3", name) for name in names):
@@ -1112,10 +1125,11 @@ class Settings:
         if errors:
             raise SettingsValidationError(errors)
         with self._lock:
-            self._values.update(coerced)
+            updated = self._values | coerced
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._values, ensure_ascii=False, indent=2), "utf-8")
+            tmp.write_text(json.dumps(updated, ensure_ascii=False, indent=2), "utf-8")
             tmp.replace(self.path)
+            self._values = updated
             self.load_warnings.clear()
             return dict(self._values)
 

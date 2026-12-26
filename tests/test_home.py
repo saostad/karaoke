@@ -1,10 +1,62 @@
 """The shared discovery example also runs on Android in CarBrowseTest."""
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from karaoke.config import Settings
+
+
+def test_car_home_drag_sections_cards_and_ordered_writes():
+    if not (node := shutil.which("node")):
+        pytest.skip("node is needed to run the Android Auto layout editor")
+    default = next(f["default"] for f in Settings.schema() if f["key"] == "car_home_layout")
+    script = """
+import assert from "node:assert/strict";
+import fs from "node:fs";
+const source = fs.readFileSync("karaoke/static/car-layout.js", "utf8");
+const moduleUrl = "data:text/javascript," + encodeURIComponent(source);
+const { moveCarItem: move, layoutWriter } = await import(moduleUrl);
+const start = JSON.parse(process.argv[1]);
+const shifted = move(start, "action:shuffle:all", "action:radio");
+assert(shifted.startsWith(
+  "quick: action:shuffle:all action:radio action:dj action:surprise picks:"));
+assert.equal(move(shifted, "action:shuffle:all", "action:surprise"), start);
+const moved = move(shifted, "picks:", "quick:");
+assert(moved.startsWith("picks: pick1 pick2 pick3 pick4 quick: action:shuffle:all"));
+assert.equal(move(moved, "picks:", "quick:"), shifted);
+const across = move(moved, "action:radio", "pick1");
+assert(across.startsWith("picks: action:radio pick1"));
+assert.deepEqual(across.split(" ").sort(), start.split(" ").sort());
+assert.equal(move(start, "action:radio", "missing"), start);
+const appended = move(start, "action:singers", "quick:");
+assert(appended.includes("action:shuffle:all action:singers picks:"));
+let finish;
+const calls = [], states = [], errors = [];
+const write = layoutWriter(value => {
+  calls.push(value);
+  if (calls.length === 1) return new Promise(resolve => { finish = resolve; });
+  if (value === "bad") throw Error("offline");
+}, state => states.push(state), error => errors.push(error.message));
+const first = write(shifted);
+write(moved);
+write(across);
+assert.deepEqual(calls, [shifted]);
+finish();
+await first;
+assert.deepEqual(calls, [shifted, across]);
+assert.deepEqual(states, ["Saving…", "Saved"]);
+await write("bad");
+assert.deepEqual(errors, ["offline"]);
+assert.notEqual(states.at(-1), "Saved");
+await write(start);
+assert.equal(states.at(-1), "Saved");
+"""
+    subprocess.run([node, "--input-type=module", "-e", script, json.dumps(default)],
+                   check=True, cwd=Path(__file__).resolve().parents[1])
 
 
 def test_home_categories_and_daily_rotation():

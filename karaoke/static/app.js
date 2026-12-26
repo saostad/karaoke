@@ -3,6 +3,7 @@ import { Levels, Visual } from "./visuals.js";
 import { categories, categoryName, djQueue, fromVideo, homeRows, localDay, matchesType, shuffleQueue, surpriseQueue } from "./home.js";
 import { RadioAhead, bedStart, breakClips, clockAt, timeClip, dueSegment, insertSegment, DEFAULTS as RADIO_DEFAULTS, fadeSong, openingClip, radioPool, radioSlot, stationBed, stationOffset, talk, talkPlan, weatherDue } from "./radio.js";
 import { nameFits, webServer, wordsOf } from "./web.js";
+import { mountCarLayout } from "./car-layout.js";
 
 const $app = document.getElementById("app");
 const $playerHost = document.getElementById("playerHost");
@@ -1456,7 +1457,7 @@ function playPlaylist(songs, shuffle = false, playlist = null) {
 }
 const playlistLength = (songs) => fmt(songs.reduce((t, s) => t + (s.gone ? 0 : s.duration || 0), 0));
 
-// Home's mixes, as on Android Auto (car/CarService.kt quickPlayItems), and the radio.
+// Home's mixes and the radio. Android Auto has its own layout in Settings.
 const mixesHtml = () => `<div class="home-mixes" role="group" aria-label="Quick play">${[
   ["radio", esc(settingsCache?.values.radio_name || RADIO_DEFAULTS.radio_name), "Songs without end, with a presenter between them"],
   ["dj", "DJ Mix", "Songs in the mood of the one playing"], ["surprise", "Surprise me", "Songs you haven't sung lately"],
@@ -9108,7 +9109,7 @@ function settingsFilter(form, schema, input) {
       section.hidden = !items.some(entry => matches.has(entry));
     }
     none.hidden = matches.size > 0;
-    form.querySelector("[type=submit]").hidden = !matches.size;
+    form.querySelector("[type=submit]").hidden = ![...matches].some(({ item }) => item.dataset.field);
   }
   input.oninput = filter;
   filter();
@@ -9135,11 +9136,21 @@ async function viewSettings(query = "") {
     <div class="finder">${icon("search", "find-ic")}<input id="settingsFind" type="search" placeholder="Search settings…" aria-label="Search settings" autocomplete="off"></div>
     <p class="muted" id="noSettings" hidden>No matching settings</p>
     ${warnings.map((w) => `<div class="notice">${esc(w)}</div>`).join("")}
-    <form id="form">${groups.map((g) => `<section data-settings-group><h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox" data-settings-card="AI components models download"></div>` : g === "Web player" ? `<div id="webBox" data-settings-card="Web player publish"></div>` : g === "Radio" ? `<div id="radioBox" data-settings-card="Radio presenter news Georgia اخبار رادیو"></div>` : "") + schema.filter((f) => f.group === g).map((f) => `
+    <form id="form">${groups.map((g) => `<section data-settings-group><h2>${esc(g)}</h2>` + (g === "AI components" ? `<div id="aiBox" data-settings-card="AI components models download"></div>` : g === "Web player" ? `<div id="webBox" data-settings-card="Web player publish"></div>` : g === "Radio" ? `<div id="radioBox" data-settings-card="Radio presenter news Georgia اخبار رادیو"></div>` : "") + schema.filter((f) => f.group === g).map((f) => f.kind === "car_layout" ?
+      `<div id="carLayout" data-settings-card="Android Auto car home layout quick play radio DJ Mix surprise shuffle singer categories daily picks drag drop order اندروید اتو ماشین چیدمان رادیو"></div>` : `
       <div class="field" data-field="${f.key}"><label for="f_${f.key}">${esc(f.label)}</label>${input(f)}
       <div class="help">${esc(f.help)} <span class="muted">Default: ${esc(String(f.default))}</span></div>
       <div class="ferr" id="e_${f.key}"></div></div>`).join("") + "</section>").join("")}
     <div class="row" style="margin:16px 0"><button class="primary" type="submit">Save settings</button></div></form>`;
+  const layout = schema.find(f => f.kind === "car_layout");
+  const closeLayout = layout && mountCarLayout(document.getElementById("carLayout"), layout, values, {
+    icon, esc, report,
+    async save(order) {
+      const result = await api("/api/settings", { method: "PUT", json: { [layout.key]: order }, keepalive: true });
+      if (result.values?.[layout.key] !== order) throw new Error("Could not verify the saved layout.");
+      settingsCache = null;
+    },
+  });
   const aiBox = document.getElementById("aiBox");
   let aiTimer = null, alive = true;
   async function aiRefresh() {
@@ -9221,12 +9232,13 @@ async function viewSettings(query = "") {
     } catch (e) { report(e, "Could not check the radio presenter"); }
   }
   if (radioBox) radioRefresh();
-  cleanup = () => { alive = false; clearTimeout(aiTimer); clearTimeout(webTimer); clearTimeout(radioPoll); };
+  cleanup = () => { alive = false; closeLayout?.(); clearTimeout(aiTimer); clearTimeout(webTimer); clearTimeout(radioPoll); };
   document.getElementById("form").onsubmit = async (ev) => {
     ev.preventDefault();
     document.querySelectorAll(".ferr").forEach((e) => (e.textContent = ""));
     const out = {};
     for (const f of schema) {
+      if (f.kind === "car_layout") continue; // Drops are saved independently, including during a form edit.
       const el = document.getElementById(`f_${f.key}`);
       out[f.key] = f.kind === "bool" ? el.checked : f.kind === "choices" ? [...el.querySelectorAll("input:checked")].map((c) => c.value).join(", ") : f.kind === "int" || f.kind === "float" ? Number(el.value) : el.value;
     }

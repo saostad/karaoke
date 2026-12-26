@@ -119,7 +119,7 @@ class CarServiceTest {
         awaitPlayer("lyrics did not return") { isPlaying && mediaMetadata.title == "Primera linea" }
     }
 
-    @Test fun homeKeepsDailyCardsFirstAndRadioLeadsQuickPlayAndRecents() {
+    @Test fun quickPlayLeadsTheHomeGridWithRadioFirstOnHomeAndRecents() {
         for (tab in children(CarBrowse.ROOT)) {
             val style = if (tab.mediaId == CarBrowse.TAB_HOME) MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
                 else MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
@@ -134,18 +134,24 @@ class CarServiceTest {
             store.setSite(store.site, settings.put("radio_on", false))
             val original = children(parent).map { it.mediaId }
             assertTrue(CarBrowse.ACTION_RADIO !in original)
+            if (parent == CarBrowse.TAB_HOME) assertEquals(CarBrowse.ACTION_DJ, original.first())
             store.setSite(store.site, settings.put("radio_on", true))
             val rows = children(parent)
-            val station = rows.single { it.mediaId == CarBrowse.ACTION_RADIO }
-            assertEquals(original, rows.filterNot { it == station }.map { it.mediaId })
+            val station = rows.first()
+            assertEquals(listOf(CarBrowse.ACTION_RADIO) + original, rows.map { it.mediaId })
             if (parent == CarBrowse.TAB_HOME) {
-                val picks = rows.takeWhile { group(it) == "Pick of the day" }
+                val quick = rows.takeWhile { group(it) == "Quick play" }
+                assertEquals(listOf(CarBrowse.ACTION_RADIO, CarBrowse.ACTION_DJ, CarBrowse.ACTION_SURPRISE,
+                    CarBrowse.ACTION_SHUFFLE_ALL), quick.map { it.mediaId })
+                assertTrue(quick.all { it.mediaMetadata.isPlayable == true })
+                val picks = rows.drop(quick.size).takeWhile { group(it) == "Pick of the day" }
                 assertTrue(picks.isNotEmpty() && picks.all { CarBrowse.isSelection(it.mediaId) })
-                assertEquals(station, rows[picks.size])
-                assertEquals("Quick play", group(station))
-                assertEquals(CarBrowse.ACTION_DJ, rows[picks.size + 1].mediaId)
+                val singers = rows[quick.size + picks.size]
+                assertEquals(CarBrowse.ACTION_SINGERS, singers.mediaId)
+                assertEquals("Browse categories", group(singers))
+                assertTrue(singers.mediaMetadata.isBrowsable == true)
+                assertEquals(children(CarBrowse.TAB_ARTISTS).map { it.mediaId }, children(singers.mediaId).map { it.mediaId })
             } else {
-                assertEquals(station, rows.first())
                 assertEquals(null, group(station))
             }
             assertEquals("My station", station.mediaMetadata.title.toString())
@@ -171,6 +177,29 @@ class CarServiceTest {
         assertEquals(count + 1, homeChanges.poll(10, TimeUnit.SECONDS))
         assertEquals(count + 1, children(CarBrowse.TAB_HOME).size)
         assertTrue(homeChanges.isEmpty())
+    }
+
+    @Test fun savedHomeLayoutMovesSectionsAndCardsWithoutChangingRecentsOrPlaybackIds() {
+        val store = carStore(context)
+        val settings = JSONObject().put("radio_name", "Dorna Radio")
+        store.setSite("", settings)
+        val original = children(CarBrowse.TAB_HOME)
+        val firstPick = original.first { CarBrowse.isSelection(it.mediaId) }
+        val recent = children(CarBrowse.TAB_RECENTS).map { it.mediaId }
+        val order = "quick: action:radio action:dj action:surprise action:shuffle:all picks: pick1 pick2 pick3 pick4 browse: action:singers again new spotlight videos audio playlists short quick long mix languages library".replace(
+            "quick: action:radio action:dj action:surprise action:shuffle:all picks: pick1 pick2 pick3 pick4",
+            "picks: pick1 pick2 pick3 pick4 action:singers quick: action:dj action:radio action:surprise action:shuffle:all"
+        ).replace("browse: action:singers again new", "browse: library again new").removeSuffix(" library")
+        store.setSite("", settings.put("car_home_layout", order))
+        val home = children(CarBrowse.TAB_HOME)
+        assertEquals(firstPick.mediaId, home.first().mediaId)
+        assertEquals(listOf(CarBrowse.ACTION_SINGERS, CarBrowse.ACTION_DJ, CarBrowse.ACTION_RADIO,
+            CarBrowse.ACTION_SURPRISE, CarBrowse.ACTION_SHUFFLE_ALL, CarBrowse.CATEGORY + "library"),
+            home.dropWhile { CarBrowse.isSelection(it.mediaId) }.take(6).map { it.mediaId })
+        assertEquals("Pick of the day", home.single { it.mediaId == CarBrowse.ACTION_SINGERS }
+            .mediaMetadata.extras!!.getString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE))
+        assertEquals(original.map { it.mediaId }.sorted(), home.map { it.mediaId }.sorted())
+        assertEquals(recent, children(CarBrowse.TAB_RECENTS).map { it.mediaId })
     }
 
     @Test fun carArtKeepsPortraitHeadsAndLandscapeCentresWithoutStretchingTheOriginal() {
@@ -301,9 +330,9 @@ class CarServiceTest {
             radio.optJSONArray("schedule"), radio.optJSONObject("fades"))
 
         val home = children(CarBrowse.TAB_HOME)
-        val tile = children(CarBrowse.TAB_RECENTS).first()
+        val tile = home.first()
         assertEquals(CarBrowse.ACTION_RADIO, tile.mediaId)
-        assertEquals(home.single { it.mediaId == CarBrowse.ACTION_RADIO }.mediaId, tile.mediaId)
+        assertEquals(tile.mediaId, children(CarBrowse.TAB_RECENTS).first().mediaId)
         assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
         on { browser.setMediaItem(MediaItem.Builder().setMediaId(tile.mediaId).build()); browser.prepare(); browser.play() }
         if (scheduled) {

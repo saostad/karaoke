@@ -469,7 +469,7 @@ weather comes from [Open-Meteo](https://open-meteo.com/), through the web player
 
 On the TV, **Dorna Radio** is at the top of Home, next to Artists; OK on **Skip** goes on to the
 next song while the presenter speaks, and turning Autoplay off ends the radio. In Android Auto it
-is the last tile of Quick play. Its first button then reads **Dorna Radio: On**: press it to go on
+is the first tile in **Quick play** by default. Press **Dorna Radio: On** during playback to go on
 without the presenter (the songs go on as DJ Mix).
 
 **Sing again** uses this device's history. **Recently added** shows the newest songs.
@@ -861,10 +861,17 @@ brought up to date when the web player's songs change: lyrics fixed on the compu
 come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
 kept from playing (downloaded ones stay).
 
-In Android Auto, **Home** starts with the **Pick of the day** grid, followed by **Quick play**
-and categories. When enabled, **Dorna Radio** is the first shortcut in **Quick play** and at
-the top of **Recents**. Tap it to start the station. Open a category to choose a song and keep
-playing from that category. Android Auto determines the card size and how many rows fit.
+By default, **Home** starts with **Quick play**. Its first cards are **Dorna Radio** (when
+enabled), **DJ Mix**, **Surprise me** and **Shuffle all**. **Pick of the day** follows,
+then **Pick a singer** and the other categories. Radio also stays at the top of **Recents**.
+
+Open **Settings → Android Auto → Home layout** on the home server. Drag a heading to move
+the entire section, drag a card to another position or section, or tap an item and then its
+destination. Drop a card on a heading to put it last in that section. **Reset** restores
+the default order. Changes save immediately and reach the car after publishing and the
+phone's next catalogue refresh. Pick numbers refer to the new suggestions each day.
+Playlists and languages each move together. Only slot names are published.
+Android Auto determines the card size and how many rows fit.
 While you browse, the song title stays still so changing lyrics don't interrupt scrolling.
 Lyrics return when the car reports leaving the list, when the track changes, or after ten
 seconds if the car keeps the list open (`car_browse_hold_ms` in the Android app's config.xml).

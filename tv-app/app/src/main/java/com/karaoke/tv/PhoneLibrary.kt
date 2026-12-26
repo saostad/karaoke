@@ -115,7 +115,7 @@ class PhoneLibrary(private val context: Context) {
                 RADIO.matches(path) -> radio(path.substringAfterLast('/')) ?: missing()
                 else -> {
                     val type = when (path) {
-                        "/app.js", "/home.js", "/radio.js", "/visuals.js", "/web.js" -> "text/javascript"
+                        "/app.js", "/car-layout.js", "/home.js", "/radio.js", "/visuals.js", "/web.js" -> "text/javascript"
                         "/style.css" -> "text/css"
                         "/icon.svg" -> "image/svg+xml"
                         "/app-icon.png" -> "image/png"
