@@ -86,6 +86,26 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     private var art: ByteArray? = null
     private var renderGen = 0L
     private var onAir: Shown? = null // the radio's presenter speaks: shown instead of the lyrics
+    private var browsing: String? = null
+    private val returnToLyrics = Runnable { leaveList() }
+
+    /** Changing the current title and cover for each line can reset Android Auto's scroll.
+     * Keep timing the lyrics, but expose the stable song metadata while the list opens.
+     * Framework browsers don't always report leaving a list, so bound the hold. */
+    fun openList(parent: String, holdMs: Long) {
+        if (!exo.isPlaying || onAir != null || holdMs <= 0) return
+        main.removeCallbacks(returnToLyrics)
+        browsing = parent
+        main.postDelayed(returnToLyrics, holdMs)
+        invalidateState()
+    }
+
+    fun leaveList(parent: String? = browsing) {
+        if (parent == null || parent != browsing) return
+        main.removeCallbacks(returnToLyrics)
+        browsing = null
+        invalidateState()
+    }
 
     /** The radio (CarRadio): while its presenter speaks after a song has ended, the car shows
      *  it playing, and Pause and Play are for the presenter. */
@@ -105,6 +125,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     init {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                leaveList()
                 skipIntro = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
                     (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || exo.currentPosition == 0L)
                 update()
@@ -112,6 +133,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) leaveList()
                 main.removeCallbacks(tick)
                 update()
                 if (isPlaying) main.postDelayed(tick, everyMs)
@@ -132,6 +154,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
 
     fun stopLyrics() {
         main.removeCallbacks(tick)
+        main.removeCallbacks(returnToLyrics)
         io.shutdown()
         renderer.shutdown()
     }
@@ -228,6 +251,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         val s = super.getState().let {
             if (radio?.sounding() == true) it.buildUpon().setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build() else it
         }
+        if (browsing != null && onAir == null) return s
         val words = shown ?: return s
         val base = s.currentMetadata
         val m = base.buildUpon()

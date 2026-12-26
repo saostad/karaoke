@@ -861,9 +861,14 @@ brought up to date when the web player's songs change: lyrics fixed on the compu
 come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
 kept from playing (downloaded ones stay).
 
-In Android Auto, **Home** starts with one line of playable daily picks. Open a category below them to
-choose a song and keep playing from that category. **Recents**, **Artists** and **Library**
-are still separate tabs. When the phone app syncs playlists with the computer, it saves their
+In Android Auto, tap **Dorna Radio** at the top of **Home** or **Recents** to start the station
+when enabled. Home lists the daily picks next, then quick play and categories. Open a category
+to choose a song and keep playing from that category. The car decides how many rows fit.
+While you browse, the song title stays still so changing lyrics don't interrupt scrolling.
+Lyrics return when the car reports leaving the list, when the track changes, or after ten
+seconds if the car keeps the list open (`car_browse_hold_ms` in the Android app's config.xml).
+
+When the phone app syncs playlists with the computer, it saves their
 names and song IDs on the phone for Android Auto. Only songs available in the car appear.
 The playlist names and membership stay off the public website.
 

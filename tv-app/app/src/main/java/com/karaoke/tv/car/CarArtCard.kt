@@ -1,23 +1,50 @@
 package com.karaoke.tv.car
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import java.io.ByteArrayOutputStream
+import java.io.File
 
-/**
- * Generates sleek square fallback cover artwork for Android Auto songs, artists, and categories
- * that have neither an embedded thumbnail nor a singer portrait (or while offline). Uses the
- * same deterministic hue seed as the web/phone/TV player so cards stay colorful and distinct
- * instead of Android Auto's missing-image warning triangle or a raw blown-up white vector icon.
- */
+/** Square car artwork from photos, or monograms in the same colours as the other players. */
 object CarArtCard {
+    /** The host can stretch a non-square bitmap. Keep the top of portraits (faces)
+     * and the middle of wide covers, scaling both axes by exactly the same amount. */
+    fun square(source: File, side: Int, pixels: Int, quality: Int): ByteArray {
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = Integer.highestOneBit((side / pixels).coerceAtLeast(1))
+        }
+        val photo = BitmapFactory.decodeFile(source.path, options) ?: throw CarError("Unreadable cover photo.")
+        try {
+            val crop = minOf(photo.width, photo.height)
+            val left = (photo.width - crop) / 2
+            val size = minOf(crop, pixels)
+            val tile = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(tile).drawBitmap(photo, Rect(left, 0, left + crop, crop),
+                    Rect(0, 0, size, size), Paint(Paint.FILTER_BITMAP_FLAG))
+                return jpeg(tile, quality)
+            } finally {
+                tile.recycle()
+            }
+        } finally {
+            photo.recycle()
+        }
+    }
+
+    private fun jpeg(bitmap: Bitmap, quality: Int): ByteArray = ByteArrayOutputStream().use {
+        if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, it)) throw CarError("Can't save the car artwork.")
+        it.toByteArray()
+    }
+
     private fun hsl(hue: Int, saturation: Float, lightness: Float): Int {
         val h = ((hue % 360) + 360) % 360
         val c = (1f - kotlin.math.abs(2f * lightness - 1f)) * saturation
@@ -38,6 +65,7 @@ object CarArtCard {
 
     fun draw(
         px: Int,
+        quality: Int,
         seed: String,
         primaryLabel: String,
         secondaryLabel: String = "",
@@ -125,7 +153,7 @@ object CarArtCard {
                 }
             }
 
-            return ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }.toByteArray()
+            return jpeg(bmp, quality)
         } finally {
             bmp.recycle()
         }

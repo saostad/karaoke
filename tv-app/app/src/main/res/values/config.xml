@@ -20,10 +20,13 @@
     <!-- Artwork fetched for Android Auto browse cards (short timeouts so scrolling stays responsive). -->
     <integer name="car_art_connect_timeout_ms">4000</integer>
     <integer name="car_art_read_timeout_ms">6000</integer>
-    <!-- Generated fallback artwork cards for songs, artists, and categories without a photo (pixels, square). -->
+    <!-- Android Auto artwork, including square copies of cover photos. -->
     <integer name="car_art_px">512</integer>
-    <!-- Pick of the day on the car's Home: one line of the grid, which is four tiles wide. -->
+    <integer name="car_art_jpeg_quality">88</integer>
+    <!-- Daily picks between the station and the other shortcuts in the Home list. -->
     <integer name="car_home_picks">4</integer>
+    <!-- Maximum time to keep the title still if the car doesn't report closing a list. -->
+    <integer name="car_browse_hold_ms">10000</integer>
     <!-- Smart Mood DJ queue settings for Android Auto. -->
     <integer name="car_dj_queue_size">40</integer>
     <integer name="car_dj_top_k">8</integer>

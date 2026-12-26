@@ -2,6 +2,9 @@ package com.karaoke.tv.car
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -9,6 +12,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaBrowser
+import androidx.media3.session.MediaConstants
+import androidx.media3.session.MediaLibraryService.LibraryParams
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
@@ -19,9 +24,11 @@ import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -40,7 +47,10 @@ class CarServiceTest {
     private val thread = HandlerThread("browser").apply { start() }
     private val handler = Handler(thread.looper)
     private lateinit var browser: MediaBrowser
+    private val homeChanges = LinkedBlockingQueue<Int>()
     private val radioFile = File(context.cacheDir, "radio/${UUID.randomUUID().toString().replace("-", "").take(16)}.mp3")
+    private val cards = File(context.filesDir, "car-cache/cards")
+    private val existingCards = cards.listFiles().orEmpty().toSet()
 
     /** Runs on the browser's thread (Media3 controllers are used from their own looper). */
     private fun <T> on(block: () -> T): T = FutureTask(Callable(block)).also { handler.post(it) }.get(10, TimeUnit.SECONDS)
@@ -54,7 +64,7 @@ class CarServiceTest {
         root.deleteRecursively()
         context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().clear().commit()
         val store = Store(root)
-        store.setSite("https://karaoke.example.com", JSONObject().put("skip_intro", false).put("lead_in_seconds", 0.1))
+        store.setSite("", JSONObject().put("skip_intro", false).put("lead_in_seconds", 0.1))
         for ((id, title) in listOf("aa11" to "La Prueba", "bb22" to "Segunda")) {
             val dir = store.dir(id).apply { mkdirs() }
             for (f in listOf("instrumental.mp3", "vocals.mp3")) assets.open(f).use { i -> File(dir, f).outputStream().use { i.copyTo(it) } }
@@ -62,7 +72,14 @@ class CarServiceTest {
             store.saved(id, title, "Prueba", 6.0, mapOf("song.json" to "\"1\""))
         }
         val token = SessionToken(context, ComponentName(context, CarService::class.java))
-        browser = on { MediaBrowser.Builder(context, token).setApplicationLooper(thread.looper).buildAsync() }.get(10, TimeUnit.SECONDS)
+        browser = on {
+            MediaBrowser.Builder(context, token).setApplicationLooper(thread.looper)
+                .setListener(object : MediaBrowser.Listener {
+                    override fun onChildrenChanged(browser: MediaBrowser, parentId: String, itemCount: Int, params: LibraryParams?) {
+                        if (parentId == CarBrowse.TAB_HOME) homeChanges.add(itemCount)
+                    }
+                }).buildAsync()
+        }.get(10, TimeUnit.SECONDS)
     }
 
     @After fun tearDown() {
@@ -83,8 +100,94 @@ class CarServiceTest {
             on { browser.stop(); browser.clearMediaItems(); browser.release() }
             thread.quitSafely()
             radioFile.delete()
+            cards.listFiles().orEmpty().filterNot { it in existingCards }.forEach { it.delete() }
             root.deleteRecursively()
             context.getSharedPreferences("car", Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    private fun children(parent: String) =
+        on { browser.getChildren(parent, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+
+    @Test fun openingAListKeepsThePlayingTitleStableUntilLeavingIt() {
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare(); browser.play() }
+        awaitPlayer("lyrics did not start") { isPlaying && mediaMetadata.title == "Primera linea" }
+        on { browser.subscribe(CarBrowse.TAB_HOME, null) }.get(10, TimeUnit.SECONDS)
+        children(CarBrowse.TAB_HOME)
+        awaitPlayer("browsing should show the song name") { isPlaying && mediaMetadata.title == "La Prueba" }
+        on { browser.unsubscribe(CarBrowse.TAB_HOME) }.get(10, TimeUnit.SECONDS)
+        awaitPlayer("lyrics did not return") { isPlaying && mediaMetadata.title == "Primera linea" }
+    }
+
+    @Test fun compactHomeAndRecentsStartWithTheStationOnlyWhenEnabled() {
+        val home = children(CarBrowse.ROOT).first().mediaMetadata.extras!!
+        assertEquals(MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM, home.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE))
+        assertEquals(MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM, home.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE))
+        val store = carStore(context)
+        val settings = JSONObject().put("radio_name", "My station")
+        for (parent in listOf(CarBrowse.TAB_HOME, CarBrowse.TAB_RECENTS)) {
+            store.setSite(store.site, settings.put("radio_on", false))
+            val original = children(parent).map { it.mediaId }
+            assertTrue(CarBrowse.ACTION_RADIO !in original)
+            store.setSite(store.site, settings.put("radio_on", true))
+            val rows = children(parent)
+            assertEquals(listOf(CarBrowse.ACTION_RADIO) + original, rows.map { it.mediaId })
+            assertEquals("My station", rows.first().mediaMetadata.title.toString())
+            assertTrue(rows.first().mediaMetadata.isPlayable == true && rows.first().mediaMetadata.isBrowsable == false)
+            val resolved = on { browser.getItem(rows.first().mediaId) }.get(10, TimeUnit.SECONDS).value!!
+            assertEquals("My station", resolved.mediaMetadata.title.toString())
+        }
+        assertTrue(children(CarBrowse.RECENT_ROOT).single().mediaId in listOf("aa11", "bb22"))
+    }
+
+    @Test fun onlyVisiblePlaylistChangesReloadHomeAndReportItsActualSize() {
+        on { browser.subscribe(CarBrowse.TAB_HOME, null) }.get(10, TimeUnit.SECONDS)
+        assertEquals(Int.MAX_VALUE, homeChanges.poll(10, TimeUnit.SECONDS))
+        val count = children(CarBrowse.TAB_HOME).size
+        val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
+        fun playlist(song: String) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                prefs.edit().putString("playlists", """[{"id":"test","name":"Drive","songs":["$song"]}]""").apply()
+            }
+        }
+        playlist("not-in-the-car")
+        playlist("aa11")
+        assertEquals(count + 1, homeChanges.poll(10, TimeUnit.SECONDS))
+        assertEquals(count + 1, children(CarBrowse.TAB_HOME).size)
+        assertTrue(homeChanges.isEmpty())
+    }
+
+    @Test fun carArtKeepsPortraitHeadsAndLandscapeCentresWithoutStretchingTheOriginal() {
+        val song = carStore(context).find("aa11")!!
+        val portrait = File(song.dir, "thumb.jpg")
+        val singer = File(context.filesDir, "car-cache/singers/${UUID.randomUUID()}.jpg")
+        singer.parentFile!!.mkdirs()
+        fun photo(file: File, w: Int, h: Int, start: Int) {
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.BLUE)
+            bitmap.setPixels(IntArray(100 * 100) { Color.RED }, 0, 100, start, 0, 100, 100)
+            file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, it)) }
+            bitmap.recycle()
+        }
+        try {
+            photo(portrait, 100, 200, 0)
+            photo(singer, 200, 100, 50)
+            val originalPortrait = portrait.readBytes()
+            val originalSinger = singer.readBytes()
+            for (uri in listOf(CarArt.songUri(context, song), CarArt.singerUri(context, singer.name, "Singer"))) {
+                val image = context.contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it) }!!
+                assertEquals(image.width, image.height)
+                for (p in listOf(image.width / 10, image.width * 9 / 10)) {
+                    assertTrue(Color.red(image.getPixel(p, p)) > 200)
+                }
+                image.recycle()
+            }
+            assertArrayEquals(originalPortrait, portrait.readBytes())
+            assertArrayEquals(originalSinger, singer.readBytes())
+            photo(singer, 100, 100, 0)
+            assertEquals(singer, CarCache.carPhoto(context, singer))
+        } finally {
+            singer.delete()
         }
     }
 
@@ -95,7 +198,7 @@ class CarServiceTest {
         assertEquals(listOf("Home", "Recents", "Artists", "Library"), tabs.map { it.mediaMetadata.title.toString() })
         assertTrue(tabs.all { it.mediaMetadata.isBrowsable == true })
 
-        val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
+        val home = children(CarBrowse.TAB_HOME)
         assertTrue(home.first().mediaMetadata.isPlayable == true)
         val short = home.single { it.mediaMetadata.title.toString() == "Under 3 minutes" }
         assertTrue(short.mediaMetadata.isBrowsable == true)
@@ -166,6 +269,7 @@ class CarServiceTest {
         if (scheduled) {
             radio.put("schedule", org.json.JSONArray("""[{"hour":0,"part":"night","ids":["aa11","bb22"]}]"""))
             radio.getJSONObject("langs").getJSONObject("en").put("openings", JSONObject().put("night", radioFile.name))
+            radio.getJSONObject("songs").put("cc33", radio.getJSONObject("songs").getJSONObject("aa11"))
             listed.add(Listed("cc33", "Outside this time slot", "Prueba", 6.0))
             check(store.dir("aa11").copyRecursively(store.dir("cc33"), overwrite = true))
             store.saved("cc33", "Outside this time slot", "Prueba", 6.0, emptyMap())
@@ -180,10 +284,12 @@ class CarServiceTest {
         store.setListed(site, "\"1\"", listed, raw.toString().toByteArray(),
             radio.optJSONArray("schedule"), radio.optJSONObject("fades"))
 
-        val home = on { browser.getChildren(CarBrowse.TAB_HOME, 0, 100, null) }.get(10, TimeUnit.SECONDS).value!!
-        val tile = home.single { it.mediaId == CarBrowse.ACTION_RADIO }
+        val home = children(CarBrowse.TAB_HOME)
+        val tile = children(CarBrowse.TAB_RECENTS).first()
+        assertEquals(CarBrowse.ACTION_RADIO, tile.mediaId)
+        assertEquals(home.first().mediaId, tile.mediaId)
         assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
-        on { browser.setMediaItem(MediaItem.Builder().setMediaId(CarBrowse.ACTION_RADIO).build()); browser.prepare(); browser.play() }
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId(tile.mediaId).build()); browser.prepare(); browser.play() }
         if (scheduled) {
             awaitPlayer("the time-specific opening was missing") { isPlaying && currentMediaItem?.mediaId == CarRadio.OPENING_ID }
             on { browser.seekToNext() }
@@ -331,9 +437,11 @@ class CarServiceTest {
         assertTrue(on { browser.isPlaying })
         assertEquals(1, prefs.getInt("radio_breaks", -1))
 
-        // Another pick: the songs go on without the presenter.
-        on { browser.setMediaItem(MediaItem.Builder().setMediaId("aa11").build()); browser.prepare() }
-        Thread.sleep(500)
-        assertTrue(on { browser.mediaButtonPreferences.map { it.displayName.toString() } }.none { it.endsWith(": On") && it.startsWith("Dorna") })
+        // Tapping a recent song that's also in the station queue leaves radio.
+        val picked = children(CarBrowse.TAB_RECENTS).single { CarBrowse.songId(it.mediaId) == first }
+        on { browser.setMediaItem(MediaItem.Builder().setMediaId(picked.mediaId).build()); browser.prepare() }
+        awaitPlayer("a Recents song was mistaken for radio queue navigation") {
+            currentMediaItem?.mediaId == first && mediaButtonPreferences.none { it.displayName == "Dorna Radio: On" }
+        }
     }
 }

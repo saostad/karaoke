@@ -1,6 +1,7 @@
 package com.karaoke.tv.car
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
 import androidx.annotation.OptIn
@@ -226,10 +227,29 @@ object CarCache {
 
     /** Cached generated fallback cover card for songs, artists, or categories without a photo. */
     fun artCard(context: Context, kind: String, seed: String, primaryLabel: String,
-                secondaryLabel: String = "", preferNote: Boolean = false, glyph: String = ""): File {
+                secondaryLabel: String = "", preferNote: Boolean = false, glyph: String = ""): File =
+        cachedArt(context, "v2|$kind|$seed|$primaryLabel|$secondaryLabel|$preferNote|$glyph") { px, quality ->
+            CarArtCard.draw(px, quality, seed, primaryLabel, secondaryLabel, preferNote, glyph)
+        }
+
+    /** Keep the downloaded original intact for the phone player and offline sync. */
+    fun carPhoto(context: Context, source: File): File {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.path, bounds)
+        val side = minOf(bounds.outWidth, bounds.outHeight)
+        if (side <= 0) throw CarError("Unreadable cover photo.")
+        // Already square covers can go straight to the car without another lossy encode.
+        if (bounds.outWidth == bounds.outHeight && side <= context.resources.getInteger(R.integer.car_art_px)) return source
+        return cachedArt(context, "square|${source.path}|${source.lastModified()}|${source.length()}") { px, quality ->
+            CarArtCard.square(source, side, px, quality)
+        }
+    }
+
+    private fun cachedArt(context: Context, key: String, draw: (Int, Int) -> ByteArray): File {
         val px = context.resources.getInteger(R.integer.car_art_px)
+        val quality = context.resources.getInteger(R.integer.car_art_jpeg_quality)
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest("v2|$px|$kind|$seed|$primaryLabel|$secondaryLabel|$preferNote|$glyph".toByteArray())
+            .digest("$px|$quality|$key".toByteArray())
             .joinToString("") { "%02x".format(it) }.take(24)
         val dir = cardsDir(context)
         val file = File(dir, "$digest.jpg")
@@ -239,7 +259,7 @@ object CarCache {
             dir.mkdirs()
             val part = File.createTempFile("card", ".part", dir)
             try {
-                part.writeBytes(CarArtCard.draw(px, seed, primaryLabel, secondaryLabel, preferNote, glyph))
+                part.writeBytes(draw(px, quality))
                 if (!part.renameTo(file)) throw CarError("Can't save on this phone (is it full?).")
                 return file
             } finally {
