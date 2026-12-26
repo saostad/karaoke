@@ -579,6 +579,13 @@ FIELDS: tuple[Field, ...] = (
           min=5, max=120, group="Radio"),
     Field("radio_news_pause", "Pause between headlines (s)", 0.12, "float", min=0, max=3,
           group="Radio"),
+    Field("radio_news_section_pause", "Pause between news sections (s)", 0.8, "float",
+          min=0, max=3, group="Radio"),
+    Field("radio_news_fuel_hours", "Georgia gas and diesel · Atlanta hours", "08, 18", "str",
+          "AAA statewide averages vs. yesterday. Enter bulletin hours (00–23) or off.",
+          group="Radio"),
+    Field("radio_news_brief", "Short forecast", "alerts or fuel", "choice",
+          choices=("alerts or fuel", "always", "never"), group="Radio"),
     Field("radio_news_window", "News available for (min)", 30, "int", min=1, max=60, group="Radio"),
     Field("radio_news_minimum", "Shortest bulletin (s)", 10, "int", min=10, max=60, group="Radio"),
     Field("radio_news_target", "News length (s)", 42, "int", min=30, max=60, group="Radio"),
@@ -607,7 +614,7 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_news_alert_gap", "Time between severe warnings (min)", 5, "int",
           "Tornado warnings don’t wait.", min=1, max=60, group="Radio"),
     Field("radio_news_events", "Events per bulletin", 2, "int",
-          "Maximum across all calendars. Separate events with other news.",
+          "Maximum across all calendars in the events section.",
           min=0, max=2, group="Radio"),
     Field("radio_news_days", "Oldest local news (days)", 6, "int", min=1, max=6, group="Radio"),
     Field("radio_news_history", "News history (days)", 14, "int", min=1, max=90, group="Radio"),
@@ -977,6 +984,16 @@ def _coerce(field: Field, value: Any) -> Any:
             return "\n".join(dict.fromkeys(rows))
         if field.key == "radio_listener_intro" and not str(value).strip():
             raise SettingsError("Enter a short Persian introduction for listener notes.")
+        if field.key == "radio_news_fuel_hours":
+            if str(value).strip().lower() == "off":
+                return "off"
+            hours = [x.strip() for x in str(value).split(",")]
+            if not all(re.fullmatch(r"(?:[01]?[0-9]|2[0-3])", x) for x in hours):
+                raise SettingsError("Enter Atlanta hours from 00 to 23, or off.")
+            unique = sorted(set(map(int, hours)))
+            if len(unique) != len(hours):
+                raise SettingsError("Enter each Atlanta hour once.")
+            return ", ".join(f"{h:02}" for h in unique)
         if field.key == "radio_news_times":
             if str(value).strip().lower() == "hourly":
                 return "hourly"

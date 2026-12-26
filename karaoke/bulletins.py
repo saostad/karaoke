@@ -23,11 +23,22 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 RETIRED_SOURCES = {"GDOT", "MARTA"}
+CULTURE = "و حالا، از برنامه‌های فرهنگی جورجیا بشنویم."
+EVENTS = "و حالا، از برنامه‌های پیش رو در جورجیا بشنویم."
+OUTDOORS_OR_SPORTS = {"بسکتبال", "والیبال", "بِیسبال", "تنیس", "فوتبال", "پیاده‌روی",
+                      "پرنده‌نگری", "رصد آسمان شب"}
+
+
+def notice(details: dict, message: str) -> None:
+    log.warning(message, extra={"fallback": True})
+    details.setdefault("notices", []).append(message)
 
 
 def calendar_rules(s: Any) -> dict:
     return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"],
-            "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"]}
+            "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"],
+            "fuel": s["radio_news_fuel_hours"], "brief": s["radio_news_brief"],
+            "pause": s["radio_news_pause"], "section": s["radio_news_section_pause"]}
 
 
 def current(row: Any, s: Any) -> bool:
@@ -202,14 +213,21 @@ def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
     return p.finish(line, radio.levelled(sound, rate), rate, mix), rate
 
 
-def save(p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str) -> str:
+def save(
+    p: radio.Presenter, chunks: list[np.ndarray], rate: int, text: str, *,
+    gaps: list[float] | None = None,
+) -> str:
     svc = p.svc
     s = svc.settings
-    pause = np.zeros(round(rate * s["radio_news_pause"]), dtype="float32")
     if any(chunk.ndim == 2 for chunk in chunks):
-        pause = np.repeat(pause[:, None], 2, axis=1)
         chunks = [np.repeat(c[:, None], 2, axis=1) if c.ndim == 1 else c for c in chunks]
-    sound = np.concatenate([a for c in chunks for a in (c, pause)][:-1])
+    if gaps is None:
+        gaps = [s["radio_news_pause"]] * (len(chunks) - 1)
+    pieces = [chunks[0]]
+    for delay, chunk in zip(gaps, chunks[1:], strict=True):
+        pieces.append(np.zeros((round(rate * delay), *chunk.shape[1:]), dtype="float32"))
+        pieces.append(chunk)
+    sound = np.concatenate(pieces)
     mix = radio.presenter_mix(s)
     key = f"{rate} {mix.gain} {mix.peak} {mix.kbps}".encode()
     name = hashlib.sha256(key + sound.tobytes()).hexdigest()[:16] + ".mp3"
@@ -279,6 +297,45 @@ def ordered(
                 yield story
 
 
+def sections(
+    alerts: list[georgia.Story], items: list[georgia.Story], fuel: list[georgia.Story], s: Any,
+) -> Iterator[tuple[str, georgia.Story]]:
+    """Group related headlines, preserving their rotation within each group."""
+    mode = s["radio_news_brief"]
+    brief = mode == "always" or (mode == "alerts or fuel" and (alerts or fuel))
+    for story in alerts:
+        yield "weather", story
+    for story in items:
+        if story.source == "NWS":
+            if brief and story.brief:
+                story = replace(story, text=story.brief, shorter=())
+            yield "weather", story
+    for story in fuel:
+        yield "fuel", story
+    for story in items:
+        if not story.activity and story.source != "NWS":
+            yield "local", story
+    events = [x for x in items if x.activity]
+    if fuel:
+        # Keep the highest-ranked pick. Shorter alternatives can fit alongside fuel.
+        events[1:] = sorted(events[1:], key=lambda x: len(x.text))
+    for story in events:
+        yield "events", story
+
+
+def read_story(take: Callable, story: georgia.Story, details: dict):
+    """Only put a fuel report on air when both halves pass review."""
+    if story.source == "AAA":
+        first, second = story.text.splitlines()
+        if (gas := take(first)) and (diesel := take(second)):
+            return story, [gas, diesel]
+        notice(details, "Fuel report withheld. Check both price readings.")
+    elif spoken := say(take, story):
+        item, audio = spoken
+        return item, [audio]
+    return None
+
+
 def produce(
     p: radio.Presenter,
     now: int,
@@ -318,15 +375,16 @@ def produce(
         history = [x for x in aired if not x.get("alerts")]
         active = active_alerts(svc, now, start) or []
         details["active"] = [x.text for x in active]
-        warned = 0.0
         if svc.weather_alerts["issue"]:
             details["skipped"].append(weather_alerts.SOURCE)
         alerts = weather_alerts.pick(
             active, [x for x in aired if x.get("alerts")], s["radio_news_alert_items"])
-        items = list(ordered(pool, history, s["radio_news_community"], slot,
+        fuel = [x for x in pool if x.source == "AAA"]
+        headlines = [x for x in pool if x.source != "AAA"]
+        items = list(ordered(headlines, history, s["radio_news_community"], slot,
                              repeats=s["radio_news_repeats"],
                              airings=s["radio_news_airings"], since=start - 86400))
-        if not items and not alerts:
+        if not items and not alerts and not fuel:
             log.warning(
                 "No recent eligible local stories, regular break",
                 extra={"fallback": True, "slot": slot},
@@ -352,59 +410,74 @@ def produce(
         tail, tail_rate = closing
         if rate != tail_rate:
             raise ValueError("Voice changed")
-        seconds = (len(lead) + len(tail)) / rate + s["radio_news_pause"]
-        parts = [lead]
-        for story in alerts:
-            story = credited(story, [x["text"] for x in details["items"]])
-            details["draft"] = asdict(story)
-            update("speaking")
-            if spoken := say(take, story):
-                item, (chunk, hz) = spoken
-                if hz != rate:
-                    raise ValueError("Voice changed")
-                warned += len(chunk) / rate + s["radio_news_pause"]
-                parts.append(chunk)
-                details["items"].append(asdict(item))
-        # Alerts come on top of the usual length, up to the longest bulletin.
-        seconds += warned
+        pause = s["radio_news_pause"]
+        section_pause = max(pause, s["radio_news_section_pause"])
+        parts, gaps = [lead], []
+        seconds = (len(lead) + len(tail)) / rate + pause
+        last_section = ""
         community_used = False
-        # Give the first outing its usual position. Offer a second only after
-        # the other headlines, and count only audio that actually made the cut.
-        outings = [x for x in items if x.activity]
-        other = [x for x in items if not x.activity]
         events_used = 0
-        lineup = outings[:1] + other + outings[1:]
-        if alerts:  # the temperature belongs with them, and must not run out of time
-            lineup.sort(key=lambda x: x.source != "NWS")
-        for story in lineup:
-            if community_used and story.community:
-                continue
-            if story.activity and (events_used >= details["calendar"]["limit"] or
-                                   (details["items"] and details["items"][-1]["activity"])):
-                continue
-            story = credited(story, [x["text"] for x in details["items"]])
-            details["draft"] = asdict(story)
-            update("speaking")
+        event_target = s["radio_news_target"]
+        heading = ""
+        for section, story in sections(alerts, items, fuel, s):
             if int(clock()) >= end:
                 break
-            spoken = say(take, story)
-            if spoken is None:
+            if story.community and community_used:
                 continue
-            story, (chunk, hz) = spoken
-            if hz != rate:
+            if section == "events":
+                if events_used >= details["calendar"]["limit"]:
+                    break
+                # Once a cultural block has begun, keep it about culture.
+                if heading == CULTURE and story.activity in OUTDOORS_OR_SPORTS:
+                    continue
+                if events_used and seconds >= event_target:
+                    break
+            elif section == "local" and seconds >= s["radio_news_target"]:
+                continue
+
+            story = credited(story, [x["text"] for x in details["items"]])
+            details["draft"] = asdict(story)
+            update("speaking")
+            result = read_story(take, story, details)
+            if result is None:
+                continue
+            story, readings = result
+            item = asdict(story)
+            if section == "events" and not events_used:
+                intro = EVENTS if story.activity in OUTDOORS_OR_SPORTS else CULTURE
+                if announcement := take(intro):
+                    item["intro"] = intro
+                    readings.insert(0, announcement)
+                else:
+                    notice(details, "Events introduction failed review. Using a pause.")
+            if any(hz != rate for _, hz in readings):
                 raise ValueError("Voice changed")
-            total = seconds + len(chunk) / rate + s["radio_news_pause"]
-            if total > s["radio_news_ceiling"]:
-                if seconds >= s["radio_news_minimum"] and len(parts) > 1:
+            boundary = bool(last_section and last_section != section)
+            pauses = [section_pause if boundary else pause] + [pause] * (len(readings) - 1)
+            duration = sum(len(x) / rate for x, _ in readings) + sum(pauses)
+            if not story.alerts and seconds + duration > s["radio_news_ceiling"]:
+                if section == "fuel":
+                    notice(details, "Fuel report exceeds the bulletin length. Check news limits.")
+                if section == "events" and events_used:
                     break
                 continue
-            seconds = total
-            parts.append(chunk)
-            details["items"].append(asdict(story))
-            events_used += bool(story.activity)
+            if section == "fuel":
+                # Allow the scheduled fuel report on top of a normal edition,
+                # still inside the hard limit. Never air "today" past midnight.
+                event_target += duration
+                midnight = datetime.combine(at.date() + timedelta(days=1), datetime.min.time(),
+                                            georgia.ATL)
+                end = min(end, int(midnight.timestamp()))
+            if section == "events":
+                events_used += 1
+                if "intro" in item:
+                    heading = item["intro"]
+            parts.extend(chunk for chunk, _ in readings)
+            gaps.extend(pauses)
+            seconds += duration
+            last_section = section
+            details["items"].append(item)
             community_used |= story.community
-            if seconds - warned >= s["radio_news_target"]:
-                break
         details.pop("draft", None)
         said = [x for x in details["items"] if x["alerts"]]
         if (len(parts) == 1 or seconds < s["radio_news_minimum"] and not said
@@ -415,10 +488,11 @@ def produce(
             )
             update("short")
             return
-        text = "\n".join([hello, *(x["text"] for x in details["items"]), bye])
+        lines = [line for x in details["items"] for line in (x.get("intro"), x["text"]) if line]
+        text = "\n".join([hello, *lines, bye])
         if reviewer:
             reviewer.finish()
-        clip = save(p, [*parts, tail], rate, text)
+        clip = save(p, [*parts, tail], rate, text, gaps=[*gaps, pause])
         details["seconds"] = round(seconds, 1)
         end = min([end, *(x["until"] for x in said if x["until"])])
         update("ready", clip)

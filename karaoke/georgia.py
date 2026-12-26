@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,6 +29,7 @@ ATL = ZoneInfo("America/New_York")
 GRID = "https://api.weather.gov/gridpoints/FFC/51,87"  # hourly, with how it feels
 NWS = GRID + "/forecast"
 OBSERVED = "https://api.weather.gov/stations/KATL/observations"  # Atlanta's official readings
+AAA = "https://gasprices.aaa.com/?state=GA"
 PARKS = "https://explore.gastateparks.org/events"
 UGA = "https://calendar.uga.edu/calendar.ics"
 TODAY = "https://news.uga.edu/feed/"
@@ -129,6 +131,7 @@ class Story:
     alerts: tuple[str, ...] = ()
     until: int | None = None
     urgent: bool = False
+    brief: str = ""  # Forecast for a weather alert or fuel edition.
 
 
 def fetch(url: str, settings: Any) -> str:
@@ -658,7 +661,9 @@ def afternoon(raw: str) -> int:
     return round(max(seen) * 9 / 5 + 32)
 
 
-def compared(periods: list[dict], at: datetime, same: int, read: Callable[[str], str]) -> str:
+def compared(
+    periods: list[dict], at: datetime, same: int, read: Callable[[str], str]
+) -> tuple[str, str]:
     """People feel a change more than a number: until noon today against yesterday, then
     tomorrow against today."""
     at = at.astimezone(ATL)
@@ -683,12 +688,16 @@ def compared(periods: list[dict], at: datetime, same: int, read: Callable[[str],
         past = afternoon(read(OBSERVED + "?start={}&end={}&limit=500".format(*span)))
     temp = p["temperature"]
     change = temp - past
+    brief = f"{names[0]} بیشینهٔ دمای آتلانتا، {degrees(temp)} درجهٔ فارنهایت است. "
     if abs(change) <= same:
+        brief += f"تقریباً مثل {names[1]}."
         said = f"هوای {names[0]} تقریباً مثل {names[1]} است."
     else:
         side = "گرم‌تر" if change > 0 else "سردتر"
+        direction = "بیشتر" if change > 0 else "کمتر"
+        brief += f"{fa_number(abs(change))} درجه {direction} از {names[1]}."
         said = f"{names[0]} حدود {fa_number(abs(change))} درجه {side} از {names[1]} می‌شود."
-    return said + f" بیشینهٔ دما حدود {degrees(temp)} درجهٔ فارنهایت است." + rain(p)
+    return said + f" بیشینهٔ دما حدود {degrees(temp)} درجهٔ فارنهایت است." + rain(p), brief
 
 
 def felt(raw: str, at: datetime, hours: int, least: int) -> str:
@@ -731,7 +740,7 @@ def weather(
     data = json.loads(raw)["properties"]
     if not timedelta() <= at - datetime.fromisoformat(data["updateTime"]) <= timedelta(hours=hours):
         raise ValueError("Outdated forecast")
-    now = change = ""
+    now = change = brief = ""
 
     def without(what: str, exc: Exception) -> None:
         log.warning("Part of the forecast is unavailable, leaving it out",
@@ -745,7 +754,7 @@ def weather(
         except Exception as exc:
             without("current temperature", exc)
         try:
-            change = compared(data["periods"], at, same, read)
+            change, brief = compared(data["periods"], at, same, read)
         except Exception as exc:
             without("temperature comparison", exc)
     if change:
@@ -754,6 +763,7 @@ def weather(
         full = says + now + change
         # The unit is what the voice slurs most in the long reading. Drop it before the facts.
         yield Story(f"nws {at.date()} change", "NWS", NWS, full if now else alone,
+                    brief=says + brief,
                     shorter=(full.replace("درجهٔ فارنهایت", "درجه"), alone) if now else ())
         return
     for p in data["periods"]:
@@ -771,7 +781,7 @@ def weather(
             label = "کمینهٔ دمای بامداد"
         line = (f"به گزارش هواشناسی، {label} در آتلانتا حدود {degrees(temp)} "
                 "درجهٔ فارنهایت است.")
-        yield Story("nws " + str(at.date()) + label, "NWS", NWS, line + rain(p))
+        yield Story("nws " + str(at.date()) + label, "NWS", NWS, line + rain(p), brief=line)
         break
 
 
@@ -870,6 +880,61 @@ def features(source: str, raw: str, now: datetime, days: int) -> Iterator[Story]
             )
 
 
+# The state page also lists many metros, each with its own "Current Avg." row.
+# Require the Georgia date badge, state table heading, columns and both rows together.
+_PRICE = r"\$([0-9]{1,2}\.[0-9]{3,4})"
+_BADGE = re.compile(r"Today['’]s AAA Georgia Avg\. " + _PRICE + r" Price as of (\d\d?/\d\d?/\d\d)")
+_ROW = " ".join([_PRICE] * 4)
+_STATE = re.compile(
+    r"Georgia average gas prices Regular Mid-Grade Premium Diesel Current Avg\. "
+    + _ROW + r" Yesterday Avg\. " + _ROW + r"(?= |$)")
+
+
+def money(value: Decimal) -> str:
+    """Speak gallons and daily changes rounded only after subtracting the reported prices."""
+    dollars, cents = divmod(int((value * 100).to_integral_value(rounding=ROUND_HALF_UP)), 100)
+    return " و ".join(filter(None, (
+        f"{fa_number(dollars)} دلار" if dollars else "",
+        f"{fa_number(cents)} سنت" if cents else "",
+    )))
+
+
+def fuel(raw: str, at: datetime) -> Story:
+    """One report with two independently checked readings. All dates are Atlanta dates."""
+    text = plain(raw)
+    badges = set(_BADGE.findall(text))
+    tables = _STATE.findall(text)
+    if len(badges) != 1 or len(tables) != 1:
+        raise ValueError("Missing or ambiguous Georgia fuel data")
+    price, stamp = badges.pop()
+    day = at.astimezone(ATL).date()
+    if datetime.strptime(stamp, "%m/%d/%y").date() != day or price != tables[0][0]:
+        raise ValueError("Outdated or inconsistent Georgia fuel prices")
+    gas, _, _, diesel, past_gas, _, _, past_diesel = map(Decimal, tables[0])
+    if min(gas, diesel, past_gas, past_diesel) < Decimal("0.01"):
+        raise ValueError("Missing price in cents")
+
+    def difference(delta: Decimal) -> str:
+        if abs(delta) < Decimal("0.01"):
+            return "کمتر از یک سنت"
+        return "حدود " + money(abs(delta))
+
+    lead = ("به گزارش تریپل اِی، میانگین قیمت بنزین معمولی در جورجیا، "
+            f"امروز گالنی {money(gas)} بود. ")
+    if delta := gas - past_gas:
+        direction = "گران‌تر" if delta > 0 else "ارزان‌تر"
+        lead += f"{difference(delta)} {direction} از دیروز."
+    else:
+        lead += "نسبت به دیروز تغییری نداشت."
+    if delta := diesel - past_diesel:
+        direction = "افزایش" if delta > 0 else "کاهش"
+        second = (f"قیمتِ گازوئیل هم، با {difference(delta)} {direction} نسبت به دیروز، "
+                  f"به گالنی {money(diesel)} رسید.")
+    else:
+        second = f"قیمت گازوئیل هم نسبت به دیروز تغییری نکرد و گالنی {money(diesel)} بود."
+    return Story(f"fuel {day}", "AAA", AAA, lead + "\n" + second)
+
+
 def collect(
     s: Any,
     now: datetime,
@@ -885,6 +950,8 @@ def collect(
     hourly = s["radio_news_times"] == "hourly"
     if hourly or slot in (1, 3):
         sources.extend([("Georgia DNR", DNR), ("UGA Today", TODAY), ("GPB", GPB)])
+    if at.astimezone(ATL).strftime("%H") in s["radio_news_fuel_hours"].split(", "):
+        sources.append(("AAA", AAA))
     if hourly or slot in (0, 2):
         sources.append(("NWS", NWS))
     if s["radio_news_community"]:
@@ -894,7 +961,9 @@ def collect(
     pool, skipped = [], []
     for name, url in sources:
         try:
-            if url == NWS:
+            if url == AAA:
+                stories = [fuel(read(url), at)]
+            elif url == NWS:
                 stories = weather(read(url), at, expires, s["radio_news_fresh"], read=read,
                                   same=s["radio_news_same_degrees"],
                                   feels=s["radio_news_feels_degrees"], skipped=skipped)

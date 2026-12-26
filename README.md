@@ -409,8 +409,22 @@ Between songs the presenter uses the listener's local time. The players check th
 minute of the announcement, including any speech before it. For example, 2:58 is
 a few minutes to three and 3:02 is a few minutes past three. Event times stay exact.
 
-The desk leads with arts, family activities and outings from the University of Georgia
-calendar, Georgia State Parks and the Persian Cultural Center of Atlanta. It varies the
+Weather warnings lead the bulletin. The forecast follows them with one source credit.
+**Short forecast** defaults to a high and a comparison on editions with alerts or fuel.
+Otherwise the forecast can include the current temperature, how it feels and precipitation.
+**Pause between news sections** sets the longer break between topics (0.8 seconds by default).
+
+**Georgia gas and diesel · Atlanta hours** selects the editions with a fuel report.
+The default `08, 18` matches news in the 8 am and 6 pm hours. Enter `off` to disable it.
+The studio checks [AAA's Georgia figures](https://gasprices.aaa.com/?state=GA) against the
+edition date and calculates the change from yesterday before rounding to cents per gallon.
+It omits the pair if the figures are incomplete, stale, or fail the enabled voice review.
+The Radio panel shows unavailable sources and withheld readings. Check [AAA's terms of
+use](https://gasprices.aaa.com/about-aaa/) before redistributing data.
+
+The presenter introduces up to two events together, including arts, family activities
+and outings from the University of Georgia calendar, Georgia State Parks and the
+Persian Cultural Center of Atlanta. It varies the
 activities within each edition, even when several parks offer the same event. Other
 sources include Georgia Tech PARS, Georgia DNR, UGA Today, GPB and the National Weather
 Service forecast. Traffic reports and transit schedules are excluded.

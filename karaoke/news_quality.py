@@ -24,7 +24,7 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 5
+SCHEMA = 6
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
@@ -101,7 +101,20 @@ def forecast_words(text: str) -> tuple:
     """A comparison is wrong if one number, day or direction is."""
     text = re.sub(r"\d{3}", lambda m: radio.fa_number(int(m[0])) if m[0] < "200" else m[0], text)
     heard = compact(text)
-    return AMOUNT.findall(heard), re.findall("سردتر|گرمتر|امروز|فردا|دیروز|امشب", heard)
+    return AMOUNT.findall(heard), re.findall("سردتر|گرمتر|بیشتر|کمتر|امروز|فردا|دیروز|امشب", heard)
+
+
+# Compare the order of units, amounts, products and changes, even when the rest of
+# the sentence matches almost perfectly. Accept digits and Persian word spacing.
+FUEL_FACTS = set((
+    "تریپل ای بنزین معمولی گازوئیل گالنی دلار سنت افزایش کاهش ارزانتر گرانتر کمتر بیشتر "
+    "امروز دیروز تغییری نکرد نداشت حدود"
+).split()) | {word for n in range(101) for word in radio.fa_number(n).split() if word != "و"}
+
+
+def fuel_words(text: str) -> list[str]:
+    words = re.sub(r"(ارزان|گران|کم|بیش) تر\b", r"\1تر", plain(text))
+    return [word for word in words.split() if word in FUEL_FACTS or word.isdecimal()]
 
 
 def match(a: str, b: str) -> float:
@@ -166,6 +179,8 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
         reason = "time"
     elif not same_dates(text, heard):
         reason = "date"
+    elif "گالنی" in a and fuel_words(text) != fuel_words(heard):
+        reason = "fuel"
     elif AMOUNT.search(a) and forecast_words(text) != forecast_words(heard):
         reason = "number"
     elif directions(text) != directions(heard):

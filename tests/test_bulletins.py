@@ -526,15 +526,15 @@ def test_calendar_limit_survives_skipped_audio_and_replaces_cached_news(service,
         return [i["source"] for i in json.loads(row["detail"])["items"]]
 
     park = outings[0].source
-    assert run(at, outings) == [park]
-    assert run(at + 3600, outings + [sky, news]) == [park, "NWS", "GPB", park]
+    assert run(at, outings) == [park, park]
+    assert run(at + 3600, outings + [sky, news]) == ["NWS", "GPB", park, park]
     service.settings.update({"radio_news_events": 1})
     assert not b.available(service, at + 3600)
-    assert run(at + 3600, outings + [sky]) == [park, "NWS"]
+    assert run(at + 3600, outings + [sky]) == ["NWS", park]
     service.settings.update({"radio_news_events": 2})
     speak = b.speak
     monkeypatch.setattr(b, "speak", lambda p, t: None if t == sky.text else speak(p, t))
-    assert run(at + 7200, outings + [sky]) == [park]
+    assert run(at + 7200, outings + [sky]) == [park, park]
     with pytest.raises(SettingsValidationError):
         service.settings.update({"radio_news_events": 3})
 

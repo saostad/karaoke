@@ -60,7 +60,7 @@ DANGERS = {
     "Ice Storm": ("توفان یخ", TRAVEL),
     "Blizzard": ("کولاک", TRAVEL),
     "Winter Storm": ("توفان زمستانی", TRAVEL),
-    "Winter Weather": ("برف و یخ", TRAVEL),
+    "Winter Weather": ("برف و یخ‌زدگی", TRAVEL),
     "Flood": ("سیل", ROADS),
     "Coastal Flood": ("سیل ساحلی", ROADS),
     "Lakeshore Flood": ("سیل ساحلی", ROADS),
@@ -121,7 +121,7 @@ def clock(at: datetime, near: datetime) -> str:
         part = ("بامداد" if at.hour < 5 else "صبح" if at.hour < 12 else "ظهر" if at.hour == 12
                 else "بعدازظهر" if at.hour < 18 else "شب")
         said = f"{fa_time(at.hour % 12 or 12, at.minute).removesuffix(' است.')} {part}"
-    return said if at.date() == near.date() else f"{DAYS[at.weekday()]}، {said}"
+    return said if at.date() == near.date() else f"{said} {DAYS[at.weekday()]}"
 
 
 def listed(names: list[str]) -> str:
@@ -208,10 +208,15 @@ def stories(raw: str, now: datetime, air: datetime | None = None) -> list[Story]
             span.append("از " + clock(start, air))
         if ends[0] and len(set(ends)) == 1:
             span.append("تا " + clock(ends[0].astimezone(ATL), max(start, air)))
-        said = {"Warning": "هشدار {} برای {}", "Watch": "احتمال {} در {}",
-                "Advisory": "مراقب {} در {} باشید"}[kind]
-        named, region = (SAYS + said.format(name, place(x["counties"], detail))
-                         for detail in (x["urgent"], False))
+        when = " ".join(span)
+        prefix = f"{when}، " if when else ""
+        named, region = (
+            SAYS + {
+                "Warning": (f"هشدار {name} برای {area} {when} برقرار است." if when else
+                            f"در {area} هشدار {name} صادر شده."),
+                "Watch": f"{prefix}احتمال {name} در {area} وجود دارد.",
+                "Advisory": f"{prefix}در {area} مراقب {name} باشید.",
+            }[kind] for area in (place(x["counties"], x["urgent"]), place(x["counties"])))
         advice = " " + x["advice"] if kind == "Warning" and x["advice"] else ""
         known = [e for e in ends if e]
         # A short warning must leave the air as it ends. A long river flood lasts to its last day.
@@ -221,10 +226,10 @@ def stories(raw: str, now: datetime, air: datetime | None = None) -> list[Story]
             (not x["urgent"], min(map(SEVERITY.index, x["severity"])),
              ("Warning", "Watch", "Advisory").index(kind)),
             Story(f"alert {kind} {name}", SOURCE, "https://www.weather.gov/alerts",
-                  "، ".join((named, *span)) + "." + advice,
+                  named + advice,
                   alerts=tuple(sorted(x["ids"])), urgent=x["urgent"],
                   until=until and int(until.timestamp()),
-                  shorter=("، ".join((region, *span)) + "." + advice, region + "."))))
+                  shorter=(region + advice, region))))
     return [story for _, story in sorted(out, key=lambda x: x[0])]
 
 
@@ -234,4 +239,7 @@ def pick(active: Iterable[Story], history: list[dict], limit: int) -> list[Story
     active = list(active)
     urgent = [x for x in active if x.urgent]
     calm = sorted((x for x in active if not x.urgent), key=lambda x: last.get(x.key, -1))
-    return urgent + calm[:max(0, limit - len(urgent))]
+    # Rotate eligibility, then put warnings before watches and advisories on air.
+    chosen = calm[:max(0, limit - len(urgent))]
+    return urgent + sorted(chosen, key=lambda x: (
+        not x.key.startswith("alert Warning "), x.key.startswith("alert Advisory ")))

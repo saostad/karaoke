@@ -38,15 +38,15 @@ def test_every_georgia_county_has_one_place():
 
 def test_one_line_for_a_danger_names_the_side_of_the_state_the_time_and_what_to_do():
     assert lines(alert("Tornado Warning", FLOYD)) == [
-        "به گزارش هواشناسی، هشدار گردباد برای بخش‌هایی از شمال جورجیا، تا ساعت پنج و ربع "
-        "بعدازظهر. همین الان به پایین‌ترین طبقه و دور از پنجره پناه ببرید."]
+        "به گزارش هواشناسی، هشدار گردباد برای بخش‌هایی از شمال جورجیا تا ساعت پنج و ربع "
+        "بعدازظهر برقرار است. همین الان به پایین‌ترین طبقه و دور از پنجره پناه ببرید."]
     freeze = dict(onset="2026-12-25T01:00:00-05:00", ends="2026-12-25T08:00:00-05:00")
     south = ["013" + x for x in w.REGIONS["جنوب"]]
     # Neighbouring offices send their own message for the same night. Other states don't count.
     assert lines(alert("Freeze Warning", *south[:20], **freeze),
                  alert("Freeze Warning", *south[20:], "012121", number=2, **freeze)) == [
-        "به گزارش هواشناسی، هشدار یخ‌بندان برای جنوب جورجیا، از جمعه، ساعت یک بامداد، "
-        "تا ساعت هشت صبح. لباس گرم بپوشید و مراقب لوله‌های آب باشید."]
+        "به گزارش هواشناسی، هشدار یخ‌بندان برای جنوب جورجیا از ساعت یک بامداد جمعه "
+        "تا ساعت هشت صبح برقرار است. لباس گرم بپوشید و مراقب لوله‌های آب باشید."]
     assert "احتمال یخ‌بندان در" in lines(alert("Freeze Watch", LOWNDES))[0]
     assert "تا نیمه‌شب" in lines(
         alert("Freeze Watch", LOWNDES, ends="2026-12-25T00:00:00-05:00"))[0]
@@ -101,7 +101,7 @@ def test_dangerous_warnings_always_air_and_the_others_take_turns():
     (("بعدازظهر", "بامداد"), "time"),
 ])
 def test_a_wrong_side_danger_or_hour_never_airs(service, wrong, reason):
-    line = "به گزارش هواشناسی، هشدار گردباد برای شمال و شرق جورجیا، تا ساعت پنج و ربع بعدازظهر."
+    line = "به گزارش هواشناسی، هشدار گردباد برای شمال و شرق جورجیا تا ساعت پنج و ربع بعدازظهر."
 
     def check(heard):
         return news_quality.compare(line, heard, ["a"], ["a"], service.settings)["reason"]
@@ -132,7 +132,7 @@ def station(service, monkeypatch):
     service.settings.update({"radio_news": True, "radio_news_alert_gap": 5})
     monkeypatch.setattr(b, "speak", lambda p, text: (said.append(text), (np.ones(8), 1))[1])
 
-    def save(p, chunks, rate, text):
+    def save(p, chunks, rate, text, *, gaps=None):
         name = f"{len(list(service.radio_dir.iterdir())):016x}.mp3"
         (service.radio_dir / name).write_bytes(b"clip")
         return name
@@ -203,7 +203,7 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     night = dict(ends="2026-12-25T08:00:00-05:00")
     sky["raw"] = feed(alert("Freeze Watch", LOWNDES, **night))
     said = tick(hour - 600)
-    assert "احتمال یخ‌بندان" in said[2] and said[3:] == ["الان سرد است.", "کنسرت"]
+    assert "احتمال یخ‌بندان" in said[2] and said[3:] == ["الان سرد است.", "کنسرت", b.CULTURE]
     assert not tick(hour - 540)
     # The watch became a warning before the bulletin aired.
     sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night))
@@ -213,7 +213,7 @@ def test_hourly_news_opens_with_the_alerts_and_follows_their_changes(service, st
     # Over during the bulletin's half hour: off the air at once, then recorded without it.
     sky["raw"] = feed()
     said = tick(hour + 60)
-    assert said[2:] == ["کنسرت", w.SAYS + "الان سرد است."]
+    assert said[2:] == [w.SAYS + "الان سرد است.", "کنسرت", b.CULTURE]
     assert b.available(service, hour + 60)[0]["clip"] != clip["clip"]
 
 
@@ -226,8 +226,8 @@ def test_the_weather_service_is_named_once(service, station):
     sky["raw"] = feed(alert("Freeze Warning", LOWNDES, **night),
                       alert("Flood Watch", COBB, **night))
     said = tick(int(NOW.replace(hour=18, minute=0, second=0).timestamp()) - 600)
-    assert [x.startswith(w.SAYS) for x in said[2:]] == [True, False, False, False]
-    assert said[3].startswith("احتمال سیل در")
+    assert [x.startswith(w.SAYS) for x in said[2:]] == [True, False, False, False, False]
+    assert "احتمال سیل در" in said[3]
 
 
 def test_alerts_that_cannot_be_read_are_reported_not_taken_as_calm_weather(service, station):
@@ -246,7 +246,7 @@ def test_a_hard_line_is_shortened_and_a_failed_warning_is_shown(service, station
     story, = w.stories(sky["raw"], NOW)
     region, short = story.shorter
     assert "کاب" in story.text and "کاب" not in region and "پناه ببرید" in region
-    assert "ساعت" in region and "ساعت" not in short
+    assert "ساعت" in region and "ساعت" in short and "پناه ببرید" not in short
     kept, sound = b.say(lambda text: "sound" if text == short else None, story)
     assert kept.text == short and sound == "sound"
     assert b.say(lambda text: None, story) is None
@@ -325,6 +325,8 @@ def test_weather_compares_tomorrow_with_today_and_mornings_with_yesterday():
     # When the voice slurs the unit, how it feels is still said.
     assert story.shorter == (story.text.replace("درجهٔ فارنهایت", "درجه"),
                              "به گزارش هواشناسی، در آتلانتا، " + change)
+    assert story.brief == ("به گزارش هواشناسی، فردا بیشینهٔ دمای آتلانتا، سی و هشت درجهٔ "
+                           "فارنهایت است. ده درجه کمتر از امروز.")
     assert not asked
     # In the evening the forecast has dropped today: use what the station measured.
     story, = sky(forecast(80, first=25), 20, station, same=2)
@@ -371,3 +373,17 @@ def test_a_wrong_number_or_direction_in_the_forecast_never_airs(service, wrong, 
 
     assert not check(line) and not check(line.replace("سی و هشت", "38"))
     assert check(line.replace(*wrong)) == "number"
+
+
+def test_upcoming_snow_has_a_time_before_the_advice_and_follows_flood_warning():
+    start = "2026-12-25T05:00:00-05:00"
+    snow = alert("Winter Weather Advisory", FLOYD, onset=start, ends=None,
+                 expires="2026-12-25T10:00:00-05:00")
+    flood = alert("Flood Warning", LOWNDES, ends=None)
+    active = w.stories(feed(snow, flood), NOW)
+    old = [{"key": "alert Warning سیل"}]
+    warning, advisory = w.pick(active, old, 2)
+    assert "هشدار سیل صادر شده." in warning.text
+    assert b.credited(advisory, [warning.text]).text == (
+        "از ساعت پنج صبح جمعه، در بخش‌هایی از شمال جورجیا مراقب برف و یخ‌زدگی باشید.")
+    assert w.pick(active, old, 1) == [advisory]
