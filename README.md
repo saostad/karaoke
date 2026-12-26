@@ -861,9 +861,10 @@ brought up to date when the web player's songs change: lyrics fixed on the compu
 come along, songs taken off the web player stay and say so. **Clear cache** there removes the songs
 kept from playing (downloaded ones stay).
 
-In Android Auto, tap **Dorna Radio** at the top of **Home** or **Recents** to start the station
-when enabled. Home lists the daily picks next, then quick play and categories. Open a category
-to choose a song and keep playing from that category. The car decides how many rows fit.
+In Android Auto, **Home** starts with the **Pick of the day** grid, followed by **Quick play**
+and categories. When enabled, **Dorna Radio** is the first shortcut in **Quick play** and at
+the top of **Recents**. Tap it to start the station. Open a category to choose a song and keep
+playing from that category. Android Auto determines the card size and how many rows fit.
 While you browse, the song title stays still so changing lyrics don't interrupt scrolling.
 Lyrics return when the car reports leaving the list, when the track changes, or after ten
 seconds if the car keeps the list open (`car_browse_hold_ms` in the Android app's config.xml).

@@ -42,7 +42,7 @@ import java.util.concurrent.Executors
  * date while Android Auto is open), with the lyrics on the car's screen (LyricsPlayer) and Singer
  * louder / quieter buttons. Songs downloaded on the phone (Songs for the car) play from it;
  * the others stream and are kept as they play ([CarCache]), so none is fetched twice.
- * Shows top tabs (Home, Recents, Artists, Library) with compact lists, and remembers the last
+ * Shows a grid on Home and lists in Recents, Artists and Library, and remembers the last
  * played song so Android Auto's dashboard widget is ready when the car starts.
  */
 @OptIn(UnstableApi::class)
@@ -385,9 +385,9 @@ class CarService : MediaLibraryService() {
         if (it.has("radio_name") && it.optBoolean("radio_on", true)) RadioRules.from(it).name else null
     }
 
-    private fun radioItem(songs: List<Kept>): MediaItem? {
+    private fun radioItem(songs: List<Kept>, groupTitle: String? = null): MediaItem? {
         if (songs.isEmpty()) return null
-        return stationName()?.let { actionItem(CarBrowse.ACTION_RADIO, it, null, "radio") }
+        return stationName()?.let { actionItem(CarBrowse.ACTION_RADIO, it, null, "radio", groupTitle) }
     }
 
     private fun quickPlayItems(songs: List<Kept>): List<MediaItem> {
@@ -404,14 +404,21 @@ class CarService : MediaLibraryService() {
     }
 
     // ---------- what the car lists ----------
+    private fun gridExtras(): Bundle = Bundle().apply {
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
+    }
+
     private fun listExtras(groupTitle: String? = null): Bundle = Bundle().apply {
         putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
         putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
         if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
     }
 
-    private fun rootParams(): LibraryParams = LibraryParams.Builder().setExtras(listExtras().apply {
+    private fun rootParams(): LibraryParams = LibraryParams.Builder().setExtras(Bundle().apply {
         putBoolean(EXTRA_CONTENT_STYLE_SUPPORTED, true)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM)
+        putInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE, MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM)
         putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_PREV, true)
         putBoolean(MediaConstants.EXTRAS_KEY_SLOT_RESERVATION_SEEK_TO_NEXT, true)
     }).build()
@@ -423,17 +430,17 @@ class CarService : MediaLibraryService() {
         .appendPath(resources.getResourceEntryName(resId))
         .build()
 
-    private fun tabItem(id: String, title: String, iconRes: Int, mediaType: Int): MediaItem =
+    private fun tabItem(id: String, title: String, iconRes: Int, mediaType: Int, extras: Bundle = listExtras()): MediaItem =
         MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder()
             .setTitle(title)
             .setArtworkUri(iconUri(iconRes))
             .setIsBrowsable(true).setIsPlayable(false)
             .setMediaType(mediaType)
-            .setExtras(listExtras())
+            .setExtras(extras)
             .build()).build()
 
     private fun tabs(): List<MediaItem> = listOf(
-        tabItem(CarBrowse.TAB_HOME, "Home", R.drawable.ic_car_home, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
+        tabItem(CarBrowse.TAB_HOME, "Home", R.drawable.ic_car_home, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, gridExtras()),
         tabItem(CarBrowse.TAB_RECENTS, "Recents", R.drawable.ic_car_recents, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
         tabItem(CarBrowse.TAB_ARTISTS, "Artists", R.drawable.ic_car_artists, MediaMetadata.MEDIA_TYPE_FOLDER_ARTISTS),
         tabItem(CarBrowse.TAB_LIBRARY, "Library", R.drawable.ic_car_library, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
@@ -482,7 +489,7 @@ class CarService : MediaLibraryService() {
         return stem(k, "vocals.mp3", MediaItem.Builder().setMediaId("${k.id}/vocals")).build()
     }
 
-    private fun item(k: Kept, mediaId: String = k.id): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
+    private fun item(k: Kept, mediaId: String = k.id, groupTitle: String? = null): MediaItem = stem(k, "instrumental.mp3", MediaItem.Builder())
         .setMediaId(mediaId)
         .setMediaMetadata(MediaMetadata.Builder()
             .setTitle(k.title).setArtist(k.artist)
@@ -490,6 +497,7 @@ class CarService : MediaLibraryService() {
             .setDurationMs((k.duration * 1000).toLong())
             .setIsPlayable(true).setIsBrowsable(false).setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(Bundle().apply {
+                if (groupTitle != null) putString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE, groupTitle)
                 // The car marks the songs that play without the internet.
                 if (CarCache.offline(this@CarService, k)) putLong(EXTRA_DOWNLOAD_STATUS, STATUS_DOWNLOADED)
             })
@@ -613,10 +621,11 @@ class CarService : MediaLibraryService() {
                 parentId == CarBrowse.TAB_HOME -> {
                     val all = playableSongs()
                     val rows = categories(all)
-                    val picks = rows.firstOrNull()?.songs.orEmpty().take(resources.getInteger(R.integer.car_home_picks))
+                    val picks = rows.firstOrNull()
                     val usedArt = mutableSetOf<String>()
-                    listOfNotNull(radioItem(all)) +
-                        picks.map { item(it, CarBrowse.selection("picks", it.id)) } +
+                    picks?.songs.orEmpty().take(resources.getInteger(R.integer.car_home_picks))
+                        .map { item(it, CarBrowse.selection("picks", it.id), picks?.title) } +
+                        listOfNotNull(radioItem(all, "Quick play")) +
                         quickPlayItems(all) +
                         rows.drop(1).map { categoryItem(it, usedArt) }
                 }

@@ -23,7 +23,7 @@
     <!-- Android Auto artwork, including square copies of cover photos. -->
     <integer name="car_art_px">512</integer>
     <integer name="car_art_jpeg_quality">88</integer>
-    <!-- Daily picks between the station and the other shortcuts in the Home list. -->
+    <!-- Daily song cards above Quick play on the car's Home grid. -->
     <integer name="car_home_picks">4</integer>
     <!-- Maximum time to keep the title still if the car doesn't report closing a list. -->
     <integer name="car_browse_hold_ms">10000</integer>

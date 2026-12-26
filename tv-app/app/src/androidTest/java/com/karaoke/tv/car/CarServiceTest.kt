@@ -119,10 +119,15 @@ class CarServiceTest {
         awaitPlayer("lyrics did not return") { isPlaying && mediaMetadata.title == "Primera linea" }
     }
 
-    @Test fun compactHomeAndRecentsStartWithTheStationOnlyWhenEnabled() {
-        val home = children(CarBrowse.ROOT).first().mediaMetadata.extras!!
-        assertEquals(MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM, home.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE))
-        assertEquals(MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM, home.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE))
+    @Test fun homeKeepsDailyCardsFirstAndRadioLeadsQuickPlayAndRecents() {
+        for (tab in children(CarBrowse.ROOT)) {
+            val style = if (tab.mediaId == CarBrowse.TAB_HOME) MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_GRID_ITEM
+                else MediaConstants.EXTRAS_VALUE_CONTENT_STYLE_LIST_ITEM
+            val extras = tab.mediaMetadata.extras!!
+            assertEquals(style, extras.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_PLAYABLE))
+            assertEquals(style, extras.getInt(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_BROWSABLE))
+        }
+        fun group(row: MediaItem) = row.mediaMetadata.extras?.getString(MediaConstants.EXTRAS_KEY_CONTENT_STYLE_GROUP_TITLE)
         val store = carStore(context)
         val settings = JSONObject().put("radio_name", "My station")
         for (parent in listOf(CarBrowse.TAB_HOME, CarBrowse.TAB_RECENTS)) {
@@ -131,10 +136,21 @@ class CarServiceTest {
             assertTrue(CarBrowse.ACTION_RADIO !in original)
             store.setSite(store.site, settings.put("radio_on", true))
             val rows = children(parent)
-            assertEquals(listOf(CarBrowse.ACTION_RADIO) + original, rows.map { it.mediaId })
-            assertEquals("My station", rows.first().mediaMetadata.title.toString())
-            assertTrue(rows.first().mediaMetadata.isPlayable == true && rows.first().mediaMetadata.isBrowsable == false)
-            val resolved = on { browser.getItem(rows.first().mediaId) }.get(10, TimeUnit.SECONDS).value!!
+            val station = rows.single { it.mediaId == CarBrowse.ACTION_RADIO }
+            assertEquals(original, rows.filterNot { it == station }.map { it.mediaId })
+            if (parent == CarBrowse.TAB_HOME) {
+                val picks = rows.takeWhile { group(it) == "Pick of the day" }
+                assertTrue(picks.isNotEmpty() && picks.all { CarBrowse.isSelection(it.mediaId) })
+                assertEquals(station, rows[picks.size])
+                assertEquals("Quick play", group(station))
+                assertEquals(CarBrowse.ACTION_DJ, rows[picks.size + 1].mediaId)
+            } else {
+                assertEquals(station, rows.first())
+                assertEquals(null, group(station))
+            }
+            assertEquals("My station", station.mediaMetadata.title.toString())
+            assertTrue(station.mediaMetadata.isPlayable == true && station.mediaMetadata.isBrowsable == false)
+            val resolved = on { browser.getItem(station.mediaId) }.get(10, TimeUnit.SECONDS).value!!
             assertEquals("My station", resolved.mediaMetadata.title.toString())
         }
         assertTrue(children(CarBrowse.RECENT_ROOT).single().mediaId in listOf("aa11", "bb22"))
@@ -287,7 +303,7 @@ class CarServiceTest {
         val home = children(CarBrowse.TAB_HOME)
         val tile = children(CarBrowse.TAB_RECENTS).first()
         assertEquals(CarBrowse.ACTION_RADIO, tile.mediaId)
-        assertEquals(home.first().mediaId, tile.mediaId)
+        assertEquals(home.single { it.mediaId == CarBrowse.ACTION_RADIO }.mediaId, tile.mediaId)
         assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
         on { browser.setMediaItem(MediaItem.Builder().setMediaId(tile.mediaId).build()); browser.prepare(); browser.play() }
         if (scheduled) {
