@@ -14,8 +14,17 @@ _CLOCK = re.compile(rf"(?<!\w)ساعت[ِ،]? (?={_HOURS}(?!\w))")
 _UNITS = re.compile(r"(?<!\w)نُ?ه(?= (?:درجه|درصد|دقیقه)(?!\w))")
 
 
+def warning_parts(text: str) -> tuple[str, str] | None:
+    """The full stop before a weather warning's safety instruction is mandatory."""
+    head, dot, advice = text.partition(". ")
+    if (dot and advice.strip() and ("هشدار " in head or "هشدارِ " in head)
+            and head.endswith(("صادر شده", "برقرار است"))):
+        return head + ".", advice.strip()
+    return None
+
+
 def reading(text: str) -> str:
-    """Bind the hour to ساعت and keep warning advice in the same performance."""
+    """Bind the hour to ساعت and preserve sentence endings in warnings."""
     text = _CLOCK.sub("ساعتِ ", text)
     text = text.replace("ساعتِ دوِ ", "ساعتِ دو ").replace("بعدازظهر", "بعد از ظهر")
     # Mark the first vowel of the daypart so دو does not pick up an extra glide.
@@ -28,9 +37,10 @@ def reading(text: str) -> str:
     text = text.replace("دمای آتلانتا، ", "دمای آتلانتا ")
     text = text.replace("دما نُهْ درجه", "دما، نُهْ درجه")
     text = text.replace("فارنهایت است. ", "فارنهایت است، ")
-    if "هشدار " in text or "هشدارِ " in text:
-        text = text.replace("هشدار ", "هشدارِ ")
-        text = text.replace("صادر شده. ", "صادر شده، ").replace("برقرار است. ", "برقرار است، ")
+    text = text.replace("هشدار ", "هشدارِ ")
+    # The emphatic standalone reading keeps the same register as the lead.
+    if warning_parts(text) and text.endswith("عبور نکنید."):
+        text = text[:-1] + "!"
     return text
 
 

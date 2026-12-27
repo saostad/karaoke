@@ -35,10 +35,13 @@ def notice(details: dict, message: str) -> None:
 
 
 def calendar_rules(s: Any) -> dict:
-    return {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"],
-            "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"],
-            "brief": s["radio_news_brief"],
-            "pause": s["radio_news_pause"], "section": s["radio_news_section_pause"]}
+    rules = {"tomorrow": s["radio_news_tomorrow"], "limit": s["radio_news_events"],
+             "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"],
+             "brief": s["radio_news_brief"],
+             "pause": s["radio_news_pause"], "section": s["radio_news_section_pause"]}
+    if s["radio_voice_fa"] == "pokka-ravi":
+        rules["advice_pause"] = s["radio_news_advice_pause"]
+    return rules
 
 
 def current(row: Any, s: Any) -> bool:
@@ -208,8 +211,22 @@ def introduction(at: datetime, station: str, *, voice: str = "") -> str:
 
 
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
-    if p.svc.settings["radio_voice_fa"] == "pokka-ravi":
+    s = p.svc.settings
+    if s["radio_voice_fa"] == "pokka-ravi":
         text = ravi.reading(text)
+        if parts := ravi.warning_parts(text):
+            # Give the lead a real sentence ending before adding the pause.
+            lead, rate = _speak_line(p, parts[0])
+            advice, hz = _speak_line(p, parts[1])
+            if rate != hz or lead.shape[1:] != advice.shape[1:]:
+                raise radio.VoiceError("Check the warning audio formats in Smart Voices.")
+            gap = round(rate * s["radio_news_advice_pause"])
+            silence = np.zeros((gap, *lead.shape[1:]), dtype=lead.dtype)
+            return np.concatenate((lead, silence, advice)), rate
+    return _speak_line(p, text)
+
+
+def _speak_line(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
     line = radio.Line("fa", text)
     raw = p.voice(line, p.svc.settings)
     sound, rate = sf.read(io.BytesIO(raw), dtype="float32")

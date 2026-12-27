@@ -10,7 +10,7 @@ from karaoke import radio, ravi
 def test_linked_hours_and_weather_are_unambiguous():
     alert = "در شمال جورجیا هشدار سیل صادر شده. از جاده‌های آب‌گرفته عبور نکنید."
     assert ravi.reading(alert) == (
-        "در شمال جورجیا هشدارِ سیل صادر شده، از جاده‌های آب‌گرفته عبور نکنید.")
+        "در شمال جورجیا هشدارِ سیل صادر شده. از جاده‌های آب‌گرفته عبور نکنید!")
     forecast = "امروز بیشینهٔ دمای آتلانتا، چهل و پنج درجهٔ فارنهایت است. نه درجه کمتر از دیروز."
     spoken = ravi.reading(forecast)
     assert spoken == ("امروز بیشینه‌ی دمای آتلانتا چهل و پنج درجه‌ی فارنهایت است، "
@@ -102,3 +102,66 @@ def test_marked_nine_matches_numeric_transcript_but_not_a_wrong_number(service):
         assert not quality.compare(phrase, heard, ["same"], ["same"], s)["reason"]
     assert quality.compare(phrase, "۵۸ درجه فارِنهایت است.", ["a"], ["a"], s)["reason"] == "number"
     assert quality.vowel_conflict("نُهْ درجه", "نَه درجه", ["noh", "a"], ["nah", "a"])
+
+
+@pytest.mark.parametrize("ending", ["صادر شده.", "برقرار است."])
+def test_advice_always_follows_a_full_stop(ending):
+    text = f"در جنوب جورجیا هشدار سیل {ending} از جاده‌های آب‌گرفته عبور نکنید."
+    for script in quality.variants(text, ravi_voice=True):
+        head, advice = ravi.warning_parts(script)
+        assert head.endswith(ending)
+        assert quality.plain(advice) == "از جادههای آبگرفته عبور نکنید"
+        assert ravi.reading(script) == script
+    assert not ravi.warning_parts(f"هشدار سیل {ending}")
+    assert not ravi.warning_parts("هشدار سیل صادر شده، از جاده‌ها عبور نکنید.")
+    assert not ravi.warning_parts("مجوز صادر شده. برنامه فردا برگزار می‌شود.")
+
+
+def test_warning_render_uses_two_complete_takes_and_respects_cached_pause(service, monkeypatch):
+    from karaoke import bulletins
+    from karaoke.radio_checks import digest
+
+    s = service.settings
+    s.update({"radio_voice_fa": "pokka-ravi", "radio_news_review": True})
+    text = "هشدار سیل صادر شده. از جاده‌های آب‌گرفته عبور نکنید."
+    calls = []
+    rate = 24000
+    one = np.ones(rate // 5, np.float32) * .125
+
+    def render(_, script):
+        calls.append(script)
+        return (one if script.endswith("شده.") else -one), rate
+
+    monkeypatch.setattr(bulletins, "_speak_line", render)
+    monkeypatch.setattr(quality, "inspect_audio", lambda *args: {"reason": "", "score": 100})
+    presenter = radio.Presenter(service)
+    presenter.revision = lambda _: ("a" * 64, "test")
+    detail = {}
+    reviewer = quality.Reviewer(presenter, detail)
+    old_key = digest([text, reviewer.context, reviewer.revision])
+    sound, hz = reviewer.take(text)
+    assert hz == rate
+    assert calls == ["هشدارِ سیل صادر شده.", "از جاده‌های آب‌گرفته عبور نکنید!"]
+    assert detail["checks"][0]["key"] != old_key
+    assert np.array_equal(sound[:len(one)], one) and np.array_equal(sound[-len(one):], -one)
+    pause = sound[len(one):-len(one)]
+    assert len(pause) == round(hz * s["radio_news_advice_pause"]) and not pause.any()
+    assert np.allclose(reviewer.take(text)[0], sound, atol=1e-6) and len(calls) == 2
+    old_calendar = bulletins.calendar_rules(s)
+    s.update({"radio_news_advice_pause": .5})
+    assert old_calendar != bulletins.calendar_rules(s)
+    updated = quality.Reviewer(presenter, {}).take(text)
+    assert len(updated[0]) == 2 * len(one) + hz // 2 and len(calls) == 4
+    s.update({"radio_voice_fa": "mana-dariush"})
+    bulletins.speak(presenter, text)
+    assert calls[4:] == [text]
+
+
+def test_reject_mixed_sample_rates_at_the_stop(service, monkeypatch):
+    from karaoke import bulletins
+
+    service.settings.update({"radio_voice_fa": "pokka-ravi"})
+    rates = iter((24000, 16000))
+    monkeypatch.setattr(bulletins, "_speak_line", lambda *_: (np.ones(8), next(rates)))
+    with pytest.raises(radio.VoiceError):
+        bulletins.speak(radio.Presenter(service), "هشدار سیل صادر شده. از رودخانه دور بمانید.")

@@ -588,6 +588,8 @@ FIELDS: tuple[Field, ...] = (
           min=5, max=120, group="Radio"),
     Field("radio_news_pause", "Pause between headlines (s)", 0.12, "float", min=0, max=3,
           group="Radio"),
+    Field("radio_news_advice_pause", "Ravi pause before safety advice (s)", 0.36, "float",
+          min=0.1, max=0.7, group="Radio"),
     Field("radio_news_section_pause", "Pause between news sections (s)", 0.8, "float",
           min=0, max=3, group="Radio"),
     Field("radio_news_brief", "Short forecast", "alerts", "choice",

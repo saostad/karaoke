@@ -196,12 +196,16 @@ def variants(text: str, *, ravi_voice: bool = False) -> list[str]:
     options = _variants(text)
     if not ravi_voice:
         return options
-    # Retain the links on *every* retry. Joining short clauses gives Pokka
-    # another reading without changing the words or the alert's instructions.
     options = [ravi.reading(x) for x in options]
     first = options[0]
-    options.extend((first.replace(". ", "، "), first.replace("، ", " "),
-                    first.rstrip(".") + "!"))
+    if ravi.warning_parts(first):
+        # Change the reading of the advice without joining it to the warning.
+        options.append(first.replace("عبور نکنید!", "عُبور نَکنید."))
+    else:
+        options.append(first.replace(". ", "، "))
+    options.append(first.replace("، ", " "))
+    if first.endswith("."):
+        options.append(first[:-1] + "!")
     return list(dict.fromkeys(options))
 
 
@@ -382,6 +386,7 @@ class Reviewer:
                 path.unlink()
         self.revision = p.revision(self.s)[0]
         self.context = self.identity()
+        self.advice_pause = self.s["radio_news_advice_pause"]
         self.listener = Listener(p.svc)
         detail.update(
             review=[], checks=[], recognition=persian_asr.label(self.s), revision=self.revision
@@ -397,14 +402,18 @@ class Reviewer:
         )
 
     def finish(self):
-        if self.context != self.identity() or self.p.revision(self.s)[0] != self.revision:
+        if (self.context != self.identity() or self.p.revision(self.s)[0] != self.revision
+                or self.s["radio_news_advice_pause"] != self.advice_pause):
             raise radio.VoiceError("Voice or validation settings changed. Preparing news again.")
         self.detail["checked"] = policy(self.s)
 
     def take(self, text: str) -> tuple[np.ndarray, int] | None:
         from . import bulletins
 
-        key = digest([text, self.context, self.revision])
+        identity = [text, self.context, self.revision]
+        if self.s["radio_voice_fa"] == "pokka-ravi" and ravi.warning_parts(text):
+            identity.append(self.advice_pause)
+        key = digest(identity)
         audio = self.folder / (key + ".flac")
         receipt = self.folder / (key + ".json")
         if receipt.is_file():
