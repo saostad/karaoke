@@ -420,7 +420,7 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
     if lang == "fa":
         if settings["radio_voice_fa"] == "pokka-ravi":
             # Only mark the credit, leaving titles and the original artist hint intact.
-            marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی"}
+            marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی", "مهستی": "مَهَسْتی"}
             who = " و ".join(marked.get(name, name) for name in who.split(" و "))
         previous = [f"این «{what}» بود، با صدای {who}.", f"«{what}» را شنیدید، از {who}."] \
             if what else [f"این آهنگ از {who} بود.", f"از {who} شنیدید."]

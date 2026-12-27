@@ -90,6 +90,25 @@ def test_only_names_that_are_sure_are_said(service, title, artist, language, out
         assert "|" not in line.text and "[" not in line.text
 
 
+def test_ravi_marks_mahasti_in_credits_and_stories_without_renaming_the_artist(quick):
+    quick.settings.update({"radio_voice_fa": "pokka-ravi", "radio_story_chance": 100})
+    add(quick, "12fb8314ee", "هوسباز", "Mahasti")
+    add(quick, "duet", "مهستی و من", "مهستی و ابی")
+    plan = radio.plan(quick)
+    single = plan.songs["12fb8314ee"]
+    for role in ("next", "out"):
+        line = plan.clips[single[role]]
+        assert "«هوسباز»" in line.text and "مَهَسْتی" in line.text
+        assert line.artist == "مهستی"
+        duet = plan.clips[plan.songs["duet"][role]]
+        assert "«مهستی و من»" in duet.text and "مَهَسْتی و اِبّی" in duet.text
+    assert single["stories"]
+    for story in single["stories"]:
+        line = plan.clips[story["clip"]]
+        assert "مَهَسْتی" in line.text and "مهستی" not in line.text
+        assert line.artist == "مهستی"
+
+
 def test_your_own_spelling_of_a_singer(service):
     service.settings.update({"radio_names": "Nobody Known = هیچ‌کس"})
     add(service, "a1", "یک آهنگ", "Nobody Known")
