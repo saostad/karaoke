@@ -191,6 +191,8 @@ def opening(lang: str, settings: Any) -> Line:
     text = (f"شما به {st} گوش می‌دهید. از خاطره‌های دیروز تا ریتم امروز، با شما هستیم."
             if lang == "fa" else
             f"You’re listening to {st}. Old favorites, fresh sounds. Let’s turn it up!")
+    if lang == "fa" and settings["radio_voice_fa"] == "pokka-ravi":
+        text = f"شما به {st} گوش می‌دهید و از خاطره‌های دیروز تا ریتم امروز با شما هستیم."
     return Line(lang, text, opening=True)
 
 
@@ -261,12 +263,26 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
     st = station(lang, settings)
     times = [(h, m) for h in range(1, 13) for m in range(60)]
     if lang == "fa":
-        return {
-            "ident": [f"شما دارین به {st} گوش می‌دین.",
-                      f"اینجا {st} است. موسیقی، در تمام ساعت‌های شب و روز.",
-                      f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
-                      f"همراه ما باشید، با موسیقی، در {st}."],
-            "hello": {
+        # Keep each Ravi introduction in one breath. These scripts also key the
+        # rehearsal, dry take and mixed recording, including a custom station name.
+        if settings["radio_voice_fa"] == "pokka-ravi":
+            ident = [f"شما دارید به {st} گوش می‌دهید.",
+                     f"اینجا {st}، با موسیقی در تمام ساعت‌های شب و روز.",
+                     f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
+                     f"با موسیقی در {st} همراه ما باشید."]
+            hello = {
+                "morning": f"سلام، {st} براتون صبح خوبی آرزو می‌کنه.",
+                "noon": f"سلام، از {st} ظهر خوبی براتون آرزو می‌کنم.",
+                "afternoon": f"عصر شما بخیر، با {st} همراهید.",
+                "evening": f"سلام، امیدوارم امشب با {st} بهتون خوش بگذره.",
+                "night": f"سلام، از {st} شب آرومی براتون آرزو می‌کنم.",
+            }
+        else:
+            ident = [f"شما دارین به {st} گوش می‌دین.",
+                     f"اینجا {st} است. موسیقی، در تمام ساعت‌های شب و روز.",
+                     f"{st}، همراه شما، بیست و چهار ساعته.", f"با {st} بمانید.",
+                     f"همراه ما باشید، با موسیقی، در {st}."]
+            hello = {
                 "morning": f"سلام، صبحتون بخیر. اینجا {st} است. امیدوارم روزِ خوبی داشته باشید.",
                 "noon": f"سلام، ظهرِ شما به خیر. اینجا {st} است. امیدوارم روز خوبی داشته باشید.",
                 "afternoon": f"سلام به شما، عصر شما بخیر. با {st} همراهید. خسته نباشید.",
@@ -274,7 +290,10 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                            "امیدوارم امشب پیشِ عزیزانتون، بهتون خوش بگذره.",
                 "night": f"سلام، شب شما به خیر. اینجا {st} است. "
                          "امیدوارم فردا روز خوبی داشته باشید.",
-            },
+            }
+        return {
+            "ident": ident,
+            "hello": hello,
             "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
                      "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
             "occasions": occasions.messages(lang, st) if settings["radio_occasions"] else {},
@@ -387,7 +406,12 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
     if not who:
         return {}
     pick = int(hashlib.md5(song["id"].encode()).hexdigest(), 16)
+    artist = who if lang == "fa" else ""
     if lang == "fa":
+        if settings["radio_voice_fa"] == "pokka-ravi":
+            # Only mark the credit, leaving titles and the original artist hint intact.
+            marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی"}
+            who = " و ".join(marked.get(name, name) for name in who.split(" و "))
         previous = [f"این «{what}» بود، با صدای {who}.", f"«{what}» را شنیدید، از {who}."] \
             if what else [f"این آهنگ از {who} بود.", f"از {who} شنیدید."]
         upcoming = [
@@ -407,7 +431,6 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
             else [(f"That was {who}.", f"Next up: {who}."),
                   (f"You just heard {who}.", f"And now, {who}.")]
         out, nxt = ways[pick % len(ways)]
-    artist = who if lang == "fa" else ""
     limits = FIELDS_BY_KEY["radio_speed"]
     pace = settings["radio_speed"] * settings["radio_intro_pace"] / 100
     speed = max(limits.min, min(pace, limits.max))

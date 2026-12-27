@@ -157,3 +157,28 @@ def test_silent_reference_or_broken_file_blocks_speech(studio):
     assert presenter.tick() == 0
     assert "Review" in presenter.status["error"]
     assert not radio.made(svc)
+
+
+def test_ravi_uses_its_rehearsed_station_scripts_and_artist_readings(service):
+    from karaoke import radio_checks
+
+    s = service.settings
+    s.update({"radio_language": "Persian", "radio_name_fa": "رادیو فردا",
+              "radio_voice_fa": "mana-dariush"})
+    original = radio_checks.cases(s)
+    english = radio.general("en", s)
+    s.update({"radio_voice_fa": "pokka-ravi"})
+    revised = radio_checks.cases(s)
+    assert revised["station-5"].text == "با موسیقی در رادیو فردا همراه ما باشید."
+    assert revised["station-2"].text == "اینجا رادیو فردا، با موسیقی در تمام ساعت‌های شب و روز."
+    assert "گوش می‌دهید و از خاطره" in revised["opening"].text
+    assert "رادیو فردا" in revised["morning"].text
+    assert "اِبّی" in revised["ebi"].text and revised["ebi"].artist == "ابی"
+    assert "قُمیشی" in revised["siavash"].text and revised["siavash"].artist == "سیاوش قمیشی"
+    assert radio.general("en", s) == english
+    assert revised["georgia"] == original["georgia"]
+    song = {"artist": "ابی", "title": "ابی و من", "id": "5"}
+    lines = radio.song_lines(song, "fa", s, {})
+    assert all("ابی و من" in line.text and "اِبّی" in line.text for line in lines.values())
+    s.update({"radio_voice_fa": "mana-dariush"})
+    assert radio_checks.cases(s) == original
