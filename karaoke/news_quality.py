@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, persian_asr, radio, weather_alerts
+from . import georgia, persian_asr, radio, ravi, weather_alerts
 from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
@@ -123,7 +123,11 @@ def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]
         if not any(re.fullmatch("فارِ?نْ?هایْ?ت", word) for word in words):
             return True
     source = re.findall(r"[\w\u200cَُِّْ]+", text)
-    target = re.findall(r"[\w\u200cَُِّْ]+", heard)
+    # A two- or three-digit ASR token can stand for several words, including
+    # the explicitly marked final nine. The quantity check still runs first.
+    expanded = re.sub(r"\b\d{1,3}\b", lambda m: radio.fa_number(int(m[0]))
+                      if int(m[0]) < 200 else m[0], heard)
+    target = re.findall(r"[\w\u200cَُِّْ]+", expanded)
     aligns = SequenceMatcher(
         None, list(map(plain, source)), list(map(plain, target)), autojunk=False
     )
@@ -185,10 +189,23 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
 
 def paused_introduction(station: str, hour: str) -> str:
     here = station + ("ست" if station.endswith("ا") else " است")
-    return f"سلام، اینجا {here}. خبرهای ساعت، {mark_hour(hour)}، به وقت آتلانتا."
+    return f"سلام، اینجا {here}. خبرهای ساعتِ {mark_hour(hour)} به وقتِ آتلانتا."
 
 
-def variants(text: str) -> list[str]:
+def variants(text: str, *, ravi_voice: bool = False) -> list[str]:
+    options = _variants(text)
+    if not ravi_voice:
+        return options
+    # Retain the links on *every* retry. Joining short clauses gives Pokka
+    # another reading without changing the words or the alert's instructions.
+    options = [ravi.reading(x) for x in options]
+    first = options[0]
+    options.extend((first.replace(". ", "، "), first.replace("، ", " "),
+                    first.rstrip(".") + "!"))
+    return list(dict.fromkeys(options))
+
+
+def _variants(text: str) -> list[str]:
     """Retry with different pauses, vowel marks or equivalent time wording."""
     if "درجهٔ فارنهایت است." in text:
         # Keep both numbers intact. A different sentence ending also gives
@@ -332,6 +349,9 @@ def policy(s: Any) -> str:
     return digest(
         [
             SCHEMA,
+            *([s["radio_voice_fa"], s["radio_ravi_pitch_hz"], s["radio_ravi_pitch_ms"],
+               s["radio_ravi_periodicity"], s["radio_ravi_voiced"]]
+              if s["radio_voice_fa"] == "pokka-ravi" else []),
             s["radio_news_match"],
             s["radio_news_name_match"],
             persian_asr.profile(s),
@@ -403,7 +423,8 @@ class Reviewer:
             self.detail["checks"].append({"key": key, "cached": True, "score": evidence["score"]})
             return sf.read(audio, dtype="float32")
 
-        scripts = variants(text)[: self.s["radio_news_attempts"]]
+        is_ravi = self.s["radio_voice_fa"] == "pokka-ravi"
+        scripts = variants(text, ravi_voice=is_ravi)[: self.s["radio_news_attempts"]]
         for script in scripts:
             try:
                 sound, rate = bulletins.speak(self.p, script)
@@ -419,6 +440,11 @@ class Reviewer:
                 self.detail["review"].append({"text": script, "reason": "unreadable"})
                 continue
             report = inspect_audio(script, sound, rate, self.p, self.revision, self.listener)
+            if is_ravi and not report["reason"]:
+                pitch = ravi.sustained_pitch(sound, rate, self.s)
+                report["peak_median_hz"] = pitch
+                if pitch > self.s["radio_ravi_pitch_hz"]:
+                    report["reason"] = "pitch"
             if not report["reason"]:
                 tmp = audio.with_suffix(".part")
                 sf.write(tmp, sound, rate, format="FLAC", subtype="PCM_24")

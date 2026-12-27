@@ -97,7 +97,7 @@ def test_suspect_stories_are_retried_then_replaced_without_waiting_for_approval(
 def test_alternate_readings_preserve_edition_and_event_time():
     text = "سلام. از رادیو دورنا، اخبار ساعت ده به وقت آتلانتا رو می‌شنوید."
     trials = news_quality.variants(text)
-    assert len(trials) == 3 and "ساعت، دَه" in trials[1]
+    assert len(trials) == 3 and "ساعتِ دَه به وقتِ آتلانتا" in trials[1]
     for original in (text, STORY.replace("دو", "نه و ربع"), STORY.replace("دو", "نه و نیم")):
         trials = news_quality.variants(original)
         assert len(trials) == 3
@@ -304,7 +304,7 @@ def test_ravi_failed_render_retries_only_reviewed_variants(service, monkeypatch,
     detail = {}
     reviewer = news_quality.Reviewer(presenter, detail)
     assert reviewer.take(STORY) is not None
-    assert attempts == news_quality.variants(STORY)[:2]
+    assert attempts == news_quality.variants(STORY, ravi_voice=True)[:2]
     assert checked == attempts[1:]
     assert detail["review"][0]["reason"] == "unreadable"
     assert any(getattr(row, "fallback", False) for row in caplog.records)

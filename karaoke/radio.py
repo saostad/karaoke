@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from . import occasions
+from . import occasions, ravi
 from .config import FIELDS_BY_KEY
 from .lyrics import normalize_for_alignment
 from .occasions import YALDA
@@ -291,21 +291,31 @@ def general(lang: str, settings: Any) -> dict[str, Any]:
                 "night": f"سلام، شب شما به خیر. اینجا {st} است. "
                          "امیدوارم فردا روز خوبی داشته باشید.",
             }
+
+        def spoken(text: str, *, clock: bool = False) -> str:
+            if settings["radio_voice_fa"] != "pokka-ravi":
+                return text
+            return ravi.clock(text) if clock else ravi.reading(text)
+
         return {
             "ident": ident,
             "hello": hello,
             "next": ["حالا با هم به آهنگ بعدی گوش می‌کنیم.",
                      "ببینیم این ترانه، شما را یاد چه خاطره‌ای می‌اندازد."],
             "occasions": occasions.messages(lang, st) if settings["radio_occasions"] else {},
-            "time": {f"{h}:{m:02}": presenter_time(lang, h, m) for h, m in times},
+            "time": {f"{h}:{m:02}": spoken(presenter_time(lang, h, m), clock=True)
+                     for h, m in times},
             "sky": {"clear-day": "هوای بیرون آفتابی است.", "clear-night": "آسمان امشب صاف است.",
                     "partly": "هوا کمی ابری است.", "cloudy": "هوا ابری است.",
                     "fog": "هوا مه‌آلود است.", "rain": "هوا بارانی است.",
                     "snow": "هوا برفی است.", "thunder": "هوا توفانی است، با رعد و برق."},
-            "fahrenheit": {str(n): f"دمای هوا حدود {('منفی ' if n < 0 else '')}{fa_number(abs(n))} "
-                                  "درجهٔ فارنهایت است." for n in TEMPERATURES},
-            "temp": {str(n): f"دما حدود {fa_number(abs(n))} درجه{' زیر صفر' if n < 0 else ''} است."
-                     for n in TEMPERATURES},
+            "fahrenheit": {
+                str(n): spoken(f"دمای هوا حدود {('منفی ' if n < 0 else '')}{fa_number(abs(n))} "
+                               "درجهٔ فارنهایت است.") for n in TEMPERATURES},
+            "temp": {
+                str(n): spoken(f"دما حدود {fa_number(abs(n))} درجه"
+                               f"{' زیر صفر' if n < 0 else ''} است.")
+                for n in TEMPERATURES},
         }
     return {
         "ident": [f"You're listening to {st}.", f"This is {st}. Music, twenty-four hours a day.",

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, news_quality, radio, weather_alerts
+from . import georgia, news_quality, radio, ravi, weather_alerts
 
 if TYPE_CHECKING:
     from .service import Service
@@ -208,6 +208,8 @@ def introduction(at: datetime, station: str, *, voice: str = "") -> str:
 
 
 def speak(p: radio.Presenter, text: str) -> tuple[np.ndarray, int]:
+    if p.svc.settings["radio_voice_fa"] == "pokka-ravi":
+        text = ravi.reading(text)
     line = radio.Line("fa", text)
     raw = p.voice(line, p.svc.settings)
     sound, rate = sf.read(io.BytesIO(raw), dtype="float32")
