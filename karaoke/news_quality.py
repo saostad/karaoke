@@ -24,7 +24,7 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 7
+SCHEMA = 8
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
@@ -122,8 +122,8 @@ def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]
         words = re.findall(r"[\wَُِْ]+", heard.replace("ي", "ی").replace("\u200c", ""))
         if not any(re.fullmatch("فارِ?نْ?هایْ?ت", word) for word in words):
             return True
-    source = re.findall(r"[\w\u200cَُِْ]+", text)
-    target = re.findall(r"[\w\u200cَُِْ]+", heard)
+    source = re.findall(r"[\w\u200cَُِّْ]+", text)
+    target = re.findall(r"[\w\u200cَُِّْ]+", heard)
     aligns = SequenceMatcher(
         None, list(map(plain, source)), list(map(plain, target)), autojunk=False
     )

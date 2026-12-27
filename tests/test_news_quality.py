@@ -270,3 +270,12 @@ def test_news_variants_keep_the_ezafe_on_weather_and_culture():
         (bulletins.CULTURE, "برنامه‌های فرهنگیِ جورجیا"),
     ]:
         assert all(phrase in v for v in news_quality.variants(text))
+
+
+def test_shadda_keeps_singer_credit_whole_and_preserves_vowel_checks():
+    phrase = "از اِبّی"
+    phones = ["az", "ebi"]
+    assert not news_quality.vowel_conflict(phrase, "از ابی", phones, phones)
+    assert not news_quality.vowel_conflict("از اِبی", phrase, phones, phones)
+    assert news_quality.vowel_conflict(phrase, "از اَبی", phones, ["az", "abi"])
+    assert news_quality.vowel_conflict(phrase, "از", phones, ["az"])
