@@ -996,6 +996,10 @@ class VoiceError(Exception):
     """The presenter can't speak now; the message is for the user."""
 
 
+class SynthesisFailed(VoiceError):
+    """The engine could not produce audio. A different phrasing may succeed."""
+
+
 class Refused(Exception):
     """This sentence can't be spoken; others can."""
 
@@ -1040,7 +1044,10 @@ def speak(line: Line, settings: Any) -> bytes:
             return resp.read()
     except urllib.error.HTTPError as exc:
         try:
-            said = str(json.loads(exc.read())["error"]["message"])
+            error = json.loads(exc.read())["error"]
+            said = str(error["message"])
+            if exc.code == 500 and error.get("kind") == "synthesis_failed":
+                raise SynthesisFailed("Smart Voices could not produce this recording.") from exc
         except (ValueError, KeyError, TypeError, OSError):
             said = f"error {exc.code}"
         if exc.code == 422:

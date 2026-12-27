@@ -1658,3 +1658,24 @@ def test_recital_plays_after_matching_song_in_place_of_recap_and_only_once():
     """, station=RADIO)
     assert result == [["verse", "b-next"], ["fact", "b-next"],
                       ["a-out", "b-next"], ["b-out", "a-next"]]
+
+
+@pytest.mark.parametrize("status,kind,synthesis", [
+    (500, "synthesis_failed", True),
+    (500, "pronunciations_invalid", False),
+    (503, "synthesis_failed", False),
+])
+def test_only_render_failures_allow_rephrasing(service, monkeypatch, status, kind, synthesis):
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    def respond(req, **kwargs):
+        data = json.dumps({"error": {"kind": kind, "message": "Cannot speak"}}).encode()
+        raise urllib.error.HTTPError(req.full_url, status, "error", {}, io.BytesIO(data))
+
+    monkeypatch.setattr(urllib.request, "urlopen", respond)
+    with pytest.raises(radio.VoiceError) as exc:
+        radio.speak(radio.Line("fa", "خبرهای ساعت دو"), service.settings)
+    assert isinstance(exc.value, radio.SynthesisFailed) is synthesis

@@ -199,9 +199,11 @@ def status(svc: Service, *, include_review: bool = False) -> dict[str, Any] | No
     return result
 
 
-def introduction(at: datetime, station: str) -> str:
+def introduction(at: datetime, station: str, *, voice: str = "") -> str:
     """Announce the Atlanta edition, even when recorded ahead of the slot."""
     edition = radio.fa_time(at.hour % 12 or 12, at.minute).removesuffix(" است.")
+    if voice == "pokka-ravi":
+        return news_quality.paused_introduction(station, edition.removeprefix("ساعت "))
     return f"سلام. از {station}، اخبار {edition} به وقت آتلانتا رو می‌شنوید."
 
 
@@ -371,7 +373,7 @@ def produce(
             )
             update("empty")
             return
-        hello = introduction(at, radio.station("fa", s))
+        hello = introduction(at, radio.station("fa", s), voice=s["radio_voice_fa"])
         bye = "این بود خبرهای این ساعتِ جورجیا. برمی‌گردیم به موسیقی."
         details.update(opening=hello, closing=bye)
         update("speaking")

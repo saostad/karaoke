@@ -279,3 +279,39 @@ def test_shadda_keeps_singer_credit_whole_and_preserves_vowel_checks():
     assert not news_quality.vowel_conflict("از اِبی", phrase, phones, phones)
     assert news_quality.vowel_conflict(phrase, "از اَبی", phones, ["az", "abi"])
     assert news_quality.vowel_conflict(phrase, "از", phones, ["az"])
+
+
+def test_ravi_failed_render_retries_only_reviewed_variants(service, monkeypatch, caplog):
+    service.settings.update({"radio_voice_fa": "pokka-ravi", "radio_news_attempts": 2})
+    presenter = radio.Presenter(service)
+    presenter.revision = lambda _: ("a" * 64, "test")
+    attempts = []
+
+    def render(_, text):
+        attempts.append(text)
+        if len(attempts) == 1:
+            raise radio.SynthesisFailed("Failed to render")
+        return np.ones(50) * 0.1, 24000
+
+    monkeypatch.setattr(bulletins, "speak", render)
+    checked = []
+
+    def inspect(text, *args):
+        checked.append(text)
+        return {"reason": "", "score": 100, "heard": text, "phones": ["ok"]}
+
+    monkeypatch.setattr(news_quality, "inspect_audio", inspect)
+    detail = {}
+    reviewer = news_quality.Reviewer(presenter, detail)
+    assert reviewer.take(STORY) is not None
+    assert attempts == news_quality.variants(STORY)[:2]
+    assert checked == attempts[1:]
+    assert detail["review"][0]["reason"] == "unreadable"
+    assert any(getattr(row, "fallback", False) for row in caplog.records)
+
+    def unreachable(*args):
+        raise radio.VoiceError("Service unreachable")
+
+    monkeypatch.setattr(bulletins, "speak", unreachable)
+    with pytest.raises(radio.VoiceError, match="Service unreachable"):
+        reviewer.take("خبر دیگری از آتلانتا.")

@@ -547,3 +547,15 @@ def test_rebuild_cached_celsius_bulletin_only(service):
 
     assert not usable("دما پانزده درجهٔ سانتی‌گراد است.")
     assert usable("دما پنجاه و نه درجهٔ فارنهایت است.")
+
+
+@pytest.mark.parametrize("hour", range(1, 13))
+def test_ravi_uses_reviewed_hourly_greeting_with_the_local_station(hour):
+    from karaoke import news_quality
+    at = datetime(2026, 12, 21, hour, 0, tzinfo=g.ATL)
+    original = b.introduction(at, "رادیو من")
+    greeting = b.introduction(at, "رادیو من", voice="pokka-ravi")
+    assert greeting == news_quality.variants(original)[1]
+    assert news_quality.time_words(greeting) == news_quality.time_words(original)
+    assert "رادیو من" in greeting
+    assert b.introduction(at, "رادیو من", voice="mana-dariush") == original

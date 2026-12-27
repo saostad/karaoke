@@ -183,6 +183,11 @@ def compare(text: str, heard: str, expected: list[str], actual: list[str], s: An
     return {"reason": reason, "score": round(score, 1), "heard": heard, "phones": expected}
 
 
+def paused_introduction(station: str, hour: str) -> str:
+    here = station + ("ست" if station.endswith("ا") else " است")
+    return f"سلام، اینجا {here}. خبرهای ساعت، {mark_hour(hour)}، به وقت آتلانتا."
+
+
 def variants(text: str) -> list[str]:
     """Retry with different pauses, vowel marks or equivalent time wording."""
     if "درجهٔ فارنهایت است." in text:
@@ -206,9 +211,8 @@ def variants(text: str) -> list[str]:
     intro = re.fullmatch(r"سلام[.] از (.+?)، اخبار ساعت (.+?) به وقت آتلانتا رو می‌شنوید[.]", text)
     if intro:
         station, hour = intro.groups()
+        paused = paused_introduction(station, hour)
         hour = mark_hour(hour)
-        here = station + ("ست" if station.endswith("ا") else " است")
-        paused = f"سلام، اینجا {here}. خبرهای ساعت، {hour}، به وقت آتلانتا."
         fluent = f"سلام. از {station}، اخبار ساعت، {hour} به وقت آتلانتا رو می‌شنوید."
     else:
         paused = re.sub(r"ساعتِ (نه|ده)\b", lambda m: "ساعتِ " + mark_hour(m[1]), paused)
@@ -399,9 +403,17 @@ class Reviewer:
             self.detail["checks"].append({"key": key, "cached": True, "score": evidence["score"]})
             return sf.read(audio, dtype="float32")
 
-        for script in variants(text)[: self.s["radio_news_attempts"]]:
+        scripts = variants(text)[: self.s["radio_news_attempts"]]
+        for script in scripts:
             try:
                 sound, rate = bulletins.speak(self.p, script)
+            except radio.SynthesisFailed:
+                if self.s["radio_voice_fa"] != "pokka-ravi" or script == scripts[-1]:
+                    raise
+                log.error("Ravi synthesis failed, reviewing an alternate reading",
+                          extra={"recording": key, "fallback": True})
+                self.detail["review"].append({"text": script, "reason": "unreadable"})
+                continue
             except radio.Refused:
                 log.error("News voice refused a line", extra={"recording": key, "fallback": True})
                 self.detail["review"].append({"text": script, "reason": "unreadable"})
