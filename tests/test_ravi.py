@@ -23,7 +23,9 @@ def test_linked_hours_and_weather_are_unambiguous():
 
 
 @pytest.mark.parametrize("text,reading", [
-    ("ساعت دوِ بعدازظهر", "ساعتِ دو بعد از ظهر"),
+    ("ساعت دوِ بعدازظهر", "ساعتِ دو بَعد از ظهر"),
+    ("ساعت دو بعد از ظهر", "ساعتِ دو بَعد از ظهر"),
+    ("ساعت دو و نیمِ بعدازظهر", "ساعتِ دو و نیمِ بعد از ظهر"),
     ("ساعت نه و ربعِ شب", "ساعتِ نُه و ربعِ شب"),
     ("ساعت پنجِ صبحِ یکشنبه", "ساعتِ پنجِ صبحِ یکشنبه"),
     ("ساعت نهِ شب", "ساعتِ نُهِ شب"),
@@ -31,6 +33,7 @@ def test_linked_hours_and_weather_are_unambiguous():
 ])
 def test_edition_and_daypart(text, reading):
     assert ravi.reading(text) == reading
+    assert ravi.reading(reading) == reading
     assert quality.time_words(text) == quality.time_words(reading)
     assert all("ساعتِ " in t and "ساعت،" not in t and "دوِ " not in t
                for t in quality.variants(text, ravi_voice=True))

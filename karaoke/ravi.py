@@ -18,6 +18,8 @@ def reading(text: str) -> str:
     """Bind the hour to ساعت and keep warning advice in the same performance."""
     text = _CLOCK.sub("ساعتِ ", text)
     text = text.replace("ساعتِ دوِ ", "ساعتِ دو ").replace("بعدازظهر", "بعد از ظهر")
+    # Mark the first vowel of the daypart so دو does not pick up an extra glide.
+    text = text.replace("ساعتِ دو بعد از ظهر", "ساعتِ دو بَعد از ظهر")
     text = re.sub(r"ساعتِ نه(?!\w)", "ساعتِ نُه", text)
     text = re.sub(r"ساعتِ ده(?!\w)", "ساعتِ دَه", text)
     text = re.sub(r"(?<!\w)نه(?= و (?:نیم|ربع)\b)", "نُه", text)
