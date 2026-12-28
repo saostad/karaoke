@@ -38,8 +38,10 @@ def cases(s: Any) -> dict[str, radio.Line]:
     if s["radio_language"] == radio.ENGLISH:
         s = s.all() | {"radio_language": radio.PERSIAN}
     # Fixed fixture IDs select the same introduction variants as the on-air songs.
-    for label, sid, title, artist in (("ebi", "5", "پیچک", "ابی"),
-                                       ("siavash", "2", "نقاب", "سیاوش قمیشی")):
+    samples = [("ebi", "5", "پیچک", "ابی"), ("siavash", "2", "نقاب", "سیاوش قمیشی")]
+    if s["radio_voice_fa"] == "pokka-ravi":
+        samples.append(("moein", "5", "رویا", "Moein"))
+    for label, sid, title, artist in samples:
         song = {"id": sid, "title": title, "artist": artist}
         intro = radio.song_lines(song, "fa", s, names).get("next")
         if not intro or intro.lang != "fa":

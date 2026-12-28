@@ -418,19 +418,25 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
     pick = int(hashlib.md5(song["id"].encode()).hexdigest(), 16)
     artist = who if lang == "fa" else ""
     if lang == "fa":
-        if settings["radio_voice_fa"] == "pokka-ravi":
+        is_ravi = settings["radio_voice_fa"] == "pokka-ravi"
+        if is_ravi:
             # Only mark the credit, leaving titles and the original artist hint intact.
-            marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی", "مهستی": "مَهَسْتی"}
+            marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی", "مهستی": "مَهَسْتی",
+                      "معین": "مُعِین"}
             who = " و ".join(marked.get(name, name) for name in who.split(" و "))
-        previous = [f"این «{what}» بود، با صدای {who}.", f"«{what}» را شنیدید، از {who}."] \
+        # Ravi can pause at the opening guillemet and lose the linking vowel.
+        title = f"ترانه‌ی {what}" if is_ravi else f"ترانهٔ «{what}»"
+        moein = is_ravi and "معین" in artist.split(" و ")
+        credit = f"با صدایِ {who}" if moein else f"با صدای {who}"
+        previous = [f"این «{what}» بود، {credit}.", f"«{what}» را شنیدید، از {who}."] \
             if what else [f"این آهنگ از {who} بود.", f"از {who} شنیدید."]
         upcoming = [
-            f"در ادامه، با صدای {who}، ترانهٔ «{what}» را می‌شنویم.",
-            f"حالا، ترانهٔ «{what}» را با صدای {who} می‌شنویم.",
-            f"از {who}، ترانهٔ «{what}» را برایتان انتخاب کردیم.",
-            f"این بار، به ترانهٔ «{what}» با صدای {who} گوش می‌کنیم.",
+            f"در ادامه، {credit}، {title} را می‌شنویم.",
+            f"حالا، {title} را {credit} می‌شنویم.",
+            f"از {who}، {title} را برایتان انتخاب کردیم.",
+            f"این بار، به {title} {credit} گوش می‌کنیم.",
         ] if what else [
-            f"آهنگ بعدی را با صدای {who} می‌شنویم.",
+            f"آهنگ بعدی را {credit} می‌شنویم.",
             f"در ادامه، با هم به ترانه‌ای از {who} گوش می‌کنیم.",
             f"این بار، آهنگی از {who} برایتان انتخاب کردیم.",
         ]
@@ -1031,7 +1037,10 @@ def pronunciation(settings: Any) -> tuple[str, str]:
 
 
 def presenter_text(line: Line, settings: Any, echo: int) -> str:
-    """Only the optional word echo needs Pocket's isolated recording of Dorna."""
+    """Voice-specific cues. Keep the singer's spelling in the script and artist hint."""
+    if line.lang == "fa" and line.artist and settings["radio_voice_fa"] == "pokka-ravi":
+        # Ravi can still say مُعَیَّن with vowel marks. The hamza separates mo and in.
+        return line.text.replace("مُعِین", "مُئین")
     if echo and line.lang == "fa" and settings["radio_voice_fa"] == "pocket-v2":
         return re.sub(r"(?<!\w)رادیو\s+(?=دُ?و?رْ?نا(?!\w))", "رادیو، ", line.text)
     return line.text

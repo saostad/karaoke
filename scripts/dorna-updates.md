@@ -76,11 +76,15 @@ For future fixes, add one example per line in **Extra Persian test sentences**.
 
 The presenter checks the real Smart Voices output on startup and on changes to
 the engine revision, speech settings, scripts or references. The check covers
-the greetings, station IDs, opening, two artist introductions, a Georgia sentence
-and the extra examples. It compares decoded audio before mixing. Use it with
-a reproducible or cached voice. Any difference, including an intentional change
-in pace, requires review. This detects changes to the examples. It cannot judge
-a new sentence or decide which pronunciation is correct.
+the greetings, station IDs, opening, artist introductions, a Georgia sentence
+and the extra examples. Ravi also checks Moein’s “Roya” at the introduction speed.
+The check compares decoded audio before mixing. Use a reproducible or cached
+voice. Any difference, including an intentional change in pace, requires review.
+
+Use Dictate to check the singer and the link between «ترانه‌ی» and the title.
+Check the pause in the audio too. Persian transcripts can spell different
+pronunciations of «معین» identically. The reference check detects changes to
+the examples. It cannot judge a new sentence or decide which pronunciation is correct.
 
 A mismatch pauses new presenter recordings, including news and listener
 introductions, and saves a private preview set. The presenter status lists

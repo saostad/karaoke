@@ -98,15 +98,50 @@ def test_ravi_marks_mahasti_in_credits_and_stories_without_renaming_the_artist(q
     single = plan.songs["12fb8314ee"]
     for role in ("next", "out"):
         line = plan.clips[single[role]]
-        assert "«هوسباز»" in line.text and "مَهَسْتی" in line.text
+        assert "هوسباز" in line.text and "مَهَسْتی" in line.text
         assert line.artist == "مهستی"
         duet = plan.clips[plan.songs["duet"][role]]
-        assert "«مهستی و من»" in duet.text and "مَهَسْتی و اِبّی" in duet.text
+        assert "مهستی و من" in duet.text and "مَهَسْتی و اِبّی" in duet.text
     assert single["stories"]
     for story in single["stories"]:
         line = plan.clips[story["clip"]]
         assert "مَهَسْتی" in line.text and "مهستی" not in line.text
         assert line.artist == "مهستی"
+
+
+def test_ravi_links_the_title_and_marks_moein_without_changing_the_metadata(quick):
+    quick.settings.update({"radio_voice_fa": "pokka-ravi", "radio_story_chance": 100})
+    add(quick, "6debe4a1bc", "رویا", "Moein")
+    plan = radio.plan(quick)
+    song = plan.songs["6debe4a1bc"]
+    intro, recap = (plan.clips[song[slot]] for slot in ("next", "out"))
+    assert intro.text == "حالا، ترانه‌ی رویا را با صدایِ مُعِین می‌شنویم."
+    assert recap.text == "«رویا» را شنیدید، از مُعِین."
+    assert intro.artist == recap.artist == "معین"
+    assert radio.presenter_text(intro, quick.settings, 0) == (
+        "حالا، ترانه‌ی رویا را با صدایِ مُئین می‌شنویم.")
+    assert "از مُئین" in radio.presenter_text(recap, quick.settings, 0)
+    ordinary = radio.Line("fa", "زمان معین است.")
+    assert radio.presenter_text(ordinary, quick.settings, 0) == ordinary.text
+    assert song["stories"]
+    assert all("مُعِین" in plan.clips[i["clip"]].text for i in song["stories"])
+
+    names = radio.persian_names(quick.settings)
+    variants = set()
+    for i in range(20):
+        track = {"id": str(i), "title": "Royaa | معین - رویا", "artist": "Moein"}
+        line = radio.song_lines(track, "fa", quick.settings, names)["next"]
+        assert "ترانه‌ی رویا" in line.text and "مُعِین" in line.text
+        variants.add(line.text)
+    assert len(variants) == 4
+    duet = {"id": "test", "artist": "Moein & Siavash Ghomayshi", "title": "معین و من"}
+    for line in radio.song_lines(duet, "fa", quick.settings, names).values():
+        assert "مُعِین و سیاوش قُمیشی" in line.text and "معین و من" in line.text
+        assert line.artist == "معین و سیاوش قمیشی"
+    quick.settings.update({"radio_voice_fa": "mana-dariush"})
+    assert radio.presenter_text(intro, quick.settings, 0) == intro.text
+    assert "ترانهٔ «رویا» را با صدای معین" in radio.song_lines(
+        quick.db.song("6debe4a1bc"), "fa", quick.settings, names)["next"].text
 
 
 def test_your_own_spelling_of_a_singer(service):

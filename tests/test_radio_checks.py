@@ -175,6 +175,8 @@ def test_ravi_uses_its_rehearsed_station_scripts_and_artist_readings(service):
     assert "رادیو فردا" in revised["morning"].text
     assert "اِبّی" in revised["ebi"].text and revised["ebi"].artist == "ابی"
     assert "قُمیشی" in revised["siavash"].text and revised["siavash"].artist == "سیاوش قمیشی"
+    assert revised["moein"].text == "حالا، ترانه‌ی رویا را با صدایِ مُعِین می‌شنویم."
+    assert revised["moein"].artist == "معین" and "moein" not in original
     assert radio.general("en", s) == english
     assert revised["georgia"] == original["georgia"]
     song = {"artist": "ابی", "title": "ابی و من", "id": "5"}
