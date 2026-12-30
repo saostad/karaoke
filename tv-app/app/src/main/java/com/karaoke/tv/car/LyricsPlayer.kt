@@ -80,7 +80,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
     private var lyricsFor: String? = null
     private var lyrics: Lyrics? = null
     private var loading = false
-    private var skipIntro = false // the song just started: start it near the singing once the lyrics are here
+    private val reads = mutableMapOf<Pair<String, LyricRules>, MutableList<(Lyrics?) -> Unit>>()
     private var requested: Shown? = null
     private var shown: Shown? = null
     private var art: ByteArray? = null
@@ -126,10 +126,7 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 leaveList()
-                skipIntro = reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
-                    (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || exo.currentPosition == 0L)
                 update()
-                skipTheIntro()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -142,9 +139,6 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
             ) {
-                // Don't override a listener's seek while the lyrics are still downloading.
-                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
-                    oldPosition.mediaItemIndex == newPosition.mediaItemIndex) skipIntro = false
                 update()
             }
         })
@@ -175,38 +169,47 @@ class LyricsPlayer(private val exo: ExoPlayer, private val songOf: (String) -> J
         return super.handleSetPlayWhenReady(playWhenReady)
     }
 
-    /** As on the other screens: start a little before the singing (Skip the intro). */
-    private fun skipTheIntro() {
-        val l = lyrics ?: return
-        if (!skipIntro) return
-        skipIntro = false
-        val start = l.startMs()
-        if (start > exo.currentPosition) exo.seekTo(start)
+    /** Called on the main thread for a source Media3 is about to buffer. Never seek
+     * on lyric arrival: audio from the beginning could already be in both sinks. */
+    fun prepareStart(id: String, ready: (Long) -> Unit) {
+        val currentRules = rules()
+        if (!currentRules.skipIntro) return ready(0L)
+        read(id, currentRules) { ready(it?.startMs() ?: 0L) }
     }
 
-    private fun load(id: String?) {
-        lyricsFor = id
-        lyrics = null
-        loading = id != null
-        if (id == null || io.isShutdown) { loading = false; return }
-        val currentRules = rules()
+    /** A first song can need its cue and its screen at the same time. Share the read. */
+    private fun read(id: String, currentRules: LyricRules, ready: (Lyrics?) -> Unit) {
+        if (io.isShutdown) return
+        val key = id to currentRules
+        reads[key]?.let { it.add(ready); return }
+        reads[key] = mutableListOf(ready)
         io.execute {
             val got = try {
                 songOf(id)?.let { Lyrics.of(it, currentRules) }
             } catch (e: Exception) {
-                // Shown: the car shows the song's name and "♪" instead of the words.
-                Log.w(LOG, "fallback: the song plays without lyrics, they can't be read (song=$id, fallback=true)", e)
+                // The card shows "No lyrics for this song" and the song plays from the start.
+                Log.e(LOG, "Cannot read lyrics, using the full intro (song=$id, fallback=true)", e)
                 null
             }
             main.post {
-                if (lyricsFor != id) return@post
-                lyrics = got
-                loading = false
-                requested = null
-                shown = null
-                update()
-                skipTheIntro()
+                val waiting = reads.remove(key)
+                if (!io.isShutdown) waiting?.forEach { it(got) }
             }
+        }
+    }
+
+    private fun load(id: String) {
+        lyricsFor = id
+        lyrics = null
+        loading = id != CarRadio.OPENING_ID
+        if (!loading) return
+        read(id, rules()) { got ->
+            if (lyricsFor != id) return@read
+            lyrics = got
+            loading = false
+            requested = null
+            shown = null
+            update()
         }
     }
 

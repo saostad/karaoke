@@ -116,6 +116,18 @@ def test_the_player_gets_every_setting_it_reads():
     assert read <= set(web.PLAYER_SETTINGS), read - set(web.PLAYER_SETTINGS)
 
 
+def test_car_resumption_setting_published_without_listening_history(library):
+    key = "car_resume_radio"
+    assert library.settings[key] is False
+    before = web.library_mark(library)
+    with TestClient(create_app(library, start_pipeline=False)) as client:
+        response = client.put("/api/settings", json={key: True})
+        assert response.status_code == 200 and response.json()["values"][key] is True
+    assert web.library_mark(library) != before
+    assert Settings(library.settings.path)[key] is True
+    assert published(library)[1]["settings"][key] is True
+
+
 def test_car_layout_validated_persisted_and_published(library):
     import xml.etree.ElementTree as ET
 

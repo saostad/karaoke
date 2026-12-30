@@ -2,6 +2,7 @@ package com.karaoke.tv.car
 
 import android.content.Context
 import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -24,10 +25,12 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
+import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.FixedTrackSelection
 import androidx.media3.exoplayer.trackselection.TrackSelector
@@ -63,13 +66,52 @@ private class VoiceRenderer(context: Context, handler: Handler, listener: AudioR
     override fun getName() = "VoiceRenderer"
 }
 
+/** Resolve the cue during Media3's preparation of this song, including when it buffers
+ * ahead during the opening. Both stems start there. Unlike clipping the files, a window
+ * default keeps lyric/fade times, saved positions and explicit seeks on the original clock. */
+@OptIn(UnstableApi::class)
+private class SongSource(source: MediaSource, private val cue: (String, (Long) -> Unit) -> Unit) :
+    WrappingMediaSource(source) {
+    private var preparation: Handler? = null
+    private var startUs = 0L
+
+    override fun prepareSourceInternal() {
+        val playback = Handler(Looper.myLooper()!!)
+        preparation = playback
+        cue(mediaItem.mediaId) { ms ->
+            playback.post {
+                if (preparation !== playback) return@post
+                startUs = ms * 1000
+                prepareChildSource()
+            }
+        }
+    }
+
+    override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
+        val cueUs = startUs
+        if (cueUs == 0L) return refreshSourceInfo(newTimeline)
+        refreshSourceInfo(object : ForwardingTimeline(newTimeline) {
+            override fun getWindow(index: Int, window: Timeline.Window, projectionUs: Long): Timeline.Window {
+                super.getWindow(index, window, projectionUs)
+                window.defaultPositionUs = cueUs
+                return window
+            }
+        })
+    }
+
+    override fun releaseSourceInternal() {
+        preparation = null
+        super.releaseSourceInternal()
+    }
+}
+
 /**
  * The music (from the song's media item) and its voice next to it: files on the phone are read
  * as they are; songs on the website stream through [streamed] (the cache, [CarCache]).
  */
 @OptIn(UnstableApi::class)
 private class StemsSource(context: Context, private val voiceOf: (MediaItem) -> MediaItem?,
-                          streamed: DataSource.Factory) : MediaSource.Factory {
+                          streamed: DataSource.Factory, private val cue: (String, (Long) -> Unit) -> Unit) : MediaSource.Factory {
     private val files = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
     private val web = ProgressiveMediaSource.Factory(streamed)
 
@@ -80,8 +122,9 @@ private class StemsSource(context: Context, private val voiceOf: (MediaItem) -> 
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val music = source(mediaItem)
-        val voice = voiceOf(mediaItem) ?: return music
-        return MergingMediaSource(music, source(voice))
+        if (mediaItem.mediaId == CarRadio.OPENING_ID) return music
+        val voice = voiceOf(mediaItem)
+        return SongSource(if (voice == null) music else MergingMediaSource(music, source(voice)), cue)
     }
 
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider) = apply {
@@ -145,7 +188,8 @@ internal class StemResume {
 
 /** The player for the car: [player] plays a song's music and voice together. */
 @OptIn(UnstableApi::class)
-class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?, streamed: DataSource.Factory) {
+class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?, streamed: DataSource.Factory,
+            cue: (String, (Long) -> Unit) -> Unit) {
     private val voiceSink = SingerSink(DefaultAudioSink.Builder(context).build(), singer)
 
     val player: ExoPlayer = ExoPlayer.Builder(context, RenderersFactory { handler, _, audio, _, _ ->
@@ -153,7 +197,7 @@ class Stems(context: Context, singer: Float, voiceOf: (MediaItem) -> MediaItem?,
             MediaCodecAudioRenderer(context, MediaCodecSelector.DEFAULT, handler, audio, DefaultAudioSink.Builder(context).build()),
             VoiceRenderer(context, handler, audio, voiceSink),
         )
-    }).setMediaSourceFactory(StemsSource(context, voiceOf, streamed))
+    }).setMediaSourceFactory(StemsSource(context, voiceOf, streamed, cue))
         .setTrackSelector(StemsTracks())
         .setAudioAttributes(androidx.media3.common.AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)

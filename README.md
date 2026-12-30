@@ -871,6 +871,12 @@ By default, **Home** starts with **Quick play**. Its first cards are **Dorna Rad
 enabled), **DJ Mix**, **Surprise me** and **Shuffle all**. **Pick of the day** follows,
 then **Pick a singer** and the other categories. Radio also stays at the top of **Recents**.
 
+To return to Dorna Radio even after playing other songs, turn on **Settings → Android Auto →
+Resume radio when the car starts** on the home server. The phone keeps the radio song and
+position locally. The switch defaults to off, which keeps normal last-played behaviour.
+Enable **Start music automatically** in Android Auto on the phone. Android Auto decides
+when to ask Karaoke to play. The app waits for that request.
+
 Open **Settings → Android Auto → Home layout** on the home server. Drag a heading to move
 the entire section, drag a card to another position or section, or tap an item and then its
 destination. Drop a card on a heading to put it last in that section. **Reset** restores

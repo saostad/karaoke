@@ -57,7 +57,7 @@ PLAYER_SETTINGS = (
     "visual_strength", "visual_tv_fps", "visual_tv_width", "visual_width",
     "background_brightness", "search_lyrics_from", "song_list_refresh_seconds",
     "tv_songs_per_row", "open_player_when_ready", "autoplay_next", "autoplay_wait_seconds",
-    "dj_variety", "dj_artist_gap", "car_home_layout",
+    "dj_variety", "dj_artist_gap", "car_home_layout", "car_resume_radio",
     "radio_on", "radio_name", "radio_message_every", "radio_occasion_every", "radio_ident_every",
     "radio_time_every", "radio_weather_every", "radio_singer_volume", "radio_preload_seconds",
     "radio_music_level", "radio_chime", "radio_dialogue_every", "radio_story_chance",

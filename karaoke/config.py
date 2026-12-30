@@ -54,6 +54,10 @@ FIELDS: tuple[Field, ...] = (
           "A .txt or .lrc file with the same name is used as the lyrics.", group="Library"),
     Field("auto_process", "Process new songs automatically", True, "bool",
           "Start the pipeline as soon as a song is added.", group="Library"),
+    Field("car_resume_radio", "Resume radio when the car starts", False, "bool",
+          "When Android Auto requests playback, continue the last radio song even if you "
+          "played other music later. Enable Start music automatically in Android Auto.",
+          group="Android Auto"),
     # Stable slots, never personal playlist names, song IDs or listening history.
     Field("car_home_layout", "Home layout",
           "quick: action:radio action:dj action:surprise action:shuffle:all "

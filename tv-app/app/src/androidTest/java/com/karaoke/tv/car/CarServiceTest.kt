@@ -11,6 +11,7 @@ import android.os.HandlerThread
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaBrowser
 import androidx.media3.session.MediaConstants
 import androidx.media3.session.MediaLibraryService.LibraryParams
@@ -295,12 +296,13 @@ class CarServiceTest {
     }
 
     private fun startRadio(shorten: Boolean = false, scheduled: Boolean = false, fade: Boolean = false,
-                           preload: Int? = null, news: Boolean = false) {
+                           preload: Int? = null, news: Boolean = false, autoResume: Boolean = false,
+                           playFromDashboard: Boolean = false, opening: (() -> Unit)? = null) {
         val store = carStore(context)
         val site = "https://karaoke.example.com"
         store.setSite(site, JSONObject().put("skip_intro", false).put("radio_name", "Dorna Radio")
             .put("radio_talk_after", 0.2).put("radio_skip_intro", shorten).put("skip_intro_seconds", 1.0)
-            .putOpt("radio_preload_seconds", preload))
+            .putOpt("radio_preload_seconds", preload).put("car_resume_radio", autoResume))
         if (shorten) for (song in store.songs()) {
             File(song.dir, "song.json").writeText(lyrics(Triple(4.0, 5.0, "First word")).toString())
         }
@@ -334,10 +336,11 @@ class CarServiceTest {
         assertEquals(CarBrowse.ACTION_RADIO, tile.mediaId)
         assertEquals(tile.mediaId, children(CarBrowse.TAB_RECENTS).first().mediaId)
         assertEquals("Dorna Radio", tile.mediaMetadata.title.toString())
-        on { browser.setMediaItem(MediaItem.Builder().setMediaId(tile.mediaId).build()); browser.prepare(); browser.play() }
+        if (playFromDashboard) on { browser.play() }
+        else on { browser.setMediaItem(MediaItem.Builder().setMediaId(tile.mediaId).build()); browser.prepare(); browser.play() }
         if (scheduled) {
             awaitPlayer("the time-specific opening was missing") { isPlaying && currentMediaItem?.mediaId == CarRadio.OPENING_ID }
-            on { browser.seekToNext() }
+            if (opening != null) opening() else on { browser.seekToNext() }
         }
         awaitPlayer("radio did not start") { isPlaying && currentMediaItem?.mediaId in listOf("aa11", "bb22") }
     }
@@ -377,6 +380,75 @@ class CarServiceTest {
         awaitPlayer("the new song was missing from the live radio queue") {
             isPlaying && currentMediaItem?.mediaId == next &&
                 (currentMediaItemIndex + 1 until mediaItemCount).any { getMediaItemAt(it).mediaId == "dd44" }
+        }
+    }
+
+    @Test fun firstSongAfterOpeningStartsAtCueWithoutPlayingZeroThenSeeking() {
+        val transitions = LinkedBlockingQueue<Long>()
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                if (item?.mediaId in listOf("aa11", "bb22")) transitions.add(browser.currentPosition)
+            }
+        }
+        on { browser.addListener(listener) }
+        try {
+            startRadio(shorten = true, scheduled = true) { on { browser.seekTo(browser.duration - 500) } }
+            assertEquals("song must be prepared with its cue before playback", 3000L, on {
+                browser.currentTimeline.getWindow(browser.currentMediaItemIndex, Timeline.Window()).defaultPositionMs
+            })
+            val first = transitions.remove()
+            assertTrue("first position after the presenter was $first ms", first in 3000L..3500L)
+            assertTrue(on { browser.currentPosition >= 3000L })
+        } finally { on { browser.removeListener(listener) } }
+    }
+
+    @Test fun autoResumeKeepsRadioPositionEvenAfterAnExplicitLibrarySelection() {
+        startRadio(shorten = true, scheduled = true, autoResume = true)
+        val stationSong = on { browser.currentMediaItem!!.mediaId }
+        on { browser.seekTo(1100L); browser.pause() }
+        awaitPlayer("station did not pause") { !playWhenReady && currentPosition in 1100L..1400L }
+        val librarySong = MediaItem.Builder().setMediaId(CarBrowse.selection("short", "cc33")).build()
+        on { browser.setMediaItem(librarySong); browser.prepare(); browser.play() }
+        awaitPlayer("manual choice must win") {
+            isPlaying && currentMediaItem?.mediaId == "cc33" && mediaButtonPreferences.none { it.displayName == "Dorna Radio: On" }
+        }
+        on { browser.pause(); browser.stop(); browser.clearMediaItems() }
+        awaitPlayer("queue was not cleared") { currentMediaItem == null }
+        assertEquals(CarBrowse.ACTION_RADIO, children(CarBrowse.RECENT_ROOT).single().mediaId)
+        assertTrue("dashboard preview must stay silent", on { !browser.playWhenReady && browser.currentMediaItem == null })
+        on { browser.play() }
+        awaitPlayer("Play did not restore the radio song") {
+            isPlaying && currentMediaItem?.mediaId == stationSong && mediaButtonPreferences.any { it.displayName == "Dorna Radio: On" }
+        }
+        assertTrue("a saved position before the intro cue must win", on { browser.currentPosition in 1100L..2100L })
+    }
+
+    @Test fun disabledRadioPreferenceResumesTheLastOrdinarySong() {
+        startRadio(scheduled = true)
+        val song = MediaItem.Builder().setMediaId(CarBrowse.selection("short", "cc33")).build()
+        on { browser.setMediaItem(song); browser.prepare(); browser.play() }
+        awaitPlayer("library song did not start") { isPlaying && currentMediaItem?.mediaId == "cc33" }
+        on { browser.pause(); browser.stop(); browser.clearMediaItems() }
+        awaitPlayer("queue was not cleared") { currentMediaItem == null }
+        assertEquals("cc33", children(CarBrowse.RECENT_ROOT).single().mediaId)
+        on { browser.play() }
+        awaitPlayer("the radio replaced the user's last choice with the setting off") {
+            isPlaying && currentMediaItem?.mediaId == "cc33" && mediaButtonPreferences.none { it.displayName == "Dorna Radio: On" }
+        }
+    }
+
+    @Test fun disconnectDuringOpeningKeepsTheAnnouncedSongAndSkipsTheGreetingOnResume() {
+        val prefs = context.getSharedPreferences("car", Context.MODE_PRIVATE)
+        prefs.edit().putString("last_song", "cc33").putLong("last_pos_ms", 1500L).apply()
+        startRadio(shorten = true, scheduled = true, autoResume = true, playFromDashboard = true) {
+            val announced = on { browser.getMediaItemAt(1).mediaId }
+            on { browser.pause(); browser.stop(); browser.clearMediaItems() }
+            awaitPlayer("queue was not cleared") { currentMediaItem == null }
+            on { browser.play() }
+            awaitPlayer("expected the announced song") {
+                isPlaying && currentMediaItem?.mediaId == announced && currentMediaItemIndex == 0
+            }
+            assertTrue(on { browser.currentPosition >= 3000L })
         }
     }
 

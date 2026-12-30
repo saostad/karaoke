@@ -9142,6 +9142,20 @@ async function viewSettings(query = "") {
       <div class="help">${esc(f.help)} <span class="muted">Default: ${esc(String(f.default))}</span></div>
       <div class="ferr" id="e_${f.key}"></div></div>`).join("") + "</section>").join("")}
     <div class="row" style="margin:16px 0"><button class="primary" type="submit">Save settings</button></div></form>`;
+  const resume = document.getElementById("f_car_resume_radio");
+  if (resume) resume.onchange = async () => {
+    const checked = resume.checked;
+    resume.disabled = true;
+    try {
+      const result = await api("/api/settings", { method: "PUT", json: { car_resume_radio: checked }, keepalive: true });
+      if (result.values?.car_resume_radio !== checked) throw new Error("Radio setting was not saved.");
+      settingsCache = null;
+      toast("Radio setting saved", "ok");
+    } catch (e) {
+      resume.checked = !checked;
+      report(e, "Could not save radio resumption. Try again.");
+    } finally { resume.disabled = false; }
+  };
   const layout = schema.find(f => f.kind === "car_layout");
   const closeLayout = layout && mountCarLayout(document.getElementById("carLayout"), layout, values, {
     icon, esc, report,
@@ -9239,7 +9253,7 @@ async function viewSettings(query = "") {
     document.querySelectorAll(".ferr").forEach((e) => (e.textContent = ""));
     const out = {};
     for (const f of schema) {
-      if (f.kind === "car_layout") continue; // Drops are saved independently, including during a form edit.
+      if (f.kind === "car_layout" || f.key === "car_resume_radio") continue; // Saved independently.
       const el = document.getElementById(`f_${f.key}`);
       out[f.key] = f.kind === "bool" ? el.checked : f.kind === "choices" ? [...el.querySelectorAll("input:checked")].map((c) => c.value).join(", ") : f.kind === "int" || f.kind === "float" ? Number(el.value) : el.value;
     }
