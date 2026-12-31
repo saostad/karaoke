@@ -423,14 +423,17 @@ def song_lines(song: dict[str, Any], sung_in: str | None, settings: Any,
         if is_ravi:
             # Only mark the credit, leaving titles and the original artist hint intact.
             marked = {"ابی": "اِبّی", "سیاوش قمیشی": "سیاوش قُمیشی", "مهستی": "مَهَسْتی",
-                      "معین": "مُعِین"}
+                      "معین": "مُعِین", "بلک کتس": "گروهِ بْلَکْ کَتْسْ"}
             who = " و ".join(marked.get(name, name) for name in who.split(" و "))
         # Ravi can pause at the opening guillemet and lose the linking vowel.
         title = f"ترانه‌ی {what}" if is_ravi else f"ترانهٔ «{what}»"
-        moein = is_ravi and "معین" in artist.split(" و ")
-        credit = f"با صدایِ {who}" if moein else f"با صدای {who}"
+        link = is_ravi and any(n in {"معین", "بلک کتس"} for n in artist.split(" و "))
+        credit = f"با صدایِ {who}" if link else f"با صدای {who}"
         previous = [f"این «{what}» بود، {credit}.", f"«{what}» را شنیدید، از {who}."] \
             if what else [f"این آهنگ از {who} بود.", f"از {who} شنیدید."]
+        if is_ravi and artist == "بلک کتس" and not what:
+            # Short recaps can lose the final s or voice it before بود.
+            previous = [f"این ترانه از {who} بود."]
         upcoming = [
             f"در ادامه، {credit}، {title} را می‌شنویم.",
             f"حالا، {title} را {credit} می‌شنویم.",

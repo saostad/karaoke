@@ -144,6 +144,31 @@ def test_ravi_links_the_title_and_marks_moein_without_changing_the_metadata(quic
         quick.db.song("6debe4a1bc"), "fa", quick.settings, names)["next"].text
 
 
+def test_persian_new_year_greetings_end_the_phrase_on_no():
+    messages = occasions.messages("fa", "رادیو دورنا")
+    for key in ("new-year-eve-2", "new-year", "new-year-2", "nowruz-eve", "nowruz-3"):
+        assert "سالِ نُو مبارک" in messages[key]
+    assert "میلادی" in messages["new-year-eve-2"]
+    assert "میلادی" in messages["new-year"]
+
+
+def test_black_cats_is_one_band_in_the_intro_recap_and_story(quick):
+    quick.settings.update({"radio_voice_fa": "pokka-ravi", "radio_story_chance": 100})
+    add(quick, "cats", "Naz", "Black Cats")
+    plan = radio.plan(quick)
+    song = plan.songs["cats"]
+    assert plan.clips[song["out"]].text == "این ترانه از گروهِ بْلَکْ کَتْسْ بود."
+    assert song["stories"]
+    for key in (song["next"], song["out"], song["stories"][0]["clip"]):
+        line = plan.clips[key]
+        assert line.artist == "بلک کتس"
+        assert "گروهِ بْلَکْ کَتْسْ" in line.text
+    names = radio.persian_names(quick.settings)
+    track = {"id": "1", "artist": "بلک کتس", "title": "بلک کتس و من"}
+    for line in radio.song_lines(track, "fa", quick.settings, names).values():
+        assert "بلک کتس و من" in line.text and "گروهِ بْلَکْ کَتْسْ" in line.text
+
+
 def test_your_own_spelling_of_a_singer(service):
     service.settings.update({"radio_names": "Nobody Known = هیچ‌کس"})
     add(service, "a1", "یک آهنگ", "Nobody Known")
