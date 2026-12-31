@@ -1,17 +1,17 @@
 {
   "abi": 1,
-  "core": "f702287a4888ecd6b848d7b994c4de58b5ff1a6211f73e18874d658c885f0e98",
+  "core": "4bae1ba5c11a572b050cc3f1e81cde29039708667b3c5776c455ce7ef197558d",
   "files": {
     "artists.tsv": "b0074abe2b1530539a6bc5df81ee7b6799052dc57fc44146c1f1c6fcc06b3b21",
     "context.json": "6f4c956fec3468be267433e1c5e5460420aca5ba0adc4f404f41b898e65d8cba",
-    "libdorna.so": "36ebd0d7e82e988808300c5df5de8d32f5b7783afd50ac79650eeeaa33b1d384",
+    "libdorna.so": "bcd0f1a66d91520948feffa38555e564ecfc93644be69bc1032ef529ad9eb816",
     "marked.tsv": "e859468c59258cf4f2c4a49c36bff0b05ab9572bae8f7be81b32c74ea158c705",
     "models.json": "9a5bd05e9105662f73fb3a3d292dcec37b5a0265294cfd7921a228937e05d520",
     "phrases.tsv": "f66127bc33291533f1602fb7a87aff7ba67f8940bef8b107be818a4753cddceb",
     "speech.json": "e021a75d02c5dc187def0b61739a43ee37dc13ffbd8fbc3f51321b41c4acc343"
   },
-  "sha256": "cb98e4fdb7b16c3bc6b59c90a78b3f36b467bb3e92e40c0ae337f0aefe1ef4c5",
-  "source": "84f94521a851ad0321f0500f415333dfdc98b537",
+  "sha256": "d5cf16ef3ef908e3b706e56f50c69eb42856d671cd502393cf0d67a8d4bf7bdd",
+  "source": "46cb71404c84f782f1738ad03718d0bf2506cc6a",
   "speech": "1.0.5",
-  "tag": "v2.89.0"
+  "tag": "v2.90.0"
 }
