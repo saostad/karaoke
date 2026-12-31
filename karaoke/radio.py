@@ -22,6 +22,7 @@ import json
 import logging
 import re
 import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -525,6 +526,8 @@ def voice_of(lang: str, settings: Any) -> dict[str, str]:
 def clip_name(line: Line, settings: Any, revision: str = "", *, bed: int | None = None) -> str:
     what = [MADE, line.lang, line.text, voice_of(line.lang, settings),
             line.speed or settings["radio_speed"]]
+    if line.lang == "fa" and ravi.context_enabled(settings):
+        what.append("ravi-context-v1")
     if line.turns:
         what.extend([line.turns, settings["radio_cohost_fa"], settings["radio_dialogue_pause"]])
     if line.lang == "fa" and line.text == " ".join(YALDA):
@@ -1046,10 +1049,32 @@ def presenter_text(line: Line, settings: Any, echo: int) -> str:
     return line.text
 
 
+def contextual_prompt(text: str, settings: Any) -> str:
+    """Ask Smart Voices to mark the text. Its dry radio profile skips this reader pass."""
+    engine = Path("/Applications/Smart Voices.app/Contents/MacOS/smart-voices")
+    try:
+        result = subprocess.run(
+            [str(engine) if engine.is_file() else "smart-voices", "persian-phones", "--ravi"],
+            input=" ".join(text.splitlines()) + "\n", text=True, capture_output=True, check=True,
+            timeout=settings["radio_voice_timeout"])
+        data = json.loads(result.stdout)
+        written = data["written"]
+        if (not isinstance(written, str) or not written.strip()
+                or data["revision"] != pronunciation(settings)[0]):
+            raise ValueError("invalid Ravi prompt or revision")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as exc:
+        log.error("Ravi prompt unavailable", extra={"cause": type(exc).__name__})
+        raise VoiceError("Check that Smart Voices and its local Ravi reader are up to date "
+                         "and using the same Persian settings.") from exc
+    return ravi.radio_prompt(written)
+
+
 def speak(line: Line, settings: Any) -> bytes:
     """The sentence as a WAV file, from Smart Voices (its README: HTTP API)."""
     url = settings["radio_voice_url"].rstrip("/")
     text = presenter_text(line, settings, settings["radio_dorna_echo"])
+    if line.lang == "fa" and ravi.context_enabled(settings) and line.voice in ("", "pokka-ravi"):
+        text = contextual_prompt(text, settings)
     ask = {"text": text, "language": line.lang, "format": "wav", "input": "plain",
            "speed": line.speed or settings["radio_speed"], **voice_of(line.lang, settings)}
     if line.lang == "fa":
@@ -1313,8 +1338,50 @@ class Presenter:
         self._refused: set[str] = set()
         self._withheld: set[str] = set()
         self.echo_warning = False
+        self._retakes: set[str] = set()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def _record(self, line: Line, take: str) -> bytes:
+        """Long radio breaks can exceed Ravi's sentence budget. Keep the same words."""
+        try:
+            return self.voice(line, self.svc.settings)
+        except SynthesisFailed:
+            if line.lang != "fa" or not ravi.context_enabled(self.svc.settings):
+                raise
+            log.warning("Retrying Ravi recording in sentences",
+                        extra={"fallback": True, "take": take})
+            self._retakes.add(take)
+
+        import soundfile as sf
+
+        def alternate(sentence: str) -> bytes:
+            text = sentence.rstrip(".!") + ("." if sentence.endswith("!") else "!")
+            return self.voice(replace(line, text=text), self.svc.settings)
+
+        sentences = re.split(r"(?<=[.!؟?])\s+", line.text.strip())
+        if len(sentences) == 1:
+            return alternate(sentences[0])
+        parts = []
+        rate = None
+        for sentence in sentences:
+            try:
+                raw = self.voice(replace(line, text=sentence), self.svc.settings)
+            except SynthesisFailed:
+                log.warning("Retrying Ravi sentence with alternate punctuation",
+                            extra={"fallback": True, "take": take})
+                raw = alternate(sentence)
+            sound, hz = sf.read(io.BytesIO(raw), dtype="float32")
+            if rate is not None:
+                if hz != rate:
+                    raise VoiceError("Ravi sample rate changed. Check Smart Voices.")
+                pause = self.svc.settings["radio_news_pause"]
+                parts.append(np.zeros(round(rate * pause), dtype="float32"))
+            parts.append(sound)
+            rate = hz
+        result = io.BytesIO()
+        sf.write(result, np.concatenate(parts), rate, format="WAV", subtype="FLOAT")
+        return result.getvalue()
 
     def _take(self, line: Line, take: str) -> tuple[np.ndarray, int]:
         """Use one lossless source for every adjustment, including a return to 0 dB."""
@@ -1341,7 +1408,7 @@ class Presenter:
             for cohost, text in turns:
                 voice = self.svc.settings["radio_cohost_fa"].strip() if cohost else ""
                 part = replace(line, text=text, turns=(), voice=voice)
-                audio = self.voice(part, self.svc.settings)
+                audio = self._record(part, take)
                 raw, hz = sf.read(io.BytesIO(audio), dtype="float32")
                 if rate is not None and hz != rate:
                     raise VoiceError("Different sample rates. Check both voices in Smart Voices.")
@@ -1520,6 +1587,7 @@ class Presenter:
         adjusting = active_mix(self.svc) != mix
         have, total, spoken, error = made(self.svc), len(clips), 0, None
         self._withheld.intersection_update(batch.recitals)
+        self._retakes.intersection_update(batch.takes.values())
         if batch.recitals or batch.unmatched:
             try:
                 self.prepare_recitals(batch, have, mix, revision)
@@ -1533,7 +1601,7 @@ class Presenter:
             except Exception as exc:
                 log.error("Recital review unavailable; using regular breaks",
                           extra={"fallback": True, "cause": type(exc).__name__})
-                notice = "Recitals paused. Check Smart Voices and AvazNevis on the radio Mac."
+                notice = "Recitals paused. Check Smart Voices and Dictate on the radio Mac."
                 note_error = " ".join(filter(None, (note_error, notice)))
             spoken += sum((self.svc.radio_dir / k).is_file() for k in batch.recitals.keys() - have)
         for name, line in clips.items():
@@ -1639,7 +1707,7 @@ class Presenter:
         ready = len(made(self.svc) & clips.keys())
         self.status = {"state": "error" if error else "ready", "done": ready, "total": total,
                        "error": error, "last": error, "model": self.model,
-                       "checked_readings": len(self.guard.audio),
+                       "checked_readings": len(self.guard.audio), "retakes": len(self._retakes),
                        "echo_warning": self.echo_warning and bool(mix.echo),
                        "skipped": len(self._refused.intersection(clips))}
         self.svc.radio_mark = mark(self.svc)

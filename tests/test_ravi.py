@@ -165,3 +165,109 @@ def test_reject_mixed_sample_rates_at_the_stop(service, monkeypatch):
     monkeypatch.setattr(bulletins, "_speak_line", lambda *_: (np.ones(8), next(rates)))
     with pytest.raises(radio.VoiceError):
         bulletins.speak(radio.Presenter(service), "هشدار سیل صادر شده. از رودخانه دور بمانید.")
+
+
+def test_ravi_context_prepares_the_radio_prompt_and_invalidates_only_persian(service, monkeypatch):
+    import io
+    import json
+    import subprocess
+
+    s = service.settings
+    s.update({"radio_voice_fa": "pokka-ravi"})
+    fa = radio.Line("fa", "از خانه تا صبح", "معین")
+    en = radio.Line("en", "Good morning")
+    before = [radio.clip_name(line, s, "rev") for line in (fa, en)]
+    policy = quality.policy(s)
+    s.update({"radio_ravi_context": True})
+    assert radio.clip_name(fa, s, "rev") != before[0]
+    assert radio.clip_name(en, s, "rev") == before[1]
+    assert quality.policy(s) != policy
+    marker = "a" * 64
+    sent = []
+
+    def cli(cmd, **opts):
+        assert cmd[1:] == ["persian-phones", "--ravi"]
+        assert opts["input"] == fa.text + "\n" and opts["check"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(
+            {"written": "از خانه تا صُبح", "revision": marker}))
+
+    def request(req, timeout):
+        if isinstance(req, str):
+            assert req.endswith("/v1/persian/revision")
+            return io.BytesIO(json.dumps({"revision": "a" * 64, "model": "test"}).encode())
+        sent.append(json.loads(req.data))
+        return io.BytesIO(b"audio")
+
+    monkeypatch.setattr(subprocess, "run", cli)
+    monkeypatch.setattr(radio.urllib.request, "urlopen", request)
+    radio.speak(fa, s)
+    radio.speak(en, s)
+    assert sent[0]["text"] == "از خانه تا صُبح"
+    assert sent[0]["persianArtist"] == fa.artist and sent[0]["persianProfile"] == "radio"
+    assert sent[1]["text"] == en.text
+    marker = "b" * 64
+    with pytest.raises(radio.VoiceError, match="Smart Voices"):
+        radio.speak(fa, s)
+    assert len(sent) == 2
+
+
+def test_news_dictate_uses_word_times_and_rejects_the_wrong_recognizer(service, monkeypatch):
+    import json
+    import subprocess
+    from pathlib import Path
+
+    model = "avaznevis"
+
+    def transcribe(cmd, **opts):
+        assert cmd[1:] == ["transcribe", "--avaznevis", "--format", "json", "test.wav"]
+        assert opts["check"] and opts["timeout"] == service.settings["radio_voice_timeout"]
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({
+            "engine": model, "text": "صبحِ یکشنبه", "segments": [
+                {"words": [{"start": 0, "end": 0.7}, {"start": 1.9, "end": 2.6}]}]}))
+
+    monkeypatch.setattr(subprocess, "run", transcribe)
+    listener = quality.Listener(service)
+    got = listener.read(Path("test.wav"))
+    assert got["text"] == "صبحِ یکشنبه" and got["gap_ms"] == 1200
+    model = "unknown"
+    with pytest.raises(radio.VoiceError, match="Dictate"):
+        listener.read(Path("test.wav"))
+
+
+def test_ravi_preserves_broadcast_phrasing_and_clear_short_cues():
+    assert ravi.radio_prompt("عصر شما بخیر") == "عَصرِ شما بخیر"
+    assert ravi.radio_prompt("روزبه‌ی نعمت‌اللهی") == "روزبهِ نعمت‌اللهی"
+    assert ravi.radio_prompt("امیدوارم، امشب خوش بگذره.") == "امیدوارم امشب خوش بگذره."
+    assert ravi.radio_prompt("چیزی نمونده به یک و ربع.") == "چیزی نمونده به ساعتِ یک و ربع."
+    assert ravi.radio_prompt("هوا ابری است.") == "الان هوا ابری است."
+    marked = "به گزارشِ هواشناسی، از ساعتِ پنجِ صبحِ یکشنبه."
+    assert ravi.radio_prompt(marked) == marked
+
+
+def test_station_recovers_sentence_limit_without_repeating_words(service, caplog):
+    import io
+
+    import soundfile as sf
+
+    s = service.settings
+    s.update({"radio_voice_fa": "pokka-ravi", "radio_ravi_context": True})
+    spoken = []
+
+    def voice(line, settings):
+        spoken.append(line.text)
+        if line.text in ("سلام. خوش آمدید.", "سلام."):
+            raise radio.SynthesisFailed("sentence limit")
+        audio = io.BytesIO()
+        sf.write(audio, np.full(400, 0.2), 16000, format="WAV")
+        return audio.getvalue()
+
+    speaker = radio.Presenter(service, voice=voice)
+    data = speaker._record(radio.Line("fa", "سلام. خوش آمدید."), "test.mp3")
+    wave, hz = sf.read(io.BytesIO(data))
+    assert spoken == ["سلام. خوش آمدید.", "سلام.", "سلام!", "خوش آمدید."]
+    assert len(wave) == 800 + round(s["radio_news_pause"] * hz)
+    assert np.all(wave[400:-400] == 0)
+    assert "test.mp3" in speaker._retakes
+    assert any(getattr(r, "fallback", False) for r in caplog.records)
+    with pytest.raises(radio.SynthesisFailed):
+        speaker._record(radio.Line("en", "سلام."), "other.mp3")

@@ -5,9 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
-import select
 import subprocess
 import tempfile
 import time
@@ -24,7 +22,7 @@ from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
 # Cache format and grading rules. Bump if the evidence required for reuse changes.
-SCHEMA = 8
+SCHEMA = 9
 NAMES = (*georgia.VENUES.values(), "جورجیا", "آتلانتا", "اتنز", "دورنا")
 EVENT_NAMES = (
     *georgia.COMICS.values(), *georgia.ARTISTS.values(), *georgia.OPPONENTS.values(),
@@ -256,63 +254,36 @@ def mark_hour(hour: str) -> str:
 
 
 class Listener:
-    """Share one offline AvazNevis process for an edition. Only the WAV path goes in."""
+    """Dictate's AvazNevis CLI supplies Persian text and word times for the pause check."""
 
     def __init__(self, svc):
         self.svc = svc
-        self.proc = None
 
     def read(self, wav: Path) -> dict:
-        s = self.svc.settings
-        if self.proc is None:
-            python = self.svc.root / "runtime" / "ai-apple" / "bin" / "python"
-            if not python.is_file():
-                raise radio.VoiceError("Install Karaoke's Apple AI components.")
-            env = dict(
-                os.environ,
-                HF_HUB_OFFLINE="1",
-                PYTHONUTF8="1",
-                KARAOKE_DATA_DIR=str(self.svc.root),
-                PYTHONSAFEPATH="1",
-                PYTHONPATH=str(Path(__file__).resolve().parents[1]),
-                TOKENIZERS_PARALLELISM="false",
+        app = Path("/Applications/Dictate.app/Contents/MacOS/dictate")
+        try:
+            result = subprocess.run(
+                [str(app) if app.is_file() else "dictate", "transcribe", "--avaznevis",
+                 "--format", "json", str(wav)],
+                capture_output=True, text=True, check=True,
+                timeout=self.svc.settings["radio_voice_timeout"],
             )
-            self.proc = subprocess.Popen(
-                [python, "-m", "karaoke.persian_asr", "--stream"],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                env=env,
-                text=True,
-                encoding="utf-8",
-            )
-        proc = self.proc
-        proc.stdin.write(json.dumps(str(wav)) + "\n")
-        proc.stdin.flush()
-        if not select.select([proc.stdout], [], [], s["radio_voice_timeout"])[0]:
-            proc.kill()
-            raise radio.VoiceError("Local AvazNevis timed out while checking a news recording.")
-        line = proc.stdout.readline()
-        if not line:
-            raise radio.VoiceError("Check the local AvazNevis and AvaSanj models.")
-        result = json.loads(line)
-        if result["model"] != persian_asr.persian_singing.MODEL_ID or result[
-            "profile"
-        ] != persian_asr.profile(s):
-            raise radio.VoiceError("Persian recognition changed. Preparing news again.")
-        return result
+            data = json.loads(result.stdout)
+            words = [w for segment in data["segments"] for w in segment["words"]]
+            if (data["engine"] != "avaznevis" or not words
+                    or any(not (0 <= w["start"] <= w["end"] < float("inf")) for w in words)
+                    or not isinstance(data["text"], str) or not data["text"].strip()):
+                raise ValueError("invalid Dictate transcript")
+            gap = max((b["start"] - a["end"] for a, b in zip(words, words[1:], strict=False)),
+                      default=0)
+            return {"text": data["text"], "gap_ms": round(gap * 1000), "incomplete": False}
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
+                OverflowError) as exc:
+            log.error("Dictate Persian review failed", extra={"cause": type(exc).__name__})
+            raise radio.VoiceError("Check Dictate and its AvazNevis Persian model.") from exc
 
     def close(self):
-        if self.proc is not None:
-            proc, self.proc = self.proc, None
-            with proc:
-                if proc.poll() is None:
-                    proc.stdin.close()
-                    try:
-                        proc.wait(timeout=self.svc.settings["radio_voice_timeout"])
-                    except subprocess.TimeoutExpired as exc:
-                        proc.kill()
-                        log.error("AvazNevis news worker did not exit after the last recording.")
-                        raise radio.VoiceError("The local news recognizer could not stop.") from exc
+        """Dictate owns the model lifetime. No worker is held between requests."""
 
 
 def inspect_audio(
@@ -352,7 +323,7 @@ def inspect_audio(
 def policy(s: Any) -> str:
     return digest(
         [
-            SCHEMA,
+            SCHEMA, ravi.context_enabled(s),
             *([s["radio_voice_fa"], s["radio_ravi_pitch_hz"], s["radio_ravi_pitch_ms"],
                s["radio_ravi_periodicity"], s["radio_ravi_voiced"]]
               if s["radio_voice_fa"] == "pokka-ravi" else []),
@@ -389,7 +360,8 @@ class Reviewer:
         self.advice_pause = self.s["radio_news_advice_pause"]
         self.listener = Listener(p.svc)
         detail.update(
-            review=[], checks=[], recognition=persian_asr.label(self.s), revision=self.revision
+            review=[], checks=[], recognition="Dictate · " + persian_asr.label(self.s),
+            revision=self.revision
         )
 
     def identity(self):
@@ -467,7 +439,7 @@ class Reviewer:
                         text=text,
                         revision=self.revision,
                         voice=self.s["radio_voice_fa"],
-                        model=persian_asr.label(self.s),
+                        model="Dictate · " + persian_asr.label(self.s),
                         recognizer=persian_asr.profile(self.s),
                         sha256=hashlib.sha256(audio.read_bytes()).hexdigest(),
                     ),

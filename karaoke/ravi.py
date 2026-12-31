@@ -14,6 +14,27 @@ _CLOCK = re.compile(rf"(?<!\w)ساعت[ِ،]? (?={_HOURS}(?!\w))")
 _UNITS = re.compile(r"(?<!\w)نُ?ه(?= (?:درجه|درصد|دقیقه)(?!\w))")
 
 
+def context_enabled(s: Any) -> bool:
+    return s["radio_voice_fa"] == "pokka-ravi" and s["radio_ravi_context"]
+
+
+def radio_prompt(written: str) -> str:
+    """Keep the announcer's lead-in connected to the day and protect names ending in h."""
+    written = re.sub(r"(امیدوارم|اگه)، (امشب|امروز)", r"\1 \2", written)
+    if written in {"هوا ابری است.", "هوا بارانی است.", "هوا برفی است."}:
+        return "الان " + written
+    if written == "چیزی نمونده به نُه و ربع.":
+        return "تا ساعتِ نُه و ربع، چند دقیقه مونده."
+    if written.startswith("چهارشنبه‌سوری مبارک. زردیِ من از تو"):
+        return (written.replace("مبارک.", "مبارک!", 1).replace("سرخی تو", "سرخیِ تو")
+                .replace("خوش بگذره. مواظب", "خوش بگذره، مواظب"))
+    if re.fullmatch(r"چیزی نمونده به \S+ و ربع\.", written):
+        return written.replace("چیزی نمونده به ", "چیزی نمونده به ساعتِ ", 1)
+    return (written.replace("روزبه‌ی ", "روزبهِ ")
+            .replace("عصر شما بخیر", "عَصرِ شما بخیر")
+            .replace("ظهر خوبی براتون", "ظُهرِ خوبی براتون"))
+
+
 def warning_parts(text: str) -> tuple[str, str] | None:
     """The full stop before a weather warning's safety instruction is mandatory."""
     head, dot, advice = text.partition(". ")

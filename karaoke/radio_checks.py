@@ -132,7 +132,7 @@ class Guard:
             raise radio.VoiceError("Review Persian samples with python -m karaoke.radio_checks "
                                    "on the server.") from exc
         key = (revision, voice, s["radio_voice_url"], s["radio_voice_fa"], s["radio_speed"],
-               s["radio_dorna_echo"], cases(s), digest(approved))
+               s["radio_dorna_echo"], s["radio_ravi_context"], cases(s), digest(approved))
         if self.key == key:
             return
         # A nondeterministic voice must not keep trying until it happens to pass.

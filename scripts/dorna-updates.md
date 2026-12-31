@@ -66,6 +66,13 @@ uninstalls an app or clears user data.
 
 ## Persian radio speech checks
 
+For Pokka Ravi, enable **Ravi contextual pronunciation** on the radio Mac before
+rehearsing. Smart Voices 2.91.0 or later provides the written reading with
+`persian-phones --ravi`. The presenter sends that reading to the radio profile
+to retain the artist hints and dry mix. The CLI and HTTP server must report
+the same Persian revision. The setting changes Persian recording names so the
+car and web player can fetch the new performances.
+
 On the radio server, use the app environment and its normal data directory.
 Run `python -m karaoke.radio_checks` to make private MP3s under
 `radio/checks/<digest>/`. Compare the samples with the previous set. To accept
@@ -96,7 +103,9 @@ on its next pass. No review files are part of the public catalogue.
 ## Checking newly written news
 
 Enable **Settings → Radio → Check each news recording** on the Mac running the
-presenter. Use Smart Voices 2.73 or later and the local Apple AI environment with
+presenter. Install Dictate with AvazNevis support. The presenter runs
+`dictate transcribe --avaznevis --format json` for the words and their timings.
+Configure the local Apple AI environment with
 AvazNevis (saostad/persian-karaoke-asr) selected in **Transcription** with the
 transformers engine. Enable **Mark Persian short vowels from audio** for acoustic
 vowel evidence. First process a Persian song to cache the models, including

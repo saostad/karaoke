@@ -564,7 +564,7 @@ FIELDS: tuple[Field, ...] = (
           "Starts after the last audible sound.", min=50, max=1000, group="Radio"),
     Field("radio_news", "Georgia news in Persian", False, "bool", group="Radio"),
     Field("radio_news_review", "Check each news recording", False, "bool",
-          "Uses local Smart Voices and the same AvazNevis model as Persian songs. "
+          "Uses Smart Voices and Dictate with AvazNevis on the radio Mac. "
           "Unverified stories stay off air.", group="Radio"),
     Field("radio_news_match", "Minimum news reading match (%)", 85, "int",
           min=1, max=100, group="Radio"),
@@ -708,7 +708,7 @@ FIELDS: tuple[Field, ...] = (
     Field("radio_dialogue_pause", "Pause between presenters (s)", 0.12, "float",
           min=0, max=2, group="Radio"),
     Field("radio_recitals", "Persian lyric recitals", "", "text",
-          "One per line: song ID = short passage from its lyrics. Checked with AvazNevis "
+          "One per line: song ID = short passage from its lyrics. Checked with Dictate "
           "on the radio Mac and rotated with stories after that song.", group="Radio"),
     Field("radio_story_chance", "Stories or recitals (%)", 50, "int",
           "Chance of a story or recital instead of the usual recap, when available.",
@@ -733,6 +733,9 @@ FIELDS: tuple[Field, ...] = (
           "The app on this computer that speaks for the presenter.", group="Radio"),
     Field("radio_voice_fa", "Persian voice", "pocket-v2", "str",
           "As Smart Voices names it: pocket-v2, tiny-ava, amir, gyro…", group="Radio"),
+    Field("radio_ravi_context", "Ravi contextual pronunciation", False, "bool",
+          "Use Smart Voices on this Mac to add Persian vowels and ezafe before recording "
+          "Ravi. Review the updated reference readings before broadcast.", group="Radio"),
     Field("radio_check_readings", "Check Persian readings before broadcast", False, "bool",
           "Keep the last recordings if reference speech changes. "
           "Review samples on the server with python -m karaoke.radio_checks.", group="Radio"),

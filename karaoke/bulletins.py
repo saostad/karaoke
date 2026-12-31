@@ -493,7 +493,7 @@ def produce(
             "News preparation failed, retrying before expiry",
             extra={"cause": type(exc).__name__, "fallback": True, "slot": slot},
         )
-        details["issue"] = ("Check AvazNevis, AvaSanj and Smart Voices on the radio computer."
+        details["issue"] = ("Check Dictate, AvazNevis and Smart Voices on the radio computer."
                             if s["radio_news_review"] else "Check Smart Voices and the news feeds.")
         update("error")
     finally:
@@ -592,7 +592,7 @@ def warn(
     except Exception as exc:
         log.error("Severe weather warning could not be recorded, retrying",
                   extra={"cause": type(exc).__name__, "fallback": True})
-        details["issue"] = "Check AvazNevis, AvaSanj and Smart Voices on the radio computer."
+        details["issue"] = "Check Dictate, AvazNevis and Smart Voices on the radio computer."
         update("error", end)
     finally:
         if reviewer:
