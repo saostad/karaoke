@@ -12,7 +12,7 @@ import ssl
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -131,6 +131,7 @@ class Story:
     until: int | None = None
     urgent: bool = False
     brief: str = ""  # Short forecast for editions with weather alerts.
+    local_team: bool = False
 
 
 def fetch(url: str, settings: Any) -> str:
@@ -139,7 +140,8 @@ def fetch(url: str, settings: Any) -> str:
     )
     limit = settings["radio_news_mb"] * 1024**2
     ctx = ssl.create_default_context(cafile=certifi.where())
-    with urllib.request.urlopen(req, timeout=settings["radio_news_timeout"], context=ctx) as r:
+    timeout = settings["radio_news_uga_timeout" if url == UGA else "radio_news_timeout"]
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
         raw = r.read(limit + 1)
         if len(raw) <= limit and raw.startswith(b"\x1f\x8b"):
             with gzip.GzipFile(fileobj=io.BytesIO(raw)) as zipped:
@@ -342,7 +344,19 @@ def performance(
     if BLOCK.search(title) or EXCLUDE.search(title):
         return None
     said = when(at, today)
+    from .sports import NBA_CLUBS, TEAMS
+
+    if venue == PLACES["State Farm Arena", "Atlanta"]:
+        match = re.fullmatch(r"(?:Atlanta )?Hawks vs\.? (.+)", title, re.I)
+        if match and (rival := NBA_CLUBS.get(match[1])):
+            return "بسکتبال", f"{said}، آتلانتا هاکس در {venue} با {rival} بازی می‌کند."
     if category in ("sports", "soccer"):
+        teams = (("Atlanta Falcons", "آتلانتا فالکونز"),
+                 ("Chick-fil-A Peach Bowl: Georgia", "تیم فوتبال آمریکایی دانشگاه جورجیا"))
+        for prefix, team in teams:
+            match = re.fullmatch(re.escape(prefix) + r" vs\.? (.+)", title, re.I)
+            if match and (rival := TEAMS.get(match[1])):
+                return "فوتبال آمریکایی", f"{said}، {team} در {venue} با {rival} بازی می‌کند."
         match = re.fullmatch(r"Atlanta United(?: FC)? vs\.? (.+?)(?: SC| FC| CF)?", title, re.I)
         if not match:
             return None
@@ -448,6 +462,10 @@ def listings(
         for script in re.findall(r"<script [^>]*ld\+json[^>]*>(.*?)</script>", raw, re.S):
             if '"startDate"' not in script:
                 continue
+            # State Farm's ticket descriptions contain literal tabs inside JSON
+            # strings. Replace them with spaces, retaining strict JSON parsing.
+            if source == "State Farm Arena":
+                script = script.replace("\t", " ")
             records = json.loads(script)
             for entry in records if isinstance(records, list) else [records]:
                 if entry.get("@type") != "Event":
@@ -892,10 +910,14 @@ def collect(
     slot: int,
     get: Callable[[str], str] | None = None,
 ) -> tuple[list[Story], list[str]]:
+    from . import sports
+
     read = get or (lambda url: fetch(url, s))
     sources = [("UGA", UGA), ("Georgia State Parks", PARKS)]
     if s["radio_news_highlights"]:
         sources.extend(HIGHLIGHTS.items())
+    elif s["radio_news_sports"]:
+        sources.extend((name, HIGHLIGHTS[name]) for name in (STADIUM, "State Farm Arena"))
     hourly = s["radio_news_times"] == "hourly"
     if hourly or slot in (1, 3):
         sources.extend([("Georgia DNR", DNR), ("UGA Today", TODAY), ("GPB", GPB)])
@@ -905,7 +927,8 @@ def collect(
         sources.insert(0, ("Atlanta PCC", PCC))
         if slot == 3:
             sources[1:1] = [("PCC School", SCHOOL), ("Georgia Tech PARS", PARS)]
-    pool, skipped = [], []
+    skipped: list[str] = []
+    pool = sports.collect(read, s, now, at, expires, skipped) if s["radio_news_sports"] else []
     for name, url in sources:
         try:
             if url == NWS:
@@ -913,7 +936,9 @@ def collect(
                                   same=s["radio_news_same_degrees"],
                                   feels=s["radio_news_feels_degrees"], skipped=skipped)
             elif url in (UGA, PARKS, PCC) or name in HIGHLIGHTS:
-                if not s["radio_news_events"]:
+                if not s["radio_news_events"] and not (
+                    s["radio_news_sports"] and name in ("UGA", STADIUM, "State Farm Arena")
+                ):
                     continue
                 if name in SEASONAL and at.month not in SEASON_MONTHS:
                     continue
@@ -925,7 +950,22 @@ def collect(
                 stories = events(name, read(url), expires, days, edition=at, get=read)
             else:
                 stories = features(name, read(url), now, s["radio_news_days"])
-            pool.extend(list(stories))
+            for item in list(stories):
+                if item.activity in sports.GAMES:
+                    last = at.date() + timedelta(days=int(s["radio_news_tomorrow"]))
+                    if (not s["radio_news_sports"] or not item.event_at
+                            or datetime.fromtimestamp(item.event_at, ATL).date() > last):
+                        continue
+                    # Prefer the team feed over a second announcement from its venue.
+                    if any(x.local_team and x.event_at == item.event_at and
+                           x.activity == item.activity and
+                           (name != "UGA" or x.source.startswith("UGA ")) and
+                           (name != "State Farm Arena" or x.source == "NBA")
+                           for x in pool):
+                        continue
+                    pool.append(replace(item, local_team=True))
+                elif name not in HIGHLIGHTS or s["radio_news_highlights"]:
+                    pool.append(item)
         except Exception as exc:
             log.error(
                 "Omitting unavailable news source",

@@ -17,7 +17,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, persian_asr, radio, ravi, weather_alerts
+from . import georgia, persian_asr, radio, ravi, sports, weather_alerts
 from .radio_checks import digest, write_json
 
 log = logging.getLogger(__name__)
@@ -125,6 +125,10 @@ def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]
     # the explicitly marked final nine. The quantity check still runs first.
     expanded = re.sub(r"\b\d{1,3}\b", lambda m: radio.fa_number(int(m[0]))
                       if int(m[0]) < 200 else m[0], heard)
+    # Joined and split forms have the same period of day. Keep the written
+    # vowel for a genuine conflict but align all three words to the script.
+    if "بعد از ظهر" in plain(text):
+        expanded = re.sub(r"(بَ?عْ?د)‌?از‌?(ظُ?هْ?ر)", r"\1 از \2", expanded)
     target = re.findall(r"[\w\u200cَُِّْ]+", expanded)
     aligns = SequenceMatcher(
         None, list(map(plain, source)), list(map(plain, target)), autojunk=False
@@ -151,21 +155,55 @@ def vowel_conflict(text: str, heard: str, expected: list[str], actual: list[str]
     return False
 
 
+GAME_PHRASES = ("مصاف", "بازیِ ", "بازی می‌کند", "بازی دارد", "بازی خانگی")
+TEAM_NAMES = frozenset(map(plain, sports.TEAMS.values()))
+
+
+def same_score(text: str, heard: str) -> bool:
+    # Use the whole result, not a fuzzy sentence match or a prefix of a number.
+    numbers = text.partition(sports.SCORE)[2].split("،")[0].split(" مساوی")[0]
+    words = plain(heard)
+    # Require the score to start right after the marker, including when
+    # Dictate separates the ezafe, so "صد و دو" can't pass for "دو".
+    expected = re.escape(plain(numbers))
+    return (words.count(" بر ") == 1
+            and bool(re.search(rf"نتیجه(?: ?ی)? {expected}(?!\w| و )", words)))
+
+
 def compare(text: str, heard: str, expected: list[str], actual: list[str], s: Any) -> dict:
     if " شهرستان" in text:
         # A final b is written as p by the recognizer. No Georgia county is called Cop.
         heard = re.sub(r"(?<!\w)کاپ(?!\w)", "کاب", heard)
+    # Dictate also writes the same Georgia city as اتینز. Restrict the
+    # equivalence to the city in the script, never relax the global threshold.
+    if "شهر اتنز" in plain(text):
+        heard = re.sub(r"(?<!\w)ا[َِ]?ت[ِ]?ینز(?!\w)", "اتنز", heard)
+    result = sports.SCORE in text
+    if result:
+        heard = re.sub(r"(?<!\d)\d{3}(?!\d)", lambda m: sports.number(int(m[0])), heard)
     a, b = compact(text), compact(heard)
     sound = match("".join(expected), "".join(actual))
     score = min(match(a, b), sound)
     # Use word boundaries so short names such as Ebi cannot match part of a word.
     words = " " + plain(text) + " "
     names = (*NAMES, *(k for k in EVENT_NAMES if f" {plain(k)} " in words))
+    match_report = result or any(phrase in text for phrase in GAME_PHRASES)
+    teams = [name for name in TEAM_NAMES if f" {name} " in words] if match_report else []
+    names += tuple(teams)
     reason = ""
     if not expected or not actual or not b:
         reason = "unreadable"
     elif time_words(text) != time_words(heard):
         reason = "time"
+    elif match_report and re.findall("امروز|فردا|دیشب|دیروز", a) != re.findall(
+            "امروز|فردا|دیشب|دیروز", b):
+        reason = "date"
+    elif result and not same_score(text, heard):
+        reason = "number"
+    elif result and any((compact(name) in compact(plain(text).split(" بر ")[0])) !=
+                        (compact(name) in compact(plain(heard).split(" بر ")[0]))
+                        for name in teams):
+        reason = "name"
     elif not same_dates(text, heard):
         reason = "date"
     elif AMOUNT.search(a) and forecast_words(text) != forecast_words(heard):
@@ -383,6 +421,8 @@ class Reviewer:
         from . import bulletins
 
         identity = [text, self.context, self.revision]
+        if sports.SCORE in text or any(phrase in text for phrase in GAME_PHRASES):
+            identity.append("sports-review-v1")
         if self.s["radio_voice_fa"] == "pokka-ravi" and ravi.warning_parts(text):
             identity.append(self.advice_pause)
         key = digest(identity)

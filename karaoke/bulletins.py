@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import soundfile as sf
 
-from . import georgia, news_quality, radio, ravi, weather_alerts
+from . import georgia, news_quality, radio, ravi, sports, weather_alerts
 
 if TYPE_CHECKING:
     from .service import Service
@@ -25,8 +25,8 @@ log = logging.getLogger(__name__)
 RETIRED_SOURCES = {"GDOT", "MARTA", "AAA"}
 CULTURE = "و حالا، از برنامه‌های فرهنگیِ جورجیا بشنوید."
 EVENTS = "و حالا، از برنامه‌های پیش رو در جورجیا بشنویم."
-OUTDOORS_OR_SPORTS = {"بسکتبال", "والیبال", "بِیسبال", "تنیس", "فوتبال", "پیاده‌روی",
-                      "پرنده‌نگری", "رصد آسمان شب"}
+SPORTS = "و حالا بشنوید از دنیای ورزش."
+OUTDOORS = {"پیاده‌روی", "پرنده‌نگری", "رصد آسمان شب", "تیراندازی با کمان"}
 
 
 def notice(details: dict, message: str) -> None:
@@ -39,6 +39,7 @@ def calendar_rules(s: Any) -> dict:
              "ahead": s["radio_news_ahead"], "alerts": s["radio_news_alerts"],
              "brief": s["radio_news_brief"],
              "pause": s["radio_news_pause"], "section": s["radio_news_section_pause"]}
+    rules.update(sports=s["radio_news_sports"], national=s["radio_news_national"])
     if s["radio_voice_fa"] == "pokka-ravi":
         rules["advice_pause"] = s["radio_news_advice_pause"]
     return rules
@@ -50,7 +51,8 @@ def current(row: Any, s: Any) -> bool:
         return False
     return not any(
         x["source"] in RETIRED_SOURCES or
-        (not s["radio_news_highlights"] and x["source"] in georgia.HIGHLIGHTS) or
+        (not s["radio_news_highlights"] and x["source"] in georgia.HIGHLIGHTS
+         and x.get("activity") not in sports.GAMES) or
         (x["source"] == "NWS" and "سانتی" in x.get("text", ""))
         for x in detail.get("items", [])
     )
@@ -283,21 +285,28 @@ def ordered(
         # A recurring event can appear on several dates. Keep its next occurrence.
         seen.add(story.key)
         past = last.get(story.key)
-        if past is None or (past[1] is not None and past[1] != story.text):
+        scripts = {story.text, *story.shorter}
+        if past is None or (past[1] is not None and past[1] not in scripts):
             fresh.append(story)
         elif repeats and (airings is None or story.source == "NWS"
-                          or aired[story.key, story.text] < airings):
+                          or sum(aired[story.key, text] for text in scripts) < airings):
             previous.append(story)
     # Give new headline events a turn before routine outings, then rotate as usual.
-    fresh.sort(key=lambda x: x.source not in georgia.HIGHLIGHTS)
+    fresh.sort(key=lambda x: x.source not in georgia.HIGHLIGHTS and x.activity not in sports.GAMES)
     previous.sort(key=lambda x: last[x.key][0])
+    # Retain alternates in the same sport in case a name or score fails review.
+    # Fresh Georgia games lead; rotate to fresh national scores before repeats.
+    for group in (fresh, previous):
+        games = [x for x in group if x.activity in sports.GAMES]
+        yield from sorted(games, key=lambda x: not x.local_team)
     # Within each desk, favor updates and rotate sources before taking a second
     # item from one calendar. Several parks can advertise the same activity.
     seen.clear()
     activities: set[str] = set()
     for events_first in (True, False):
         choices = [
-            x for x in fresh + previous if bool(x.activity or x.community) == events_first
+            x for x in fresh + previous if x.activity not in sports.GAMES
+            and bool(x.activity or x.community) == events_first
         ]
         choices.sort(key=lambda x: x.community != (slot == 3))
         selected = set()
@@ -331,12 +340,48 @@ def sections(
             if brief and story.brief:
                 story = replace(story, text=story.brief, shorter=())
             yield "weather", story
+    if s["radio_news_sports"]:
+        for story in items:
+            if story.activity in sports.GAMES:
+                yield "sports", story
     for story in items:
         if not story.activity and story.source != "NWS":
             yield "local", story
     for story in items:
-        if story.activity:
+        if story.activity and story.activity not in sports.GAMES:
             yield "events", story
+
+
+def sports_block(games: list[georgia.Story], take: Callable, budget: float, pause: float,
+                 rate: int, details: dict, expired: Callable[[], bool]):
+    """Reserve one complete, checked sports item before optional stories consume the time."""
+    if not games or expired():
+        return None
+    if budget <= 0:
+        notice(details, "Weather alerts used the time available for sports.")
+        return None
+    intro = take(SPORTS)
+    if not intro:
+        notice(details, "Sports introduction failed review. Sports withheld.")
+        return None
+    if intro[1] != rate:
+        raise ValueError("Voice changed")
+    lead = len(intro[0]) / rate + pause
+    if lead < budget:
+        for story in games:
+            for text in dict.fromkeys((story.text, *story.shorter)):
+                if expired():
+                    return None
+                sound = take(text)
+                if not sound:
+                    continue
+                if sound[1] != rate:
+                    raise ValueError("Voice changed")
+                duration = lead + len(sound[0]) / rate
+                if duration <= budget:
+                    return replace(story, text=text), [intro, sound], duration
+    notice(details, "No verified sports report fit this edition.")
+    return None
 
 
 def produce(
@@ -417,18 +462,30 @@ def produce(
         seconds = (len(lead) + len(tail)) / rate + pause
         last_section = ""
         community_used = False
+        lineup = list(sections(alerts, items, s))
+        games = [x for section, x in lineup if section == "sports"]
+        reserved = None
         events_used = 0
         heading = ""
-        for section, story in sections(alerts, items, s):
+        for section, story in lineup:
             if int(clock()) >= end:
                 break
+            # Warnings are always first, even if they exceed the normal ceiling.
+            if games and not story.alerts:
+                room = s["radio_news_ceiling"] - seconds
+                room -= section_pause if last_section else pause
+                reserved = sports_block(games, take, room, pause, rate, details,
+                                        lambda: int(clock()) >= end)
+                games = []
+            if section == "sports" and (not reserved or story.key != reserved[0].key):
+                continue
             if story.community and community_used:
                 continue
             if section == "events":
                 if events_used >= details["calendar"]["limit"]:
                     break
                 # Once a cultural block has begun, keep it about culture.
-                if heading == CULTURE and story.activity in OUTDOORS_OR_SPORTS:
+                if heading == CULTURE and story.activity in OUTDOORS:
                     continue
                 if events_used and seconds >= s["radio_news_target"]:
                     break
@@ -438,14 +495,19 @@ def produce(
             story = credited(story, [x["text"] for x in details["items"]])
             details["draft"] = asdict(story)
             update("speaking")
-            result = say(take, story)
-            if result is None:
-                continue
-            story, reading = result
-            readings = [reading]
-            item = asdict(story)
+            if section == "sports":
+                story, readings, _ = reserved
+                reserved = None
+                item = asdict(story) | {"intro": SPORTS}
+            else:
+                result = say(take, story)
+                if result is None:
+                    continue
+                story, reading = result
+                readings = [reading]
+                item = asdict(story)
             if section == "events" and not events_used:
-                intro = EVENTS if story.activity in OUTDOORS_OR_SPORTS else CULTURE
+                intro = EVENTS if story.activity in OUTDOORS else CULTURE
                 if announcement := take(intro):
                     item["intro"] = intro
                     readings.insert(0, announcement)
@@ -456,7 +518,10 @@ def produce(
             boundary = bool(last_section and last_section != section)
             pauses = [section_pause if boundary else pause] + [pause] * (len(readings) - 1)
             duration = sum(len(x) / rate for x, _ in readings) + sum(pauses)
-            if not story.alerts and seconds + duration > s["radio_news_ceiling"]:
+            reserve = reserved[2] + section_pause if reserved else 0
+            if not story.alerts and seconds + duration + reserve > s["radio_news_ceiling"]:
+                if section == "weather" and reserve:
+                    notice(details, "Forecast did not fit after reserving the sports report.")
                 if section == "events" and events_used:
                     break
                 continue

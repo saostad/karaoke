@@ -134,6 +134,8 @@ def test_transition_must_fit_as_complete_units(service, monkeypatch):
     assert [x["key"] for x in data["items"]] == ["sky"]
     assert b.CULTURE not in copies[-1]
     make(4, [sky, concert, football])
-    assert b.CULTURE in copies[-1] and b.EVENTS not in copies[-1]
+    assert b.SPORTS in copies[-1] and b.CULTURE not in copies[-1]  # only one block fits
+    make(3, [sky, concert, football])
+    assert copies[-1].index(b.SPORTS) < copies[-1].index(b.CULTURE)
     make(4, [sky, football])
-    assert b.EVENTS in copies[-1] and b.CULTURE not in copies[-1]
+    assert b.SPORTS in copies[-1] and b.EVENTS not in copies[-1]

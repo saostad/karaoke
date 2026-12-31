@@ -414,6 +414,18 @@ Weather warnings lead the bulletin. The forecast follows them with one source cr
 Otherwise the forecast can include the current temperature, how it feels and precipitation.
 **Pause between news sections** sets the longer break between topics (0.8 seconds by default).
 
+**Sports in each bulletin** reserves room after weather warnings for one checked
+game and its own introduction. The sports desk prioritizes new Georgia reports,
+then rotates other results and fixtures. It uses Atlanta dates for yesterday’s
+and today’s finals and for today’s and tomorrow’s schedules. An upcoming game
+must start after the bulletin expires. Game scores and times must pass the
+recording check. If no game qualifies, the introduction stays off air.
+
+Georgia Athletics, MLB, State Farm Arena, Mercedes-Benz Stadium and Fixture Download
+provide schedules and results. Turn off **US and international games** to keep
+only Georgia teams. The event limit below applies separately to local outings
+and culture. Unavailable sources appear in Settings → Radio.
+
 The presenter introduces up to two events together, including arts, family activities
 and outings from the University of Georgia calendar, Georgia State Parks and the
 Persian Cultural Center of Atlanta. It varies the
