@@ -361,7 +361,7 @@ def test_dictate_partial_game_does_not_cancel_a_verified_bulletin(service, monke
     assert any(getattr(r, "fallback", False) for r in caplog.records)
     assert sky.text in mixes[0] and other.text in mixes[0] and "بورنموث" not in mixes[0]
     folder = service.radio_dir / "checks" / "news"
-    receipts = [json.loads(f.read_text()) for f in folder.glob("*.json")]
+    receipts = [json.loads(f.read_text("utf-8")) for f in folder.glob("*.json")]
     assert receipts and all("بورنموث" not in r["script"] for r in receipts)
 
 
