@@ -315,3 +315,69 @@ def test_ravi_failed_render_retries_only_reviewed_variants(service, monkeypatch,
     monkeypatch.setattr(bulletins, "speak", unreachable)
     with pytest.raises(radio.VoiceError, match="Service unreachable"):
         reviewer.take("خبر دیگری از آتلانتا.")
+
+
+def test_dictate_partial_game_does_not_cancel_a_verified_bulletin(service, monkeypatch, caplog):
+    import subprocess
+
+    service.settings.update({"radio_news": True, "radio_news_review": True,
+                             "radio_news_attempts": 2, "radio_news_sports": True})
+    presenter = radio.Presenter(service)
+    presenter.revision = lambda _: ("a" * 64, "test")
+    start = int(datetime(2026, 12, 31, 14, tzinfo=georgia.ATL).timestamp())
+    game = georgia.Story("bad", "EPL", "url", "دیروز بورنموث، بازی داشت.",
+                         activity="فوتبال")
+    other = georgia.Story("ok", "NBA", "url", "بازی دوم", activity="بسکتبال")
+    sky = georgia.Story("sky", "NWS", georgia.NWS, "آسمان صاف است.")
+    attempts, mixes = [], []
+    inspect = news_quality.inspect_audio
+
+    def check(text, *args):
+        if "بورنموث" in text:
+            return inspect(text, *args)
+        return {"reason": "", "score": 100, "heard": text}
+
+    def partial(cmd, **opts):
+        assert cmd[1:3] == ["transcribe", "--avaznevis"] and opts["check"]
+        attempts.append(cmd)
+        raise subprocess.CalledProcessError(
+            1, cmd, stderr="loading model\nerror: AvazNevis missed part of the recording. "
+                           "Try a shorter phrase.\n",
+        )
+
+    monkeypatch.setattr(subprocess, "run", partial)
+    monkeypatch.setattr(news_quality, "inspect_audio", check)
+    monkeypatch.setattr(radio, "save", lambda sound, hz, path, **kw: path.write_bytes(b"mp3"))
+    monkeypatch.setattr(bulletins, "save",
+                        lambda p, parts, hz, text, **kw: mixes.append(text) or "x.mp3")
+    monkeypatch.setattr(bulletins, "speak", lambda *a: (np.ones(16000) * 0.1, 4000))
+    bulletins.produce(presenter, start, start, start + 1800, 2,
+                      lambda *_: ([game, other, sky], []), lambda: start)
+    row = service.db.conn().execute("SELECT * FROM bulletins").fetchone()
+    detail = json.loads(row["detail"])
+    assert row["state"] == "ready" and news_quality.usable(row, service.settings)
+    assert len(attempts) == 2 and len(detail["review"]) == 2
+    assert len(detail["notices"]) == 1 and "Dictate" in detail["notices"][0]
+    assert any(getattr(r, "fallback", False) for r in caplog.records)
+    assert sky.text in mixes[0] and other.text in mixes[0] and "بورنموث" not in mixes[0]
+    folder = service.radio_dir / "checks" / "news"
+    receipts = [json.loads(f.read_text()) for f in folder.glob("*.json")]
+    assert receipts and all("بورنموث" not in r["script"] for r in receipts)
+
+
+def test_dictate_empty_audio_is_withheld_but_cli_failures_still_stop_review(service, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    listener = news_quality.Listener(service)
+    empty = {"engine": "avaznevis", "segments": [], "text": ""}
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, stdout=json.dumps(empty)))
+    assert listener.read(Path("empty.wav"))["incomplete"]
+
+    def fail(cmd, **opts):
+        raise subprocess.CalledProcessError(1, cmd, stderr="error: model unavailable")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(radio.VoiceError, match="Dictate"):
+        listener.read(Path("test.wav"))

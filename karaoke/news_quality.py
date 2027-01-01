@@ -291,6 +291,11 @@ def mark_hour(hour: str) -> str:
     return re.sub(r"^(نه|ده)\b", lambda m: {"نه": "نُه", "ده": "دَه"}[m[1]], hour)
 
 
+# Dictate exits with status 1 for this specific recording-level rejection as
+# well as for service failures. Only its final diagnostic distinguishes them.
+_PARTIAL = "error: AvazNevis missed part of the recording. Try a shorter phrase."
+
+
 class Listener:
     """Dictate's AvazNevis CLI supplies Persian text and word times for the pause check."""
 
@@ -307,6 +312,10 @@ class Listener:
                 timeout=self.svc.settings["radio_voice_timeout"],
             )
             data = json.loads(result.stdout)
+            if (data["engine"] == "avaznevis" and data["segments"] == []
+                    and data["text"] == ""):
+                log.warning("Dictate found no speech in this take", extra={"fallback": True})
+                return {"text": "", "incomplete": True}
             words = [w for segment in data["segments"] for w in segment["words"]]
             if (data["engine"] != "avaznevis" or not words
                     or any(not (0 <= w["start"] <= w["end"] < float("inf")) for w in words)
@@ -317,7 +326,13 @@ class Listener:
             return {"text": data["text"], "gap_ms": round(gap * 1000), "incomplete": False}
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
                 OverflowError) as exc:
-            log.error("Dictate Persian review failed", extra={"cause": type(exc).__name__})
+            if (isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 1
+                    and (exc.stderr or "").rstrip().rpartition("\n")[2] == _PARTIAL):
+                log.warning("Dictate missed part of this take", extra={"fallback": True})
+                return {"text": "", "incomplete": True}
+            log.error("Dictate Persian review failed", extra={
+                "cause": type(exc).__name__, "exit_code": getattr(exc, "returncode", None),
+            })
             raise radio.VoiceError("Check Dictate and its AvazNevis Persian model.") from exc
 
     def close(self):
@@ -329,16 +344,16 @@ def inspect_audio(
 ) -> dict:
     """Compare an independent acoustic reading with the intended pronunciation."""
     s = p.svc.settings
-    engine = Path("/Applications/Smart Voices.app/Contents/MacOS/smart-voices")
-    if not engine.is_file():
-        raise radio.VoiceError("Install Smart Voices on the radio computer.")
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "line.wav"
         sf.write(wav, sound, rate)
         transcript = listener.read(wav)
     heard = " ".join(transcript["text"].split())
     if not heard or transcript["incomplete"]:
-        return {"reason": "unreadable", "score": 0, "heard": ""}
+        return {"reason": "unreadable", "score": 0, "heard": "", "incomplete": True}
+    engine = Path("/Applications/Smart Voices.app/Contents/MacOS/smart-voices")
+    if not engine.is_file():
+        raise radio.VoiceError("Install Smart Voices on the radio computer.")
     info = subprocess.run(
         [engine, "persian-phones", "--radio"],
         input=f"{text}\n{heard}\n",
@@ -461,6 +476,10 @@ class Reviewer:
                 self.detail["review"].append({"text": script, "reason": "unreadable"})
                 continue
             report = inspect_audio(script, sound, rate, self.p, self.revision, self.listener)
+            if report.get("incomplete"):
+                message = "Dictate could not transcribe a full take. That recording was withheld."
+                if message not in self.detail.get("notices", []):
+                    bulletins.notice(self.detail, message)
             if is_ravi and not report["reason"]:
                 pitch = ravi.sustained_pitch(sound, rate, self.s)
                 report["peak_median_hz"] = pitch
