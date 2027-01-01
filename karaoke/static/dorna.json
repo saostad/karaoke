@@ -1,19 +1,19 @@
 {
   "abi": 1,
-  "core": "3457d7b83172741a4522615c2ff34300166f5175d1151d4837120e983266742e",
+  "core": "b863832f9a088624f97ba9769f8d986f628d4209ca519686f052f37e3e75ea8d",
   "files": {
     "artists.tsv": "b0074abe2b1530539a6bc5df81ee7b6799052dc57fc44146c1f1c6fcc06b3b21",
     "cmudict-LICENSE": "bd4ce8e44170a5f9f481310ca85c51de3c4f851a65e679b40e603b143bd3542a",
     "context.json": "6f4c956fec3468be267433e1c5e5460420aca5ba0adc4f404f41b898e65d8cba",
     "english-fa.bin": "5ead086b962832bc1d1654c92ef0d41f957ae513959d07cbe6369aaf00ac22ea",
-    "libdorna.so": "4011f9b79f786e2fdaad7b581f94896f3e2d113bd46b6ff1baa721954f9f058e",
+    "libdorna.so": "9553ec3c35c6ca0f5b7dd0a5d7e1a26addaf34beeafa32ccc0abc6eb03a000b5",
     "marked.tsv": "e859468c59258cf4f2c4a49c36bff0b05ab9572bae8f7be81b32c74ea158c705",
     "models.json": "9a5bd05e9105662f73fb3a3d292dcec37b5a0265294cfd7921a228937e05d520",
-    "phrases.tsv": "f66127bc33291533f1602fb7a87aff7ba67f8940bef8b107be818a4753cddceb",
+    "phrases.tsv": "3d63e126b3807a687249d69183c19acd0291c66da5359c90a3c17c664a357700",
     "speech.json": "e021a75d02c5dc187def0b61739a43ee37dc13ffbd8fbc3f51321b41c4acc343"
   },
-  "sha256": "abdc6c42ce6f7703e1b715e2848b04731d3d4e66bc75d1fb663215aec27b23f0",
-  "source": "d6d5397973c89a396223120e9e8ce34782baafbc",
+  "sha256": "b84a580616995c4f65e22f1e5d607d07c1a91ff5819bd3e33a61ba60563c2005",
+  "source": "cb1f4dd9fb91a790d39a9a4b7f3db2b7242d57b4",
   "speech": "1.0.5",
-  "tag": "v2.93.0"
+  "tag": "v2.95.0"
 }
