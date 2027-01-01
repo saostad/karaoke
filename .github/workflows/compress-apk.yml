@@ -1,0 +1,85 @@
+name: Publish compressed APK
+on:
+  # Releases made by GITHUB_TOKEN do not emit a second Actions release event.
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (leave empty for latest stable)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gzip-apk-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  compress:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event != 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    steps:
+      # Never check out or execute the source, artifacts or APK of the triggering run.
+      - name: Compress signed APKs and verify their published bytes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          SINCE: ${{ github.event.workflow_run.created_at }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          api="repos/$GH_REPO/releases"
+          if [[ -n "$TAG" ]]; then
+            encoded=$(jq -rn --arg tag "$TAG" '$tag|@uri')
+            gh api "$api/tags/$encoded" > release.json
+            jq -e '.id' release.json > releases
+          elif [[ -n "$SINCE" ]]; then
+            # One build may have published several tags.
+            gh api --paginate "$api?per_page=100" |
+              jq -r --arg since "$SINCE" '.[] | select(.draft == false and .published_at >= $since) | .id' > releases
+            if [[ ! -s releases ]]; then
+              echo "The triggering run published no releases." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            gh api "$api/latest" --jq '.id' > releases
+          fi
+
+          while read -r id; do
+            gh api "$api/$id" > release.json
+            tag=$(jq -er .tag_name release.json)
+            jq -cer '.assets[] | select(.state=="uploaded" and (.name|endswith(".apk")))' release.json > apks
+            while read -r asset; do
+              name=$(jq -r .name <<< "$asset")
+              [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*\.apk$ ]] || { echo "::error::Unexpected APK file name"; exit 1; }
+              asset_id=$(jq -er .id <<< "$asset")
+              digest=$(jq -er .digest <<< "$asset")
+              gh api -H "Accept: application/octet-stream" "$api/assets/$asset_id" > "$name"
+              [[ "sha256:$(sha256sum "$name" | cut -d' ' -f1)" == "$digest" ]] || { echo "::error::APK digest mismatch"; exit 1; }
+              compressed="$name.gz"
+              existing=$(jq -r --arg file "$compressed" '.assets[] | select(.name==$file) | .id' release.json)
+              if [[ -z "$existing" ]]; then
+                gzip -9nc "$name" > "$compressed"
+                gzip -dc "$compressed" | cmp - "$name"
+                gh release upload --repo "$GH_REPO" -- "$tag" "$compressed"
+                gh api "$api/$id" > release.json
+              fi
+              gz_id=$(jq -er --arg file "$compressed" '.assets[] | select(.name==$file and .state=="uploaded") | .id' release.json)
+              gh api -H "Accept: application/octet-stream" "$api/assets/$gz_id" > published.gz
+              gzip -dc published.gz | cmp - "$name"
+              printf '%s • %s → %s bytes • SHA-256 %s\n\n' "$compressed" "$(stat -c%s "$name")" "$(stat -c%s published.gz)" "${digest#sha256:}" >> "$GITHUB_STEP_SUMMARY"
+              rm -f -- "$name" "$compressed" published.gz
+            done < apks
+          done < releases
